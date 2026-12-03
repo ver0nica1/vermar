@@ -1,0 +1,17 @@
+[package]
+name = "vermar-scripts"
+description = "Comandos propios: scripts .ps1, .bat, .cmd y .py de una carpeta."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vermar-core.workspace = true
+# Para el modo "copy": copia al portapapeles lo que imprime el script.
+vermar-clipboard.workspace = true
+
+[dependencies.windows]
+version = "0.62"
+# MultiByteToWideChar/GetOEMCP: leer lo que imprimen cmd y PowerShell 5 en la
+# página de códigos de la consola (no en UTF-8).
+features = ["Win32_Globalization"]

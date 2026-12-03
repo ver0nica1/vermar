@@ -1,0 +1,15 @@
+[package]
+name = "vermar-fonts"
+description = "Buscar fuentes de Google Fonts, verlas y copiar su <link> o @import, con el prefijo `gf`."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vermar-core.workspace = true
+vermar-clipboard.workspace = true
+# El mismo cliente HTTP que usan la calculadora, el traductor y SVGL.
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+serde_json = "1"
+# Leer las letras de la fuente para dibujar la vista previa (ya viene enlazado por Slint).
+ttf-parser = "0.25"

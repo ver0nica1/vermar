@@ -1,0 +1,18 @@
+[package]
+name = "vermar-apps"
+description = "Lanzador de aplicaciones: todo lo que aparece en 'Todas las apps' del menú Inicio."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vermar-core.workspace = true
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+]

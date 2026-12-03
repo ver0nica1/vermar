@@ -1,0 +1,3046 @@
+// Ventana de ajustes estilo Apple/Raycast. Se crea solo al abrirla y se
+// destruye al cerrarla (ver settings.rs): mientras no se usa no gasta memoria.
+//
+// Rust llena las propiedades `in` desde config.toml y escucha los callbacks;
+// cada cambio se guarda en config.toml y se aplica al instante.
+
+import { Palette, ScrollView, ListView, TextEdit } from "std-widgets.slint";
+import { Theme, Keycap, KeyText, GlyphTile, ThemedScrollbar } from "common.slint";
+
+// Un resultado del buscador de ajustes.
+export struct SearchHit {
+    title: string,
+    section: string,
+    page: int,
+}
+
+// Una herramienta en el menú lateral de Ajustes.
+export struct ToolNav {
+    id: string,
+    name: string,
+    glyph: string,
+    // Instalada: se ve en el menú. Activa: no está desactivada.
+    installed: bool,
+    active: bool,
+}
+
+// La página de una herramienta (como la de una extensión en Raycast).
+export struct ToolPage {
+    name: string,
+    description: string,
+    glyph: string,
+    installed: bool,
+    active: bool,
+    core: bool,
+}
+
+// Una app en la sección Aplicaciones (o un comando en Comandos y scripts).
+export struct ItemSetting {
+    key: string,
+    name: string,
+    // Texto gris al lado del nombre ("Portable", "Sistema"…).
+    detail: string,
+    icon: image,
+    has-icon: bool,
+    glyph: string,
+    visible: bool,
+    alias: string,
+    hotkey-keys: [string],
+}
+
+// Ícono de una fila de ajustes: el real o uno propio.
+component ItemIcon inherits Rectangle {
+    in property <ItemSetting> data;
+    in property <length> size: 24px;
+    width: root.size;
+    height: root.size;
+    if data.has-icon: Image {
+        width: parent.width;
+        height: parent.height;
+        source: data.icon;
+    }
+    if !data.has-icon: GlyphTile {
+        name: data.glyph;
+        size: root.size;
+    }
+}
+
+// Un tema en el selector de Apariencia, con sus colores para la vista previa.
+export struct ThemeTile {
+    id: string,
+    name: string,
+    background: color,
+    background-secondary: color,
+    selection: color,
+    text: color,
+    text-secondary: color,
+    accent: color,
+    border: color,
+    current: bool,
+}
+
+// Un snippet en la lista de Snippets.
+export struct SnippetRow {
+    keyword: string,
+    preview: string,
+}
+
+// Botón limpio estilo Raycast/Apple (sin bordes Fluent toscos).
+component SButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 30px;
+    width: max(68px, lbl.preferred-width + 26px);
+    border-radius: 7px;
+    opacity: root.enabled ? 1 : 0.45;
+    background: root.primary
+        ? (area.pressed ? Theme.accent.darker(0.1) : area.has-hover ? Theme.accent.brighter(0.06) : Theme.accent)
+        : (area.pressed ? Theme.selected : area.has-hover ? Theme.text.with-alpha(0.11) : Theme.text.with-alpha(0.065));
+    border-width: root.primary ? 0px : 1px;
+    border-color: Theme.line.with-alpha(0.8);
+    animate background { duration: 100ms; }
+    lbl := Text {
+        text: root.text;
+        font-size: 12.5px;
+        font-weight: root.primary ? 600 : 500;
+        color: root.primary ? Theme.on-accent : Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Campo de texto limpio acorde al tema (reemplaza LineEdit de Fluent).
+component SInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder-text;
+    in property <bool> password: false;
+    in property <bool> enabled: true;
+    callback edited(string);
+    callback accepted(string);
+
+    height: 32px;
+    border-radius: 8px;
+    opacity: root.enabled ? 1 : 0.5;
+    background: field.has-focus ? Theme.background : Theme.text.with-alpha(0.055);
+    border-width: 1px;
+    border-color: field.has-focus ? Theme.accent : Theme.line.with-alpha(0.75);
+    animate border-color { duration: 100ms; }
+
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        enabled: root.enabled;
+        clicked => {
+            field.focus();
+        }
+    }
+
+    field := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text <=> root.text;
+        input-type: root.password ? InputType.password : InputType.text;
+        enabled: root.enabled;
+        font-size: 13px;
+        color: Theme.text;
+        selection-background-color: Theme.accent.with-alpha(0.35);
+        vertical-alignment: center;
+        single-line: true;
+        edited => {
+            root.edited(self.text);
+        }
+        accepted => {
+            root.accepted(self.text);
+        }
+    }
+
+    if root.text == "": Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.placeholder-text;
+        font-size: 12.5px;
+        color: Theme.faint;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Buscador lateral estilo Raycast (con lupa y botón ×).
+component SearchBox inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder-text: "Buscar ajustes…";
+    callback edited(string);
+
+    height: 32px;
+    border-radius: 8px;
+    background: box.has-focus ? Theme.background : Theme.text.with-alpha(0.06);
+    border-width: 1px;
+    border-color: box.has-focus ? Theme.accent : Theme.line.with-alpha(0.7);
+    animate border-color { duration: 100ms; }
+
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            box.focus();
+        }
+    }
+
+    Image {
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        source: @image-url("icons/search.svg");
+        colorize: box.has-focus ? Theme.dim : Theme.faint;
+    }
+
+    box := TextInput {
+        x: 30px;
+        width: parent.width - (root.text != "" ? 54px : 40px);
+        height: parent.height;
+        text <=> root.text;
+        font-size: 13px;
+        color: Theme.text;
+        selection-background-color: Theme.accent.with-alpha(0.35);
+        vertical-alignment: center;
+        single-line: true;
+        edited => {
+            root.edited(self.text);
+        }
+    }
+
+    if root.text == "": Text {
+        x: 30px;
+        width: parent.width - 40px;
+        height: parent.height;
+        text: root.placeholder-text;
+        font-size: 12.5px;
+        color: Theme.faint;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    if root.text != "": Rectangle {
+        x: parent.width - 24px;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: clr.has-hover ? Theme.text.with-alpha(0.14) : transparent;
+        Text {
+            text: "×";
+            font-size: 14px;
+            color: clr.has-hover ? Theme.text : Theme.faint;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        clr := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.text = "";
+                root.edited("");
+            }
+        }
+    }
+}
+
+// Selector numérico limpio estilo Apple (reemplaza SpinBox).
+component NumberStepper inherits Rectangle {
+    in-out property <int> value;
+    in property <int> minimum: 10;
+    in property <int> maximum: 2000;
+    in property <int> step-size: 10;
+    callback edited(int);
+
+    height: 30px;
+    width: 118px;
+    border-radius: 8px;
+    background: Theme.text.with-alpha(0.055);
+    border-width: 1px;
+    border-color: Theme.line.with-alpha(0.75);
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        Rectangle {
+            width: 26px;
+            border-radius: 6px;
+            background: dec.pressed ? Theme.selected : dec.has-hover ? Theme.text.with-alpha(0.1) : transparent;
+            Text {
+                text: "−";
+                font-size: 14px;
+                font-weight: 600;
+                color: root.value > root.minimum ? Theme.text : Theme.faint;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            dec := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    let next = max(root.minimum, root.value - root.step-size);
+                    if (next != root.value) {
+                        root.value = next;
+                        root.edited(next);
+                    }
+                }
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.value;
+            font-size: 13px;
+            font-weight: 500;
+            color: Theme.text;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            width: 26px;
+            border-radius: 6px;
+            background: inc.pressed ? Theme.selected : inc.has-hover ? Theme.text.with-alpha(0.1) : transparent;
+            Text {
+                text: "+";
+                font-size: 14px;
+                font-weight: 600;
+                color: root.value < root.maximum ? Theme.text : Theme.faint;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            inc := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    let next = min(root.maximum, root.value + root.step-size);
+                    if (next != root.value) {
+                        root.value = next;
+                        root.edited(next);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Interruptor estilo Apple/Raycast.
+component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
+    // Chico, como los de Raycast.
+    width: 30px;
+    height: 18px;
+    border-radius: 9px;
+    background: root.checked ? Theme.accent : Theme.text.with-alpha(0.18);
+    opacity: root.enabled ? 1 : 0.45;
+    animate background { duration: 140ms; }
+    Rectangle {
+        y: 2px;
+        x: root.checked ? root.width - self.width - 2px : 2px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: white;
+        drop-shadow-blur: 3px;
+        drop-shadow-color: Theme.shadow;
+        animate x { duration: 140ms; easing: ease-out; }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+}
+
+// Cuadrícula de temas con vista previa de sus colores.
+component ThemePicker inherits Rectangle {
+    in property <[ThemeTile]> themes;
+    callback picked(string);
+    property <length> gap: 12px;
+    property <length> tile-min: 96px;
+    property <int> cols: max(1, floor((self.width + self.gap) / (self.tile-min + self.gap)));
+    property <length> tile-w: (self.width - (self.cols - 1) * self.gap) / self.cols;
+    property <length> shot-h: self.tile-w * 0.64;
+    property <length> tile-h: self.shot-h + 32px;
+    height: ceil(root.themes.length / root.cols) * (self.tile-h + self.gap) - self.gap;
+    for t[i] in root.themes: Rectangle {
+        x: Math.mod(i, root.cols) * (root.tile-w + root.gap);
+        y: floor(i / root.cols) * (root.tile-h + root.gap);
+        width: root.tile-w;
+        height: root.tile-h;
+        area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.picked(t.id);
+            }
+        }
+        // La ventanita del buscador con los colores del tema: barra de
+        // búsqueda, la fila elegida, dos filas más y la barra de abajo.
+        shot := Rectangle {
+            property <length> w: self.width;
+            property <length> h: self.height;
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: root.shot-h;
+            border-radius: 9px;
+            border-width: t.current ? 2px : 1px;
+            border-color: t.current ? Theme.accent : area.has-hover ? Theme.dim.with-alpha(0.6) : Theme.line;
+            background: @linear-gradient(180deg, t.background 0%, t.background-secondary 100%);
+            clip: true;
+            // Barra de búsqueda: logo y el texto de ayuda.
+            Rectangle {
+                x: shot.w * 0.07;
+                y: shot.h * 0.09;
+                width: shot.h * 0.1;
+                height: self.width;
+                border-radius: 2px;
+                background: t.accent;
+            }
+            Rectangle {
+                x: shot.w * 0.07 + shot.h * 0.16;
+                y: shot.h * 0.115;
+                width: shot.w * 0.42;
+                height: shot.h * 0.05;
+                border-radius: 2px;
+                background: t.text-secondary;
+            }
+            Rectangle {
+                y: shot.h * 0.27;
+                height: 1px;
+                background: t.border;
+            }
+            // La fila elegida.
+            Rectangle {
+                x: shot.w * 0.04;
+                y: shot.h * 0.32;
+                width: shot.w * 0.92;
+                height: shot.h * 0.15;
+                border-radius: 3px;
+                background: t.selection;
+            }
+            for r in [0, 1, 2]: Rectangle {
+                x: 0px;
+                y: shot.h * (0.345 + r * 0.17);
+                width: shot.w;
+                height: shot.h * 0.1;
+                Rectangle {
+                    x: shot.w * 0.07;
+                    width: self.height;
+                    height: shot.h * 0.1;
+                    border-radius: 2px;
+                    background: r == 0 ? t.accent : t.text-secondary.with-alpha(0.55);
+                }
+                Rectangle {
+                    x: shot.w * 0.07 + shot.h * 0.16;
+                    y: shot.h * 0.025;
+                    width: shot.w * (r == 1 ? 0.3 : 0.38);
+                    height: shot.h * 0.05;
+                    border-radius: 2px;
+                    background: t.text;
+                }
+                Rectangle {
+                    x: shot.w * (r == 1 ? 0.45 : 0.53) + shot.h * 0.16;
+                    y: shot.h * 0.025;
+                    width: shot.w * 0.2;
+                    height: shot.h * 0.05;
+                    border-radius: 2px;
+                    background: t.text-secondary;
+                }
+            }
+            // Barra de abajo.
+            Rectangle {
+                y: shot.h * 0.84;
+                height: 1px;
+                background: t.border;
+            }
+            Rectangle {
+                x: shot.w * 0.68;
+                y: shot.h * 0.9;
+                width: shot.w * 0.25;
+                height: shot.h * 0.045;
+                border-radius: 2px;
+                background: t.text-secondary;
+            }
+        }
+        // El nombre, resaltado si es el elegido (como en "Modo de ventana").
+        HorizontalLayout {
+            y: root.shot-h + 7px;
+            height: 22px;
+            alignment: center;
+            Rectangle {
+                width: name.preferred-width + 18px;
+                border-radius: 6px;
+                background: t.current ? Theme.selected : transparent;
+                name := Text {
+                    text: t.name;
+                    font-size: 12.5px;
+                    color: t.current ? Theme.text : Theme.dim;
+                    font-weight: t.current ? 500 : 400;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+// Tarjeta redondeada estilo Raycast/Apple con borde fino.
+component Card inherits Rectangle {
+    border-radius: 12px;
+    background: Theme.text.with-alpha(0.042);
+    border-width: 1px;
+    border-color: Theme.line.with-alpha(0.6);
+    VerticalLayout {
+        padding-top: 2px;
+        padding-bottom: 2px;
+        @children
+    }
+}
+
+// Línea fina interior entre filas de una tarjeta.
+component Divider inherits HorizontalLayout {
+    padding-left: 16px;
+    padding-right: 16px;
+    Rectangle {
+        height: 1px;
+        background: Theme.line.with-alpha(0.55);
+    }
+}
+
+// Título de subsección ("Apariencia", "Comandos"…), estilo Raycast.
+component SectionHeading inherits HorizontalLayout {
+    in property <string> text;
+    padding-top: 8px;
+    padding-left: 2px;
+    Text {
+        text: root.text;
+        font-size: 13.5px;
+        font-weight: 600;
+        color: Theme.text;
+    }
+}
+
+// Una fila: título, descripción opcional y controles a la derecha.
+component SettingRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> description;
+    in property <bool> description-error: false;
+    min-height: 48px;
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-top: 9px;
+    padding-bottom: 9px;
+    spacing: 16px;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: 13.5px;
+            font-weight: 500;
+        }
+        if root.description != "": Text {
+            text: root.description;
+            color: root.description-error ? Theme.danger : Theme.faint;
+            font-size: 12px;
+            overflow: elide;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            spacing: 8px;
+            @children
+        }
+    }
+}
+
+// Un paso de una guía: número (o ✓ si ya está hecho), título, descripción
+// que puede ocupar varias líneas y controles a la derecha.
+component StepRow inherits VerticalLayout {
+    in property <string> number;
+    in property <string> title;
+    in property <string> description;
+    in property <bool> done: false;
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-top: 10px;
+    padding-bottom: 11px;
+    spacing: 2px;
+    HorizontalLayout {
+        spacing: 12px;
+        min-height: 30px;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: root.done ? #22c55e : Theme.text.with-alpha(0.1);
+            Text {
+                text: root.done ? "✓" : root.number;
+                font-size: 11.5px;
+                font-weight: 600;
+                color: root.done ? #ffffff : Theme.text;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            text: root.title;
+            color: Theme.text;
+            font-size: 13.5px;
+            font-weight: 500;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            @children
+        }
+    }
+    // La descripción va debajo, a todo el ancho, para que pueda partirse en
+    // varias líneas sin montarse sobre la fila siguiente.
+    if root.description != "": HorizontalLayout {
+        padding-left: 32px;
+        Text {
+            text: root.description;
+            color: Theme.faint;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// Vista previa de un modo de ventana (como en Raycast): un fondo de
+// escritorio y encima solo la barra (compacto) o la ventana entera
+// (expandido); abajo el nombre, en una píldora si está elegido.
+component WindowModeCard inherits VerticalLayout {
+    in property <string> label;
+    in property <bool> compact;
+    in property <bool> selected;
+    callback clicked();
+    spacing: 8px;
+    Rectangle {
+        width: 150px;
+        height: 90px;
+        border-radius: 8px;
+        border-width: root.selected ? 2px : 1px;
+        border-color: root.selected ? Theme.accent : Theme.line;
+        clip: true;
+        background: @linear-gradient(135deg, #3b4a6b 0%, #1d2436 55%, #2c1f3f 100%);
+        // La ventana del buscador.
+        Rectangle {
+            x: 22px;
+            y: root.compact ? 37px : 16px;
+            width: parent.width - 44px;
+            height: root.compact ? 16px : 58px;
+            border-radius: 5px;
+            background: #ffffff38;
+            border-width: 1px;
+            border-color: #ffffff40;
+            // La barra de búsqueda (y, si es expandida, unas filas).
+            Rectangle {
+                x: 6px;
+                y: 6px;
+                width: 5px;
+                height: 4px;
+                border-radius: 1px;
+                background: #ffffffb0;
+            }
+            if !root.compact: Rectangle {
+                x: 0px;
+                y: 15px;
+                width: parent.width;
+                height: 1px;
+                background: #ffffff30;
+            }
+            for i in (root.compact ? 0 : 4): Rectangle {
+                x: 6px;
+                y: 21px + i * 8px;
+                width: parent.width * (i == 0 ? 0.55 : 0.4);
+                height: 4px;
+                border-radius: 2px;
+                background: #ffffff50;
+            }
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: center;
+        Rectangle {
+            height: 22px;
+            width: mode-label.preferred-width + 18px;
+            border-radius: 6px;
+            background: root.selected ? Theme.selected : transparent;
+            mode-label := Text {
+                text: root.label;
+                font-size: 12.5px;
+                color: root.selected ? Theme.text : Theme.dim;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.clicked();
+                }
+            }
+        }
+    }
+}
+
+// Botón compacto con el atajo actual (estilo Raycast: "Alt |", "Ctrl D").
+component HotkeyPillButton inherits Rectangle {
+    in property <[string]> keys;
+    in property <string> empty-text: "Grabar atajo";
+    callback clicked();
+
+    height: 30px;
+    min-width: 72px;
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: area.has-hover ? Theme.dim.with-alpha(0.75) : Theme.line.with-alpha(0.95);
+    background: area.pressed
+        ? Theme.selected
+        : area.has-hover ? Theme.text.with-alpha(0.11) : Theme.text.with-alpha(0.065);
+    animate background { duration: 100ms; }
+    animate border-color { duration: 100ms; }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+        alignment: center;
+        for key in root.keys: KeyText {
+            text: key;
+            font-size: 12.5px;
+            font-weight: 500;
+            color: Theme.text;
+        }
+        if root.keys.length == 0: Text {
+            text: root.empty-text;
+            font-size: 12.5px;
+            color: Theme.faint;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Botón cuadrado con flecha circular para restaurar el atajo por defecto.
+component ResetIconButton inherits Rectangle {
+    callback clicked();
+
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: area.has-hover ? Theme.dim.with-alpha(0.65) : Theme.line.with-alpha(0.75);
+    background: area.pressed
+        ? Theme.selected
+        : area.has-hover ? Theme.text.with-alpha(0.12) : Theme.text.with-alpha(0.065);
+    animate background { duration: 100ms; }
+    animate border-color { duration: 100ms; }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    Image {
+        width: 15px;
+        height: 15px;
+        source: @image-url("icons/reset.svg");
+        colorize: area.has-hover ? Theme.text : Theme.dim;
+    }
+}
+
+// Selector en píldora (Claro | Oscuro, Pequeño | Mediano | Grande).
+component Segmented inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current;
+    in property <bool> enabled: true;
+    callback changed(int);
+    height: 30px;
+    border-radius: 8px;
+    background: Theme.text.with-alpha(0.06);
+    border-width: 1px;
+    border-color: Theme.line.with-alpha(0.55);
+    opacity: root.enabled ? 1 : 0.45;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for option[i] in root.options: Rectangle {
+            min-width: label.preferred-width + 22px;
+            border-radius: 6px;
+            background: i == root.current ? Theme.background : transparent;
+            drop-shadow-blur: i == root.current ? 3px : 0;
+            drop-shadow-color: Theme.shadow-subtle;
+            label := Text {
+                text: option;
+                font-size: 12px;
+                font-weight: i == root.current ? 600 : 400;
+                color: i == root.current ? Theme.text : Theme.dim;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: pointer;
+                clicked => {
+                    root.changed(i);
+                }
+            }
+        }
+    }
+}
+
+// Un botón de la ventana (como los de Windows): "min" o "close".
+component WindowButton inherits Rectangle {
+    in property <string> kind;
+    callback clicked();
+    width: 46px;
+    background: ta.pressed ? (root.kind == "close" ? #b22a1d : Theme.text.with-alpha(0.12))
+        : ta.has-hover ? (root.kind == "close" ? #c42b1c : Theme.text.with-alpha(0.07)) : transparent;
+    Path {
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        stroke: root.kind == "close" && ta.has-hover ? white : Theme.text.with-alpha(0.85);
+        stroke-width: 1px;
+        commands: root.kind == "min" ? "M 0 5 L 10 5" : "M 0.5 0.5 L 9.5 9.5 M 9.5 0.5 L 0.5 9.5";
+    }
+    ta := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Una opción del menú ⋯ de una herramienta.
+component MenuRow inherits Rectangle {
+    in property <string> text;
+    in property <bool> danger;
+    callback clicked();
+    height: 32px;
+    border-radius: 7px;
+    background: ta.has-hover ? Theme.selected : transparent;
+    Text {
+        x: 10px;
+        text: root.text;
+        font-size: 13px;
+        color: root.danger ? Theme.danger : Theme.text;
+        vertical-alignment: center;
+        height: parent.height;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Dispara la ventana flotante de grabación de atajo desde una fila de tabla.
+component HotkeyRowTrigger inherits Rectangle {
+    in property <[string]> keys;
+    in property <string> empty-text: "Agregar atajo";
+    callback clicked();
+
+    height: 30px;
+    border-radius: 7px;
+    border-width: hover.has-hover ? 1px : 0px;
+    border-color: Theme.line.with-alpha(0.8);
+    background: hover.pressed
+        ? Theme.selected
+        : hover.has-hover ? Theme.text.with-alpha(0.07) : transparent;
+
+    hover := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 4px;
+        alignment: start;
+        for key in root.keys: Keycap {
+            y: (parent.height - self.height) / 2;
+            text: key;
+        }
+        if root.keys.length == 0: Text {
+            text: root.empty-text;
+            font-size: 12.5px;
+            color: Theme.faint;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Una fila de la tabla de comandos (estilo Raycast).
+component CommandRow inherits Rectangle {
+    in property <ItemSetting> item;
+    in property <bool> last;
+    in property <bool> show-detail: true;
+    callback set-visible(string, bool);
+    callback set-alias(string, string);
+    callback open-hotkey(ItemSetting, length, length, length, length);
+    callback clear-hotkey(string);
+
+    height: 48px;
+    background: row-area.has-hover ? Theme.text.with-alpha(0.03) : transparent;
+    row-area := TouchArea { }
+
+    if !root.last: Rectangle {
+        x: 16px;
+        y: parent.height - 1px;
+        width: parent.width - 32px;
+        height: 1px;
+        background: Theme.line.with-alpha(0.5);
+    }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            spacing: 10px;
+            opacity: root.item.visible ? 1 : 0.42;
+            ItemIcon {
+                y: (parent.height - self.height) / 2;
+                data: root.item;
+            }
+            Text {
+                text: root.item.name;
+                font-size: 13.5px;
+                font-weight: 500;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if root.show-detail: Text {
+                text: root.item.detail;
+                font-size: 12px;
+                color: Theme.faint;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        // Alias inline.
+        Rectangle {
+            width: 104px;
+            height: 28px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 7px;
+            border-width: alias.has-focus ? 1px : 0px;
+            border-color: Theme.accent;
+            background: alias.has-focus ? Theme.background : alias-area.has-hover ? Theme.text.with-alpha(0.06) : transparent;
+            opacity: root.item.visible ? 1 : 0.42;
+            alias-area := TouchArea {
+                mouse-cursor: text;
+                clicked => {
+                    alias.focus();
+                }
+            }
+            alias := TextInput {
+                x: 8px;
+                width: parent.width - 16px;
+                text: root.item.alias;
+                font-size: 12.5px;
+                color: Theme.text;
+                vertical-alignment: center;
+                single-line: true;
+                accepted => {
+                    root.set-alias(root.item.key, self.text);
+                }
+                changed has-focus => {
+                    if (!self.has-focus && self.text != root.item.alias) {
+                        root.set-alias(root.item.key, self.text);
+                    }
+                }
+            }
+            if alias.text == "": Text {
+                x: 8px;
+                text: "Alias";
+                font-size: 12.5px;
+                color: Theme.faint;
+                vertical-alignment: center;
+            }
+        }
+        // Atajo: abre el popover flotante estilo Raycast justo encima de este recuadro.
+        hotkey-cell := HorizontalLayout {
+            width: 162px;
+            spacing: 2px;
+            opacity: root.item.visible ? 1 : 0.42;
+            VerticalLayout {
+                alignment: center;
+                hotkey-btn := HotkeyRowTrigger {
+                    width: 136px;
+                    empty-text: "Agregar atajo";
+                    keys: root.item.hotkey-keys;
+                    clicked => {
+                        root.open-hotkey(
+                            root.item,
+                            hotkey-btn.absolute-position.x,
+                            hotkey-btn.absolute-position.y,
+                            hotkey-cell.width,
+                            hotkey-btn.height,
+                        );
+                    }
+                }
+            }
+            if root.item.hotkey-keys.length > 0: Rectangle {
+                width: 24px;
+                Text {
+                    text: "×";
+                    font-size: 15px;
+                    color: clear-area.has-hover ? Theme.text : Theme.faint;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                clear-area := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.clear-hotkey(root.item.key);
+                    }
+                }
+            }
+        }
+        // Casilla de activación.
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            border-radius: 5px;
+            background: root.item.visible ? Theme.accent : box-area.has-hover ? Theme.text.with-alpha(0.08) : transparent;
+            border-width: root.item.visible ? 0px : 1.5px;
+            border-color: Theme.dim.with-alpha(0.7);
+            if root.item.visible: Image {
+                width: 11px;
+                height: 11px;
+                source: @image-url("icons/check.svg");
+                colorize: Theme.on-accent;
+            }
+            box-area := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.set-visible(root.item.key, !root.item.visible);
+                }
+            }
+        }
+    }
+}
+
+// Tabla de comandos o apps estilo Raycast.
+component ItemList inherits Rectangle {
+    in property <[ItemSetting]> items;
+    in property <string> visible-label: "Visible";
+    in property <bool> fit;
+    callback set-visible(string, bool);
+    callback set-alias(string, string);
+    callback open-hotkey(ItemSetting, length, length, length, length);
+    callback clear-hotkey(string);
+
+    border-radius: 12px;
+    background: Theme.text.with-alpha(0.042);
+    border-width: 1px;
+    border-color: Theme.line.with-alpha(0.6);
+    clip: true;
+    height: root.fit ? root.items.length * 48px + 2px : 420px;
+    item-list := ListView {
+        vertical-scrollbar-policy: always-off;
+        for item[i] in root.items: CommandRow {
+            item: item;
+            last: i == root.items.length - 1;
+            show-detail: !root.fit;
+            set-visible(key, on) => {
+                root.set-visible(key, on);
+            }
+            set-alias(key, alias) => {
+                root.set-alias(key, alias);
+            }
+            open-hotkey(item, ax, ay, aw, ah) => {
+                root.open-hotkey(item, ax, ay, aw, ah);
+            }
+            clear-hotkey(key) => {
+                root.clear-hotkey(key);
+            }
+        }
+    }
+    ThemedScrollbar {
+        x: parent.width - self.width;
+        height: parent.height;
+        content-height: item-list.content-height;
+        visible-height: item-list.visible-height;
+        content-y <=> item-list.content-y;
+    }
+}
+
+// Filas con botón "Quitar" (carpetas, patrones, apps a ignorar).
+component RemovableList inherits VerticalLayout {
+    in property <[string]> values;
+    callback remove(int);
+    for value[i] in root.values: VerticalLayout {
+        Divider { }
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            height: 44px;
+            spacing: 10px;
+            Text {
+                text: value;
+                font-size: 13px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+                color: Theme.text;
+            }
+            VerticalLayout {
+                alignment: center;
+                SButton {
+                    text: "Quitar";
+                    clicked => {
+                        root.remove(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Campo de texto + "Agregar" al final de una tarjeta.
+component AddRow inherits VerticalLayout {
+    in property <string> placeholder;
+    callback add(string);
+    Divider { }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 8px;
+        field := SInput {
+            placeholder-text: root.placeholder;
+            horizontal-stretch: 1;
+            accepted(text) => {
+                if (text != "") {
+                    root.add(text);
+                    self.text = "";
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            SButton {
+                text: "Agregar";
+                enabled: field.text != "";
+                clicked => {
+                    root.add(field.text);
+                    field.text = "";
+                }
+            }
+        }
+    }
+}
+
+// Elemento del menú lateral (estilo Raycast).
+component NavItem inherits Rectangle {
+    in property <string> title;
+    in property <string> glyph;
+    in property <bool> selected;
+    in property <bool> dimmed;
+    opacity: root.dimmed ? 0.48 : 1;
+    callback clicked();
+    height: 34px;
+    border-radius: 8px;
+    background: root.selected ? Theme.selected : area.has-hover ? Theme.text.with-alpha(0.045) : transparent;
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 10px;
+        GlyphTile {
+            y: (parent.height - self.height) / 2;
+            name: root.glyph;
+            size: 22px;
+        }
+        Text {
+            text: root.title;
+            font-size: 13px;
+            font-weight: root.selected ? 600 : 400;
+            color: root.selected ? Theme.text : Theme.text.with-alpha(0.88);
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// Título de página limpio estilo Apple/Raycast.
+component PageTitle inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    spacing: 4px;
+    padding-bottom: 4px;
+    Text {
+        text: root.title;
+        font-size: 21px;
+        font-weight: 700;
+        color: Theme.text;
+    }
+    if root.subtitle != "": Text {
+        text: root.subtitle;
+        font-size: 12.5px;
+        color: Theme.dim;
+        wrap: word-wrap;
+    }
+}
+
+export component Settings inherits Window {
+    title: "Ajustes de Vermar";
+    icon: @image-url("icons/vermar-app.png");
+    // Tamaño fijo, como la de Raycast en tamaño pequeño (crece con el tamaño
+    // de la interfaz). Con el mínimo igual al máximo no se puede agrandar,
+    // achicar ni maximizar: el diseño está hecho para este tamaño.
+    preferred-width: 800px;
+    preferred-height: 522px;
+    min-width: 800px;
+    max-width: 800px;
+    min-height: 522px;
+    max-height: 522px;
+    background: Theme.window-solid;
+    default-font-size: 13px;
+
+    // --- Barra de título propia (la de Windows se quita: ver win::remove_title_bar) ---
+    callback window-drag();
+    callback window-minimize();
+    callback window-close();
+
+    // --- Navegación y búsqueda ---
+    in-out property <int> page: 0;
+    in-out property <string> search;
+    in property <[SearchHit]> hits;
+    in property <string> status;
+    in property <bool> status-error;
+
+    // --- General ---
+    in-out property <bool> start-at-login;
+    in-out property <bool> tray-icon;
+    in property <[string]> hotkey-keys;
+    in property <string> hotkey-error;
+    in property <string> default-hotkey-label: "Win";
+    // --- Popover compartido para grabar cualquier atajo (global, app o comando) ---
+    in-out property <bool> hotkey-modal-open: false;
+    in-out property <string> hotkey-modal-key: "";
+    in-out property <string> hotkey-modal-title: "Vermar";
+    // El comando cuyo atajo se cambia (su ícono va abajo a la izquierda); el
+    // atajo de Vermar muestra el logo.
+    in-out property <ItemSetting> hotkey-modal-item;
+    in-out property <bool> hotkey-modal-vermar: true;
+    in-out property <[string]> hotkey-modal-keys;
+    in-out property <string> hotkey-modal-error;
+    property <length> hotkey-anchor-x: 0px;
+    property <length> hotkey-anchor-y: 0px;
+    property <length> hotkey-anchor-w: 0px;
+    property <length> hotkey-anchor-h: 0px;
+    in-out property <bool> follow-system;
+    in property <int> theme;      // modo: 0 claro, 1 oscuro
+    in property <int> ui-size;    // 0 pequeño, 1 mediano, 2 grande
+    // Ventanas: espacio entre ventanas y contra el borde (índice de
+    // WM-GAPS en settings.rs) y si al repetir una mitad pasa a ⅔ y ⅓.
+    in property <int> wm-gap;
+    in property <int> wm-screen-gap;
+    in-out property <bool> wm-cycle;
+    callback wm-set-gap(int);
+    callback wm-set-screen-gap(int);
+    callback wm-set-cycle(bool);
+    in property <[ThemeTile]> dark-themes;
+    in property <[ThemeTile]> light-themes;
+    in property <string> themes-error;
+    // Pestaña del selector de tema cuando "Seguir apariencia del sistema" está activo (-1 = seguir el modo actual).
+    property <int> theme-tab: -1;
+    property <bool> showing-dark-themes: root.follow-system
+        ? (root.theme-tab < 0 ? root.theme == 1 : root.theme-tab == 1)
+        : root.theme == 1;
+    // Modificadores mantenidos mientras el diálogo de grabación está abierto.
+    property <bool> rec-ctrl: false;
+    property <bool> rec-alt: false;
+    property <bool> rec-shift: false;
+    property <bool> rec-meta: false;
+    callback pick-theme(string, bool);
+    callback open-themes-folder();
+    public function show-page(i: int) {
+        root.go(i);
+    }
+
+    function open-hotkey-modal(
+        key: string,
+        title: string,
+        keys: [string],
+        ax: length,
+        ay: length,
+        aw: length,
+        ah: length,
+    ) {
+        root.hotkey-modal-key = key;
+        root.hotkey-modal-title = title;
+        root.hotkey-modal-vermar = key == "";
+        root.hotkey-modal-keys = keys;
+        root.hotkey-modal-error = "";
+        root.hotkey-anchor-x = ax;
+        root.hotkey-anchor-y = ay;
+        root.hotkey-anchor-w = aw;
+        root.hotkey-anchor-h = ah;
+        root.rec-ctrl = false;
+        root.rec-alt = false;
+        root.rec-shift = false;
+        root.rec-meta = false;
+        root.hotkey-modal-open = true;
+        root.hotkey-recording(true);
+        hotkey-capture.focus();
+    }
+
+    function open-item-hotkey-modal(item: ItemSetting, ax: length, ay: length, aw: length, ah: length) {
+        root.hotkey-modal-item = item;
+        root.open-hotkey-modal(item.key, item.name, item.hotkey-keys, ax, ay, aw, ah);
+    }
+
+    function close-hotkey-modal() {
+        if (root.hotkey-modal-open) {
+            root.hotkey-modal-open = false;
+            root.hotkey-modal-error = "";
+            root.rec-ctrl = false;
+            root.rec-alt = false;
+            root.rec-shift = false;
+            root.rec-meta = false;
+            root.hotkey-recording(false);
+        }
+    }
+
+    // --- Herramientas ---
+    in property <[ToolNav]> tools;
+    in property <ToolPage> tool;
+    in-out property <string> tool-id;
+    in property <[ItemSetting]> tool-commands;
+    callback open-tool(int);
+    callback tool-set-active(bool);
+    callback tool-uninstall();
+    callback tool-open-store();
+
+    public function go(page: int) {
+        root.close-hotkey-modal();
+        root.search = "";
+        root.page = page;
+        if (page >= 10 && page - 10 < root.tools.length) {
+            root.tool-id = root.tools[page - 10].id;
+            root.open-tool(page - 10);
+        }
+    }
+
+    // --- Aplicaciones ---
+    in property <[ItemSetting]> apps;
+    in property <string> apps-summary;
+    in property <bool> apps-loading;
+    in property <[string]> apps-folders;
+    callback apps-filter-edited(string);
+    callback apps-rescan();
+    callback apps-add-folder();
+    callback apps-remove-folder(int);
+
+    // Ajustes por resultado (apps y comandos).
+    callback item-set-visible(string, bool);
+    callback item-set-alias(string, string);
+    callback item-hotkey-recorded(string, string, bool, bool, bool, bool);
+    callback item-clear-hotkey(string);
+
+    // --- Búsqueda de archivos ---
+    in-out property <bool> files-enabled;
+    in property <string> files-summary;
+    in property <string> files-defaults;
+    in property <[string]> files-folders;
+    in property <[string]> files-ignore;
+    in property <bool> files-building;
+    callback files-set-enabled(bool);
+    callback files-add-folder();
+    callback files-remove-folder(int);
+    callback files-add-ignore(string);
+    callback files-remove-ignore(int);
+    callback files-rebuild();
+
+    // --- Comandos y scripts ---
+    in property <[ItemSetting]> commands;
+    in property <string> scripts-folder;
+    callback open-scripts-folder();
+    // Traducir con DeepL.
+    in property <bool> deepl-has-key;
+    in property <bool> deepl-checking;
+    in property <string> deepl-status;
+    in property <bool> deepl-error;
+    callback deepl-save(string);
+    callback deepl-remove();
+    callback deepl-open-site();
+
+    // --- Portapapeles y snippets ---
+    in-out property <bool> clip-enabled;
+    in-out property <int> clip-max;
+    in property <string> clip-summary;
+    in property <[string]> clip-ignore;
+    in property <[SnippetRow]> snippets;
+    in-out property <bool> snippet-editing;
+    in-out property <string> snippet-key;
+    in-out property <string> snippet-text;
+    in property <string> snippet-error;
+    callback clip-set-enabled(bool);
+    callback clip-set-max(int);
+    callback clip-add-ignore(string);
+    callback clip-remove-ignore(int);
+    callback snippet-new();
+    callback snippet-edit(string);
+    callback snippet-delete(string);
+    callback snippet-save();
+
+    // --- Spotify ---
+    in-out property <string> spotify-client-id;
+    in property <bool> spotify-id-ok;
+    in property <string> spotify-redirect-uri;
+    in property <bool> spotify-connected;
+    in property <bool> spotify-connecting;
+    in property <string> spotify-account;
+    callback spotify-set-client-id(string);
+    callback spotify-connect();
+    callback spotify-disconnect();
+    callback spotify-copy-redirect();
+    callback spotify-open-dashboard();
+
+    // --- Acerca de ---
+    in property <string> version;
+    in property <string> memory;
+    in property <string> config-folder;
+    callback open-config-folder();
+    callback open-config-file();
+
+    callback search-edited(string);
+    callback set-start-at-login(bool);
+    callback set-tray-icon(bool);
+    callback hotkey-recording(bool);
+    callback hotkey-recorded(string, bool, bool, bool, bool);
+    callback reset-hotkey();
+    callback set-follow-system(bool);
+    callback set-theme(int);
+    callback set-ui-size(int);
+    // Modo de la ventana del buscador: compacta o expandida (como en Raycast).
+    in-out property <bool> window-compact: false;
+    callback set-window-compact(bool);
+
+    public function set-dark(dark: bool) {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    property <[{title: string, glyph: string}]> sections: [
+        { title: "General", glyph: "sliders" },
+        { title: "Atajos y comandos", glyph: "script" },
+        { title: "Acerca de", glyph: "info" },
+    ];
+
+    HorizontalLayout {
+        // --- Menú lateral estilo Raycast ---
+        Rectangle {
+            width: 242px;
+            background: Theme.text.with-alpha(0.028);
+            VerticalLayout {
+                padding: 12px;
+                padding-top: 0px;
+                spacing: 3px;
+
+                // Parte de la barra de título: se arrastra para mover la ventana.
+                Rectangle {
+                    height: 48px;
+                    TouchArea {
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                root.window-drag();
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            GlyphTile {
+                                name: "vermar";
+                                size: 20px;
+                            }
+                        }
+                        Text {
+                            text: "Ajustes";
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.dim;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                SearchBox {
+                    text <=> root.search;
+                    edited(text) => {
+                        root.search-edited(text);
+                    }
+                }
+                Rectangle {
+                    height: 8px;
+                }
+                for section[i] in root.sections: NavItem {
+                    title: section.title;
+                    glyph: section.glyph;
+                    selected: root.search == "" && i == root.page;
+                    clicked => {
+                        root.go(i);
+                    }
+                }
+                Rectangle {
+                    height: 8px;
+                }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line.with-alpha(0.5);
+                }
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-top: 10px;
+                    padding-bottom: 4px;
+                    Text {
+                        text: "Herramientas";
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.faint;
+                    }
+                }
+                Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: tool-list.preferred-height;
+                    tool-list := VerticalLayout {
+                        width: parent.width;
+                        spacing: 2px;
+                        alignment: start;
+                        // Las desinstaladas no se ven (se instalan en la Tienda);
+                        // siguen en la lista para que cada página tenga su número.
+                        for nav[i] in root.tools: VerticalLayout {
+                            if nav.installed: NavItem {
+                                title: nav.name;
+                                glyph: nav.glyph;
+                                dimmed: !nav.active;
+                                selected: root.search == "" && root.page == 10 + i;
+                                clicked => {
+                                    root.go(10 + i);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            width: 1px;
+            background: Theme.line.with-alpha(0.7);
+        }
+
+        // --- Contenido ---
+        // El contenido, con la barra de desplazamiento del tema (ver ThemedScrollbar).
+        VerticalLayout {
+            horizontal-stretch: 1;
+            // Barra de título propia, como en Raycast (la de Windows se quita):
+            // el ícono y nombre de la página, en las herramientas el menú ⋯ y
+            // su interruptor, y los botones de la ventana. Se arrastra para
+            // moverla (no se maximiza). No se desplaza con la página.
+            Rectangle {
+                height: 48px;
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.line.with-alpha(0.7);
+                }
+                TouchArea {
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                            root.window-drag();
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 30px;
+                    spacing: 10px;
+                    if root.search == "": VerticalLayout {
+                        alignment: center;
+                        GlyphTile {
+                            name: root.page >= 10 ? root.tool.glyph : root.sections[root.page].glyph;
+                            size: 20px;
+                        }
+                    }
+                    Text {
+                        text: root.search != "" ? "Resultados"
+                            : root.page >= 10 ? root.tool.name : root.sections[root.page].title;
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: root.page >= 10 && !root.tool.active ? Theme.dim : Theme.text;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    if root.search == "" && root.page >= 10 && root.tool.core: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 24px;
+                            width: core-lbl.preferred-width + 18px;
+                            border-radius: 12px;
+                            background: Theme.text.with-alpha(0.06);
+                            border-width: 1px;
+                            border-color: Theme.line.with-alpha(0.6);
+                            core-lbl := Text {
+                                text: "Incluida en Vermar";
+                                font-size: 11.5px;
+                                color: Theme.dim;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                    // Menú ⋯: ver en la Tienda y desinstalar.
+                    if root.search == "" && root.page >= 10 && !root.tool.core: VerticalLayout {
+                        alignment: center;
+                        more-btn := Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 8px;
+                            background: more-ta.has-hover || more-ta.pressed ? Theme.soft : transparent;
+                            Image {
+                                source: @image-url("icons/more.svg");
+                                width: 17px;
+                                height: 17px;
+                                colorize: Theme.dim;
+                            }
+                            more-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    tool-menu.show();
+                                }
+                            }
+                            tool-menu := PopupWindow {
+                                x: parent.width - 190px;
+                                y: parent.height + 6px;
+                                width: 190px;
+                                height: 80px;
+                                Rectangle {
+                                    background: Theme.background;
+                                    border-radius: 10px;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    drop-shadow-blur: 18px;
+                                    drop-shadow-offset-y: 6px;
+                                    drop-shadow-color: Theme.shadow-panel;
+                                    VerticalLayout {
+                                        padding: 5px;
+                                        spacing: 2px;
+                                        MenuRow {
+                                            text: "Ver en la Tienda";
+                                            clicked => {
+                                                root.tool-open-store();
+                                            }
+                                        }
+                                        MenuRow {
+                                            text: "Desinstalar";
+                                            danger: true;
+                                            clicked => {
+                                                root.tool-uninstall();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Activa o desactivada (sin desinstalarla).
+                    if root.search == "" && root.page >= 10 && !root.tool.core: VerticalLayout {
+                        alignment: center;
+                        Toggle {
+                            checked: root.tool.active;
+                            toggled => {
+                                root.tool-set-active(self.checked);
+                            }
+                        }
+                    }
+                    Rectangle {
+                        width: 6px;
+                    }
+                    HorizontalLayout {
+                        WindowButton {
+                            kind: "min";
+                            clicked => {
+                                root.window-minimize();
+                            }
+                        }
+                        WindowButton {
+                            kind: "close";
+                            clicked => {
+                                root.window-close();
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+            vertical-stretch: 1;
+            settings-scroll := ScrollView {
+            width: parent.width;
+            height: parent.height;
+            vertical-scrollbar-policy: always-off;
+            content := VerticalLayout {
+                padding-left: 30px;
+                padding-right: 30px;
+                padding-top: 22px;
+                padding-bottom: 30px;
+                spacing: 14px;
+                alignment: start;
+
+                // Resultados del buscador.
+                if root.search != "": VerticalLayout {
+                    spacing: 14px;
+                    PageTitle {
+                        title: "Resultados";
+                        subtitle: root.hits.length == 0 ? "Ningún ajuste coincide con «" + root.search + "»." : "";
+                    }
+                    if root.hits.length > 0: Card {
+                        for hit[i] in root.hits: VerticalLayout {
+                            if i > 0: Divider { }
+                            Rectangle {
+                                height: 48px;
+                                background: hit-area.has-hover ? Theme.text.with-alpha(0.03) : transparent;
+                                hit-area := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.go(hit.page);
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    Text {
+                                        text: hit.title;
+                                        font-size: 13.5px;
+                                        font-weight: 500;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        color: Theme.text;
+                                    }
+                                    Text {
+                                        text: hit.section;
+                                        vertical-alignment: center;
+                                        font-size: 12px;
+                                        color: Theme.faint;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // --- General (estilo Raycast Settings) ---
+                if root.search == "" && root.page == 0: VerticalLayout {
+                    spacing: 12px;
+                    PageTitle {
+                        title: "General";
+                    }
+                    Card {
+                        SettingRow {
+                            title: "Abrir al iniciar sesión";
+                            Toggle {
+                                checked <=> root.start-at-login;
+                                toggled => {
+                                    root.set-start-at-login(self.checked);
+                                }
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: "Mostrar ícono en la bandeja";
+                            Toggle {
+                                checked <=> root.tray-icon;
+                                toggled => {
+                                    root.set-tray-icon(self.checked);
+                                }
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: "Atajo de Vermar";
+                            description: !root.hotkey-modal-open ? root.hotkey-error : "";
+                            description-error: true;
+                            main-hotkey-box := HorizontalLayout {
+                                spacing: 6px;
+                                // Como "Replace Start Menu" de Raycast: la tecla Windows
+                                // sola no se puede grabar (Windows abriría Inicio).
+                                if !(root.hotkey-keys.length == 1 && root.hotkey-keys[0] == "Win"): HotkeyPillButton {
+                                    keys: ["Usar la tecla Windows", "Win"];
+                                    clicked => {
+                                        root.hotkey-recorded(Key.Meta, false, false, false, true);
+                                    }
+                                }
+                                main-hotkey-btn := HotkeyPillButton {
+                                    keys: root.hotkey-keys;
+                                    clicked => {
+                                        root.open-hotkey-modal(
+                                            "",
+                                            "Vermar",
+                                            root.hotkey-keys,
+                                            main-hotkey-btn.absolute-position.x,
+                                            main-hotkey-btn.absolute-position.y,
+                                            main-hotkey-box.width,
+                                            main-hotkey-btn.height,
+                                        );
+                                    }
+                                }
+                                ResetIconButton {
+                                    clicked => {
+                                        root.reset-hotkey();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SectionHeading {
+                        text: "Apariencia";
+                    }
+                    Card {
+                        SettingRow {
+                            title: "Seguir apariencia del sistema";
+                            Toggle {
+                                checked <=> root.follow-system;
+                                toggled => {
+                                    root.theme-tab = -1;
+                                    root.set-follow-system(self.checked);
+                                }
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: "Modo";
+                            Segmented {
+                                options: ["Claro", "Oscuro"];
+                                current: root.theme;
+                                enabled: !root.follow-system;
+                                changed(i) => {
+                                    root.set-theme(i);
+                                }
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: "Tamaño de la interfaz";
+                            Segmented {
+                                options: ["Pequeño", "Mediano", "Grande"];
+                                current: root.ui-size;
+                                changed(i) => {
+                                    root.set-ui-size(i);
+                                }
+                            }
+                        }
+                        Divider { }
+                        // Modo de ventana, como en Raycast: dos vistas previas.
+                        HorizontalLayout {
+                            padding: 16px;
+                            padding-top: 12px;
+                            spacing: 14px;
+                            VerticalLayout {
+                                alignment: start;
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: "Modo de ventana";
+                                    font-size: 13.5px;
+                                    font-weight: 500;
+                                    color: Theme.text;
+                                }
+                                Text {
+                                    text: "Cómo se ve el buscador al abrirlo.";
+                                    font-size: 12px;
+                                    color: Theme.faint;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            WindowModeCard {
+                                label: "Compacto";
+                                compact: true;
+                                selected: root.window-compact;
+                                clicked => {
+                                    root.window-compact = true;
+                                    root.set-window-compact(true);
+                                }
+                            }
+                            WindowModeCard {
+                                label: "Expandido";
+                                compact: false;
+                                selected: !root.window-compact;
+                                clicked => {
+                                    root.window-compact = false;
+                                    root.set-window-compact(false);
+                                }
+                            }
+                        }
+                        Divider { }
+                        VerticalLayout {
+                            padding: 16px;
+                            padding-top: 12px;
+                            spacing: 12px;
+                            HorizontalLayout {
+                                spacing: 12px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Text {
+                                        text: "Tema";
+                                        font-size: 13.5px;
+                                        font-weight: 500;
+                                        color: Theme.text;
+                                    }
+                                    if root.themes-error != "": Text {
+                                        text: root.themes-error;
+                                        font-size: 12px;
+                                        color: Theme.danger;
+                                        overflow: elide;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        if root.follow-system: Segmented {
+                                            options: ["Claro", "Oscuro"];
+                                            current: root.theme-tab < 0 ? root.theme : root.theme-tab;
+                                            changed(i) => {
+                                                root.theme-tab = i;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if root.showing-dark-themes: ThemePicker {
+                                themes: root.dark-themes;
+                                picked(id) => {
+                                    root.pick-theme(id, true);
+                                }
+                            }
+                            if !root.showing-dark-themes: ThemePicker {
+                                themes: root.light-themes;
+                                picked(id) => {
+                                    root.pick-theme(id, false);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // --- Atajos y comandos ---
+                if root.search == "" && root.page == 1: VerticalLayout {
+                    spacing: 14px;
+                    PageTitle {
+                        title: "Atajos y comandos";
+                        subtitle: "Activa comandos y asigna alias o atajos rápidos.";
+                    }
+                    ItemList {
+                        items: root.commands;
+                        visible-label: "Activo";
+                        set-visible(key, on) => {
+                            root.item-set-visible(key, on);
+                        }
+                        set-alias(key, alias) => {
+                            root.item-set-alias(key, alias);
+                        }
+                        open-hotkey(item, ax, ay, aw, ah) => {
+                            root.open-item-hotkey-modal(item, ax, ay, aw, ah);
+                        }
+                        clear-hotkey(key) => {
+                            root.item-clear-hotkey(key);
+                        }
+                    }
+                }
+
+                // --- Página de herramienta (estilo Raycast Extensions) ---
+                if root.search == "" && root.page >= 10: VerticalLayout {
+                    spacing: 14px;
+
+                    // Cabecera centrada estilo Raycast: ícono grande 1:1, título y descripción balanceada.
+                    VerticalLayout {
+                        spacing: 8px;
+                        padding-top: 2px;
+                        padding-bottom: 10px;
+                        HorizontalLayout {
+                            alignment: center;
+                            GlyphTile {
+                                name: root.tool.glyph;
+                                size: 68px;
+                            }
+                        }
+                        Rectangle {
+                            height: 2px;
+                        }
+                        Text {
+                            text: root.tool.name;
+                            font-size: 26px;
+                            font-weight: 700;
+                            color: Theme.text;
+                            horizontal-alignment: center;
+                        }
+                        HorizontalLayout {
+                            padding-left: 48px;
+                            padding-right: 48px;
+                            Text {
+                                text: root.tool.description;
+                                font-size: 13px;
+                                color: Theme.dim;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // --- Aplicaciones ---
+                    if root.tool-id == "apps": VerticalLayout {
+                        spacing: 12px;
+                        Card {
+                            SettingRow {
+                                title: "Apps portables";
+                                description: root.apps-summary != "" ? root.apps-summary : "Carpetas extra donde buscar ejecutables.";
+                                SButton {
+                                    text: "Agregar carpeta…";
+                                    clicked => {
+                                        root.apps-add-folder();
+                                    }
+                                }
+                            }
+                            RemovableList {
+                                values: root.apps-folders;
+                                remove(i) => {
+                                    root.apps-remove-folder(i);
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            SInput {
+                                placeholder-text: "Filtrar aplicaciones…";
+                                horizontal-stretch: 1;
+                                edited(text) => {
+                                    root.apps-filter-edited(text);
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                SButton {
+                                    text: root.apps-loading ? "Buscando…" : "Reescanear";
+                                    enabled: !root.apps-loading;
+                                    clicked => {
+                                        root.apps-rescan();
+                                    }
+                                }
+                            }
+                        }
+                        ItemList {
+                            items: root.apps;
+                            set-visible(key, on) => {
+                                root.item-set-visible(key, on);
+                            }
+                            set-alias(key, alias) => {
+                                root.item-set-alias(key, alias);
+                            }
+                            open-hotkey(item, ax, ay, aw, ah) => {
+                                root.open-item-hotkey-modal(item, ax, ay, aw, ah);
+                            }
+                            clear-hotkey(key) => {
+                                root.item-clear-hotkey(key);
+                            }
+                        }
+                    }
+
+                    // --- Búsqueda de archivos ---
+                    if root.tool-id == "files": VerticalLayout {
+                        spacing: 12px;
+                        Card {
+                            SettingRow {
+                                title: "Indexado de archivos";
+                                description: root.files-summary != "" ? root.files-summary : "Busca archivos escribiendo su nombre o «f».";
+                                SButton {
+                                    text: root.files-building ? "Indexando…" : "Reconstruir";
+                                    enabled: !root.files-building && root.files-enabled;
+                                    clicked => {
+                                        root.files-rebuild();
+                                    }
+                                }
+                                Toggle {
+                                    y: (parent.height - self.height) / 2;
+                                    checked <=> root.files-enabled;
+                                    toggled => {
+                                        root.files-set-enabled(self.checked);
+                                    }
+                                }
+                            }
+                        }
+                        Card {
+                            SettingRow {
+                                title: "Carpetas indexadas";
+                                description: "Siempre: " + root.files-defaults;
+                                SButton {
+                                    text: "Agregar carpeta…";
+                                    clicked => {
+                                        root.files-add-folder();
+                                    }
+                                }
+                            }
+                            RemovableList {
+                                values: root.files-folders;
+                                remove(i) => {
+                                    root.files-remove-folder(i);
+                                }
+                            }
+                        }
+                        Card {
+                            SettingRow {
+                                title: "Carpetas ignoradas";
+                                description: "No se recorren durante el indexado.";
+                            }
+                            RemovableList {
+                                values: root.files-ignore;
+                                remove(i) => {
+                                    root.files-remove-ignore(i);
+                                }
+                            }
+                            AddRow {
+                                placeholder: "Nombre de carpeta, p. ej. dist";
+                                add(text) => {
+                                    root.files-add-ignore(text);
+                                }
+                            }
+                        }
+                    }
+
+                    // --- Ventanas ---
+                    if root.tool-id == "windows": Card {
+                        SettingRow {
+                            title: "Espacio entre ventanas";
+                            description: "Entre dos ventanas acomodadas una al lado de la otra.";
+                            Segmented {
+                                options: ["Ninguno", "4 px", "8 px", "16 px"];
+                                current: root.wm-gap;
+                                changed(i) => {
+                                    root.wm-set-gap(i);
+                                }
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: "Margen de la pantalla";
+                            description: "Entre las ventanas y el borde de la pantalla.";
+                            Segmented {
+                                options: ["Ninguno", "4 px", "8 px", "16 px"];
+                                current: root.wm-screen-gap;
+                                changed(i) => {
+                                    root.wm-set-screen-gap(i);
+                                }
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: "Cambiar al repetir";
+                            description: "Repetir una mitad la pasa a ⅔ y después a ⅓.";
+                            Toggle {
+                                y: (parent.height - self.height) / 2;
+                                checked <=> root.wm-cycle;
+                                toggled => {
+                                    root.wm-set-cycle(self.checked);
+                                }
+                            }
+                        }
+                    }
+
+                    // --- Scripts ---
+                    if root.tool-id == "scripts": Card {
+                        SettingRow {
+                            title: "Carpeta de scripts";
+                            description: root.scripts-folder;
+                            SButton {
+                                text: "Abrir carpeta";
+                                clicked => {
+                                    root.open-scripts-folder();
+                                }
+                            }
+                        }
+                    }
+
+                    // --- Traducir (DeepL) ---
+                    if root.tool-id == "translate": Card {
+                        SettingRow {
+                            title: root.deepl-has-key ? "Conectado a DeepL" : "Traducir con DeepL";
+                            description: root.deepl-status;
+                            if root.deepl-has-key: SButton {
+                                text: "Quitar clave";
+                                enabled: !root.deepl-checking;
+                                clicked => {
+                                    root.deepl-remove();
+                                }
+                            }
+                            if !root.deepl-has-key: SButton {
+                                text: "Clave gratis";
+                                clicked => {
+                                    root.deepl-open-site();
+                                }
+                            }
+                        }
+                        Divider { }
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            padding-top: 10px;
+                            padding-bottom: 12px;
+                            spacing: 8px;
+                            deepl-field := SInput {
+                                horizontal-stretch: 1;
+                                password: true;
+                                enabled: !root.deepl-checking;
+                                placeholder-text: root.deepl-has-key
+                                    ? "Pega otra clave para reemplazarla…"
+                                    : "Pega aquí tu clave de DeepL (termina en :fx)…";
+                                accepted(text) => {
+                                    if (text != "") {
+                                        root.deepl-save(text);
+                                        self.text = "";
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                SButton {
+                                    text: root.deepl-checking ? "Comprobando…" : "Guardar";
+                                    primary: true;
+                                    enabled: !root.deepl-checking && deepl-field.text != "";
+                                    clicked => {
+                                        root.deepl-save(deepl-field.text);
+                                        deepl-field.text = "";
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // --- Portapapeles ---
+                    if root.tool-id == "clipboard": VerticalLayout {
+                        spacing: 12px;
+                        Card {
+                            SettingRow {
+                                title: "Guardar historial";
+                                description: root.clip-summary;
+                                Toggle {
+                                    checked <=> root.clip-enabled;
+                                    toggled => {
+                                        root.clip-set-enabled(self.checked);
+                                    }
+                                }
+                            }
+                            Divider { }
+                            SettingRow {
+                                title: "Límite del historial";
+                                description: "Cantidad máxima de elementos guardados.";
+                                NumberStepper {
+                                    minimum: 10;
+                                    maximum: 2000;
+                                    step-size: 10;
+                                    value <=> root.clip-max;
+                                    edited(v) => {
+                                        root.clip-set-max(v);
+                                    }
+                                }
+                            }
+                        }
+                        Card {
+                            SettingRow {
+                                title: "Apps ignoradas";
+                                description: "Su contenido copiado nunca se guarda.";
+                            }
+                            RemovableList {
+                                values: root.clip-ignore;
+                                remove(i) => {
+                                    root.clip-remove-ignore(i);
+                                }
+                            }
+                            AddRow {
+                                placeholder: "Ejecutable, p. ej. KeePassXC.exe";
+                                add(text) => {
+                                    root.clip-add-ignore(text);
+                                }
+                            }
+                        }
+                    }
+
+                    // --- Snippets ---
+                    if root.tool-id == "snippets": Card {
+                        SettingRow {
+                            title: "Tus snippets";
+                            description: "Usa {fecha} y {hora} para rellenado automático.";
+                            SButton {
+                                text: "Nuevo snippet";
+                                primary: true;
+                                clicked => {
+                                    root.snippet-new();
+                                }
+                            }
+                        }
+                        if root.snippet-editing: VerticalLayout {
+                            Divider { }
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 10px;
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text {
+                                        text: "Palabra";
+                                        width: 68px;
+                                        font-size: 13px;
+                                        color: Theme.dim;
+                                        vertical-alignment: center;
+                                    }
+                                    SInput {
+                                        horizontal-stretch: 1;
+                                        text <=> root.snippet-key;
+                                        placeholder-text: "p. ej. firma";
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text {
+                                        text: "Texto";
+                                        width: 68px;
+                                        font-size: 13px;
+                                        color: Theme.dim;
+                                    }
+                                    TextEdit {
+                                        horizontal-stretch: 1;
+                                        height: 108px;
+                                        text <=> root.snippet-text;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                if root.snippet-error != "": Text {
+                                    text: root.snippet-error;
+                                    color: Theme.danger;
+                                    font-size: 12px;
+                                }
+                                HorizontalLayout {
+                                    alignment: end;
+                                    spacing: 8px;
+                                    SButton {
+                                        text: "Cancelar";
+                                        clicked => {
+                                            root.snippet-editing = false;
+                                        }
+                                    }
+                                    SButton {
+                                        text: "Guardar";
+                                        primary: true;
+                                        clicked => {
+                                            root.snippet-save();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for snippet in root.snippets: snippet-row := VerticalLayout {
+                            property <bool> confirm: false;
+                            Divider { }
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                height: 48px;
+                                spacing: 10px;
+                                Text {
+                                    text: snippet.keyword;
+                                    font-weight: 600;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                    color: Theme.text;
+                                }
+                                Text {
+                                    text: snippet.preview;
+                                    font-size: 12.5px;
+                                    color: Theme.faint;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    SButton {
+                                        text: "Editar";
+                                        clicked => {
+                                            root.snippet-edit(snippet.keyword);
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    SButton {
+                                        text: snippet-row.confirm ? "¿Borrar?" : "Borrar";
+                                        clicked => {
+                                            if (snippet-row.confirm) {
+                                                root.snippet-delete(snippet.keyword);
+                                            }
+                                            snippet-row.confirm = !snippet-row.confirm;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // --- Spotify (estilo Raycast Spotify Player) ---
+                    if root.tool-id == "spotify": VerticalLayout {
+                        spacing: 12px;
+                        // Con la cuenta conectada: quién y el botón para cerrar sesión.
+                        // Sin conectar no se muestra: la guía de abajo es la que conecta.
+                        if root.spotify-connected: Card {
+                            HorizontalLayout {
+                                min-height: 54px;
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                padding-top: 10px;
+                                padding-bottom: 10px;
+                                spacing: 12px;
+                                Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    width: 9px;
+                                    height: 9px;
+                                    border-radius: 4.5px;
+                                    background: #22c55e;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Text {
+                                        text: "Conectado a Spotify";
+                                        font-size: 13.5px;
+                                        font-weight: 500;
+                                        color: Theme.text;
+                                    }
+                                    Text {
+                                        text: "Sesión activa como " + root.spotify-account;
+                                        font-size: 12px;
+                                        color: Theme.faint;
+                                        overflow: elide;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    SButton {
+                                        text: "Cerrar sesión";
+                                        clicked => {
+                                            root.spotify-disconnect();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // Guía de una sola vez: Spotify pide que cada persona
+                        // cree su propia "app" gratuita para usar su cuenta.
+                        if !root.spotify-connected: SectionHeading {
+                            text: "Conéctalo en 3 pasos (una sola vez)";
+                        }
+                        if !root.spotify-connected: Card {
+                            StepRow {
+                                number: "1";
+                                title: "Abre Spotify for Developers";
+                                description: "Inicia sesión con tu cuenta de Spotify (necesita Premium). Vermar copia por ti la dirección que te van a pedir.";
+                                done: root.spotify-id-ok;
+                                SButton {
+                                    text: "Abrir";
+                                    primary: !root.spotify-id-ok;
+                                    clicked => {
+                                        root.spotify-open-dashboard();
+                                    }
+                                }
+                            }
+                            Divider { }
+                            StepRow {
+                                number: "2";
+                                title: "Crea la app";
+                                description: "Nombre y descripción: Vermar. En «Redirect URIs» pega con Ctrl+V y pulsa Add. Marca «Web API», acepta los términos y guarda.";
+                                done: root.spotify-id-ok;
+                                SButton {
+                                    text: "Copiar dirección";
+                                    clicked => {
+                                        root.spotify-copy-redirect();
+                                    }
+                                }
+                            }
+                            Divider { }
+                            StepRow {
+                                number: "3";
+                                title: "Copia el Client ID";
+                                description: root.spotify-connecting
+                                    ? "Acepta en la página de Spotify que se abrió y vuelve aquí."
+                                    : !root.spotify-id-ok
+                                    ? "Está en la página de tu app. Cópialo y Vermar lo detecta solo y te lleva a aceptar. Si lo pegas aquí, pulsa Conectar."
+                                    : "Client ID listo. Pulsa Conectar y acepta en el navegador.";
+                                done: false;
+                                SInput {
+                                    width: 200px;
+                                    placeholder-text: "O pégalo aquí…";
+                                    text <=> root.spotify-client-id;
+                                    edited(text) => {
+                                        root.spotify-set-client-id(text);
+                                    }
+                                }
+                                SButton {
+                                    text: root.spotify-connecting ? "Esperando…" : "Conectar";
+                                    primary: root.spotify-id-ok;
+                                    enabled: !root.spotify-connecting && root.spotify-id-ok;
+                                    clicked => {
+                                        root.spotify-connect();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // --- Comandos (justo debajo, como en Raycast) ---
+                    if root.tool.installed && root.tool-commands.length > 0: SectionHeading {
+                        text: "Comandos";
+                    }
+                    if root.tool.installed && root.tool-commands.length > 0: ItemList {
+                        items: root.tool-commands;
+                        fit: true;
+                        visible-label: "Activo";
+                        set-visible(key, on) => {
+                            root.item-set-visible(key, on);
+                        }
+                        set-alias(key, alias) => {
+                            root.item-set-alias(key, alias);
+                        }
+                        open-hotkey(item, ax, ay, aw, ah) => {
+                            root.open-item-hotkey-modal(item, ax, ay, aw, ah);
+                        }
+                        clear-hotkey(key) => {
+                            root.item-clear-hotkey(key);
+                        }
+                    }
+
+                }
+
+                // --- Acerca de (estilo Apple centrado) ---
+                if root.search == "" && root.page == 2: VerticalLayout {
+                    spacing: 16px;
+                    VerticalLayout {
+                        spacing: 8px;
+                        padding-top: 12px;
+                        padding-bottom: 6px;
+                        HorizontalLayout {
+                            alignment: center;
+                            Image {
+                                width: 56px;
+                                height: 56px;
+                                source: Theme.logo-56;
+                            }
+                        }
+                        Text {
+                            text: "Vermar";
+                            font-size: 24px;
+                            font-weight: 700;
+                            color: Theme.text;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Versión " + root.version;
+                            font-size: 13px;
+                            color: Theme.faint;
+                            horizontal-alignment: center;
+                        }
+                    }
+                    Card {
+                        SettingRow {
+                            title: "Uso de memoria";
+                            description: "Consumo actual de Vermar en segundo plano.";
+                            Text {
+                                text: root.memory;
+                                font-size: 14px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: "Configuración";
+                            description: root.config-folder;
+                            SButton {
+                                text: "Abrir config.toml";
+                                clicked => {
+                                    root.open-config-file();
+                                }
+                            }
+                            SButton {
+                                text: "Abrir carpeta";
+                                clicked => {
+                                    root.open-config-folder();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+            ThemedScrollbar {
+                x: parent.width - self.width;
+                height: parent.height;
+                content-height: settings-scroll.content-height;
+                visible-height: settings-scroll.visible-height;
+                content-y <=> settings-scroll.content-y;
+            }
+        }
+        }
+    }
+
+    // Popover flotante estilo Raycast para asignar/cambiar cualquier atajo.
+    Rectangle {
+        visible: root.hotkey-modal-open;
+        width: parent.width;
+        height: parent.height;
+        background: transparent;
+
+        // Clic fuera del popover: cierra y aplica el atajo. La rueda del
+        // mouse no hace nada mientras está abierto (la página queda quieta).
+        TouchArea {
+            clicked => {
+                root.close-hotkey-modal();
+            }
+            scroll-event(event) => {
+                accept
+            }
+        }
+
+        hotkey-capture := FocusScope {
+            enabled: root.hotkey-modal-open;
+            key-pressed(event) => {
+                if (!root.hotkey-modal-open) {
+                    return reject;
+                }
+                let has-mod = event.modifiers.control || event.modifiers.alt
+                    || event.modifiers.shift || event.modifiers.meta;
+                if (event.text == Key.Escape || (event.text == Key.Return && !has-mod)) {
+                    root.close-hotkey-modal();
+                    return accept;
+                }
+                if (event.text == Key.Control || event.text == Key.Shift || event.text == Key.Alt
+                    || event.text == Key.Meta || event.text == Key.AltGr) {
+                    root.rec-ctrl = event.modifiers.control || event.text == Key.Control;
+                    root.rec-alt = event.modifiers.alt || event.text == Key.Alt || event.text == Key.AltGr;
+                    root.rec-shift = event.modifiers.shift || event.text == Key.Shift;
+                    root.rec-meta = event.modifiers.meta || event.text == Key.Meta;
+                    return accept;
+                }
+                root.rec-ctrl = false;
+                root.rec-alt = false;
+                root.rec-shift = false;
+                root.rec-meta = false;
+                if (root.hotkey-modal-key == "") {
+                    root.hotkey-recorded(event.text, event.modifiers.control, event.modifiers.alt,
+                        event.modifiers.shift, event.modifiers.meta);
+                } else {
+                    root.item-hotkey-recorded(root.hotkey-modal-key, event.text,
+                        event.modifiers.control, event.modifiers.alt,
+                        event.modifiers.shift, event.modifiers.meta);
+                }
+                accept
+            }
+            key-released(event) => {
+                if (!root.hotkey-modal-open) {
+                    return reject;
+                }
+                root.rec-ctrl = event.modifiers.control && event.text != Key.Control;
+                root.rec-alt = event.modifiers.alt && event.text != Key.Alt && event.text != Key.AltGr;
+                root.rec-shift = event.modifiers.shift && event.text != Key.Shift;
+                root.rec-meta = event.modifiers.meta && event.text != Key.Meta;
+                accept
+            }
+        }
+
+        // Tarjeta del popover anclada justo arriba del recuadro del comando/atajo.
+        Rectangle {
+            width: 310px;
+            height: popover-body.preferred-height;
+            x: min(
+                max(root.hotkey-anchor-x + root.hotkey-anchor-w - self.width, 16px),
+                parent.width - self.width - 16px,
+            );
+            y: root.hotkey-anchor-y - self.height - 8px >= 12px
+                ? root.hotkey-anchor-y - self.height - 8px
+                : min(root.hotkey-anchor-y + root.hotkey-anchor-h + 8px, parent.height - self.height - 12px);
+            border-radius: 12px;
+            background: Theme.background;
+            border-width: 1px;
+            border-color: Theme.is-dark
+                ? Theme.text.with-alpha(0.16)
+                : Theme.line;
+            drop-shadow-blur: 28px;
+            drop-shadow-offset-y: 10px;
+            drop-shadow-color: Theme.shadow;
+
+            // Elevación suave usando el tono real del tema activo (sin tapar el borde 1px).
+            if Theme.is-dark: Rectangle {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: parent.border-radius - 1px;
+                background: Theme.selection;
+                opacity: 0.72;
+            }
+            if Theme.is-dark: Rectangle {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                border-radius: parent.border-radius - 1px;
+                background: Theme.text.with-alpha(0.035);
+            }
+
+            // Absorbe los clics dentro del popover para no cerrarlo.
+            TouchArea {
+                clicked => {
+                    hotkey-capture.focus();
+                }
+            }
+
+            popover-body := VerticalLayout {
+                // Zona central: teclas grandes + indicación.
+                VerticalLayout {
+                    min-height: 118px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    padding-top: 22px;
+                    padding-bottom: 18px;
+                    spacing: 12px;
+                    alignment: center;
+
+                    // Teclas activas (o modificadores en vivo mientras se presionan).
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: center;
+                        if root.rec-ctrl || root.rec-alt || root.rec-shift || root.rec-meta: HorizontalLayout {
+                            spacing: 6px;
+                            alignment: center;
+                            if root.rec-ctrl: Rectangle {
+                                height: 24px;
+                                width: max(26px, rc-lbl.preferred-width + 16px);
+                                border-radius: 5px;
+                                background: Theme.accent.with-alpha(0.22);
+                                border-width: 1px;
+                                border-color: Theme.accent.with-alpha(0.55);
+                                rc-lbl := Text {
+                                    text: "Ctrl";
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: Theme.text;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if root.rec-alt: Rectangle {
+                                height: 24px;
+                                width: max(26px, ra-lbl.preferred-width + 16px);
+                                border-radius: 5px;
+                                background: Theme.accent.with-alpha(0.22);
+                                border-width: 1px;
+                                border-color: Theme.accent.with-alpha(0.55);
+                                ra-lbl := Text {
+                                    text: "Alt";
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: Theme.text;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if root.rec-shift: Rectangle {
+                                height: 24px;
+                                width: max(26px, rs-lbl.preferred-width + 16px);
+                                border-radius: 5px;
+                                background: Theme.accent.with-alpha(0.22);
+                                border-width: 1px;
+                                border-color: Theme.accent.with-alpha(0.55);
+                                rs-lbl := Text {
+                                    text: "Shift";
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: Theme.text;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if root.rec-meta: Rectangle {
+                                height: 24px;
+                                width: max(26px, rm-lbl.preferred-width + 16px);
+                                border-radius: 5px;
+                                background: Theme.accent.with-alpha(0.22);
+                                border-width: 1px;
+                                border-color: Theme.accent.with-alpha(0.55);
+                                rm-lbl := KeyText {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: "Win";
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: Theme.text;
+                                }
+                            }
+                        }
+                        if !(root.rec-ctrl || root.rec-alt || root.rec-shift || root.rec-meta)
+                            && root.hotkey-modal-keys.length > 0: HorizontalLayout {
+                            spacing: 6px;
+                            alignment: center;
+                            for key in root.hotkey-modal-keys: Rectangle {
+                                height: 24px;
+                                width: max(26px, mk-lbl.preferred-width + 16px);
+                                border-radius: 5px;
+                                background: Theme.text.with-alpha(0.08);
+                                border-width: 1px;
+                                border-color: Theme.text.with-alpha(0.13);
+                                mk-lbl := KeyText {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    text: key;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    color: Theme.text;
+                                }
+                            }
+                        }
+                        if !(root.rec-ctrl || root.rec-alt || root.rec-shift || root.rec-meta)
+                            && root.hotkey-modal-keys.length == 0: Rectangle {
+                            height: 24px;
+                            width: empty-k.preferred-width + 20px;
+                            border-radius: 5px;
+                            background: Theme.text.with-alpha(0.08);
+                            border-width: 1px;
+                            border-color: Theme.text.with-alpha(0.14);
+                            empty-k := Text {
+                                text: "Sin atajo";
+                                font-size: 12.5px;
+                                color: Theme.dim;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Indicación o mensaje de error.
+                    if root.hotkey-modal-error != "": Text {
+                        text: root.hotkey-modal-error;
+                        font-size: 12px;
+                        color: Theme.danger;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if root.hotkey-modal-error == "": HorizontalLayout {
+                        spacing: 6px;
+                        alignment: center;
+                        Text {
+                            text: root.hotkey-modal-keys.length > 0
+                                ? "Presiona teclas para cambiarlo"
+                                : "Presiona las teclas para el atajo";
+                            font-size: 12.5px;
+                            color: Theme.faint;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            width: 15px;
+                            height: 15px;
+                            border-radius: 7.5px;
+                            border-width: 1px;
+                            border-color: Theme.faint;
+                            Text {
+                                text: "i";
+                                font-size: 10px;
+                                font-weight: 600;
+                                color: Theme.faint;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                // Divisor fino antes del pie.
+                Rectangle {
+                    height: 1px;
+                    background: Theme.text.with-alpha(0.12);
+                }
+
+                // Barra inferior: logo + destino a la izquierda, "Cerrar Esc o ↵" a la derecha.
+                HorizontalLayout {
+                    height: 36px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 7px;
+                        if root.hotkey-modal-vermar: Image {
+                            y: (parent.height - self.height) / 2;
+                            width: 16px;
+                            height: 16px;
+                            source: Theme.logo-16;
+                        }
+                        if !root.hotkey-modal-vermar: ItemIcon {
+                            y: (parent.height - self.height) / 2;
+                            data: root.hotkey-modal-item;
+                            size: 16px;
+                        }
+                        Text {
+                            text: root.hotkey-modal-title;
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    Rectangle {
+                        width: close-hint.preferred-width + 8px;
+                        height: 24px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 6px;
+                        background: close-area.has-hover ? Theme.text.with-alpha(0.08) : transparent;
+                        close-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.close-hotkey-modal();
+                            }
+                        }
+                        close-hint := HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            spacing: 5px;
+                            alignment: center;
+                            Text {
+                                text: "Cerrar";
+                                font-size: 11.5px;
+                                font-weight: 500;
+                                color: Theme.dim;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                height: 19px;
+                                width: esc-lbl.preferred-width + 10px;
+                                border-radius: 4px;
+                                background: Theme.text.with-alpha(0.11);
+                                border-width: 1px;
+                                border-color: Theme.text.with-alpha(0.15);
+                                esc-lbl := Text {
+                                    text: "Esc";
+                                    font-size: 10.5px;
+                                    font-weight: 500;
+                                    color: Theme.text;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Text {
+                                text: "o";
+                                font-size: 11.5px;
+                                color: Theme.faint;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                height: 19px;
+                                width: 22px;
+                                border-radius: 4px;
+                                background: Theme.text.with-alpha(0.11);
+                                border-width: 1px;
+                                border-color: Theme.text.with-alpha(0.15);
+                                Image {
+                                    width: 11px;
+                                    height: 11px;
+                                    source: @image-url("icons/enter.svg");
+                                    colorize: Theme.text;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Aviso flotante abajo a la derecha.
+    if root.status != "": Rectangle {
+        x: parent.width - self.width - 20px;
+        y: parent.height - self.height - 20px;
+        width: min(toast.preferred-width + 28px, parent.width - 280px);
+        height: max(36px, toast.preferred-height + 16px);
+        border-radius: 10px;
+        background: root.status-error ? Theme.danger : Theme.text;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: Theme.shadow-panel;
+        toast := Text {
+            text: root.status;
+            font-size: 13px;
+            font-weight: 500;
+            color: root.status-error ? white : Theme.background;
+            wrap: word-wrap;
+            width: parent.width - 28px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}

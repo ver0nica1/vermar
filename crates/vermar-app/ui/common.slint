@@ -1,0 +1,274 @@
+// Componentes y colores compartidos por el launcher y la ventana de ajustes.
+
+
+// Colores del tema activo. Rust pone los colores con nombre (de themes.toml) y
+// los anima al cambiar de tema; los demás tonos salen de ellos. Los demás
+// archivos .slint no escriben colores a mano: los toman de aquí.
+export global Theme {
+    in-out property <color> background: #1c1c1c;
+    // Fondo de abajo (degradado de la ventana, como en Raycast).
+    in-out property <color> background-secondary: #161616;
+    in-out property <color> selection: #ffffff17;
+    in-out property <color> text: #f5f5f5;
+    in-out property <color> text-secondary: #ffffff73;
+    in-out property <color> accent: #a46bf5;
+    // El color de selección del tema, opaco (tiñe la tarjeta de la calculadora).
+    in-out property <color> tint: #ffffff;
+    in-out property <color> border: #ffffff1f;
+    in-out property <color> shadow: #00000040;
+    in-out property <color> danger: #dc2626;
+
+    // Fondo de las ventanas, como el de Raycast: degradado de arriba hacia
+    // abajo, semitransparente sobre el desenfoque de Windows (lo de atrás se
+    // adivina pero no se lee). Los demás tonos son el texto con transparencia,
+    // así que se ven bien encima.
+    out property <float> glass: is-dark ? 0.84 : 0.88;
+    out property <brush> window-background: @linear-gradient(180deg,
+        background.with-alpha(glass) 0%, background-secondary.with-alpha(glass) 100%);
+    // El buscador, opaco: con el degradado del tema pero sin que se vea lo
+    // de atrás.
+    out property <brush> launcher-background: @linear-gradient(180deg,
+        background 0%, background-secondary 100%);
+    // El mismo degradado, sólido (ventanas normales, como la de Ajustes).
+    out property <brush> window-solid: @linear-gradient(180deg,
+        background 0%, background-secondary 100%);
+
+    // Fondo suave de tarjetas, teclas y campos.
+    out property <color> soft: text.with-alpha(0.06);
+    // Tarjetas grandes (calculadora), teñidas como en Raycast: el color de
+    // selección del tema al 12 % sobre el fondo (lila en Dawn, azul pizarra
+    // en Sky, gris en Dark y Light). Las etiquetas y la línea son el texto al
+    // 10 % encima de la tarjeta. Medido en capturas de Raycast.
+    out property <color> card-tint: tint.mix(background, 0.12);
+    out property <color> card-tint-idle: tint.mix(background, 0.07);
+    out property <color> card-tint-strong: text.mix(card-tint, 0.1);
+    out property <color> selected: selection;
+    // Los temas (como los de Raycast) traen el texto secundario y los bordes
+    // como el texto con transparencia. La interfaz les ajusta la opacidad con
+    // with-alpha(), que la reemplaza en vez de multiplicarla, así que aquí
+    // van ya mezclados con el fondo, sólidos: si no, un borde al 10 % pasa a
+    // 75 % y se ve como una raya oscura.
+    out property <color> faint: text-secondary.with-alpha(1).mix(background, text-secondary.alpha / 255);
+    // Entre el texto principal y el secundario.
+    out property <color> dim: text.mix(faint, 0.5);
+    out property <color> line: border.with-alpha(1).mix(background, border.alpha / 255);
+    // Sombras: la base es la de la perilla de los interruptores; los paneles
+    // flotantes y avisos la usan un poco más suave, y los segmentos aún más.
+    out property <color> shadow-panel: shadow.transparentize(0.125);
+    out property <color> shadow-subtle: shadow.transparentize(0.35);
+    // ¿El tema activo es oscuro? Calculado por luminancia del fondo.
+    out property <bool> is-dark: (background.red * 0.299 + background.green * 0.587 + background.blue * 0.114) < 128;
+    // Texto legible sobre botones con color de acento (oscuro sobre acentos pastel).
+    out property <color> on-accent: (accent.red * 0.299 + accent.green * 0.587 + accent.blue * 0.114) > 162 ? #14141c : white;
+
+    // Escala física activa de la ventana y rasterización 1:1 de íconos vectoriales.
+    in-out property <float> scale: 0.0;
+    pure callback tile-icon(string, length, float) -> image;
+
+    // Logo de Vermar preparado al tamaño físico exacto para cada escala de pantalla.
+    // Logos al tamaño exacto en que se dibujan (achicar uno más grande lo
+    // deja borroso).
+    in-out property <image> logo-16: @image-url("icons/vermar-app-64.png");
+    in-out property <image> logo-26: @image-url("icons/vermar-app-64.png");
+    in-out property <image> logo-20: @image-url("icons/vermar-app-64.png");
+    in-out property <image> logo-24: @image-url("icons/vermar-app-64.png");
+    in-out property <image> logo-30: @image-url("icons/vermar-app-64.png");
+    in-out property <image> logo-56: @image-url("icons/vermar-app-128.png");
+    in-out property <image> logo-84: @image-url("icons/vermar-app-256.png");
+}
+
+// El nombre de una tecla; la tecla Windows ("Win") se dibuja con su logo.
+export component KeyText {
+    in property <string> text;
+    in property <length> font-size: 12px;
+    in property <int> font-weight: 400;
+    in property <color> color: Theme.text;
+    property <bool> win: root.text == "Win";
+    property <length> logo: round(root.font-size * 0.92 / 1px) * 1px;
+    preferred-width: root.win ? root.logo : label.preferred-width;
+    preferred-height: label.preferred-height;
+    label := Text {
+        visible: !root.win;
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: root.color;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.win: Image {
+        width: root.logo;
+        height: root.logo;
+        source: @image-url("icons/windows.svg");
+        colorize: root.color;
+    }
+}
+
+// Tecla dibujada como una "tecla" (Ctrl, ↵, K, el logo de Windows...).
+export component Keycap inherits Rectangle {
+    in property <string> text;
+    height: 21px;
+    width: root.text == "↵" || root.text == "Win" ? 22px : max(21px, label.preferred-width + 10px);
+    border-radius: 5px;
+    background: Theme.text.with-alpha(0.065);
+    border-width: 1px;
+    border-color: Theme.text.with-alpha(0.085);
+    if root.text == "Win": Image {
+        width: 10px;
+        height: 10px;
+        source: @image-url("icons/windows.svg");
+        colorize: Theme.dim;
+    }
+    label := Text {
+        visible: root.text != "↵" && root.text != "Win";
+        text: root.text;
+        font-size: 11px;
+        color: Theme.dim;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    // La fuente del sistema no trae "↵": lo dibujamos.
+    if root.text == "↵": Image {
+        width: 13px;
+        height: 13px;
+        source: @image-url("icons/enter.svg");
+        colorize: Theme.dim;
+    }
+}
+
+// Ícono monocromo pequeño para filas de acciones/opciones (estilo Raycast).
+export component ActionIcon inherits Image {
+    in property <string> name;
+    width: 15px;
+    height: 15px;
+    source: name == "pin" ? @image-url("icons/pin.svg")
+        : name == "notes-list" ? @image-url("icons/notes-list.svg")
+        : name == "plus" ? @image-url("icons/plus.svg")
+        : name == "clipboard" ? @image-url("icons/clipboard.svg")
+        : name == "text" ? @image-url("icons/text.svg")
+        : name == "note" ? @image-url("icons/note.svg")
+        : name == "link" ? @image-url("icons/link.svg")
+        : name == "sliders" ? @image-url("icons/sliders.svg")
+        : name == "app" ? @image-url("icons/app.svg")
+        : name == "reset" ? @image-url("icons/reset.svg")
+        : name == "folder" ? @image-url("icons/folder.svg")
+        : name == "trash" ? @image-url("icons/trash.svg")
+        : name == "play" ? @image-url("icons/play.svg")
+        : name == "pause" ? @image-url("icons/pause.svg")
+        : name == "next" ? @image-url("icons/next.svg")
+        : name == "previous" ? @image-url("icons/previous.svg")
+        : name == "shuffle" ? @image-url("icons/shuffle.svg")
+        : name == "repeat" ? @image-url("icons/repeat.svg")
+        : name == "music" ? @image-url("icons/music.svg")
+        : name == "search" ? @image-url("icons/search.svg")
+        : name == "web" ? @image-url("icons/web.svg")
+        : name == "code" ? @image-url("icons/code.svg")
+        : name == "info" ? @image-url("icons/info.svg")
+        : name == "logout" ? @image-url("icons/logout.svg")
+        : name == "close" ? @image-url("icons/close.svg")
+        : name == "check" ? @image-url("icons/check.svg")
+        : name == "store" ? @image-url("icons/store.svg")
+        : name == "file" ? @image-url("icons/file.svg")
+        : name == "image" ? @image-url("icons/image.svg")
+        : name == "heart" ? @image-url("icons/heart.svg")
+        : name == "heart-off" ? @image-url("icons/heart-off.svg")
+        : name == "radio" ? @image-url("icons/radio.svg")
+        : name == "playlist-add" ? @image-url("icons/playlist-add.svg")
+        : name == "devices" ? @image-url("icons/devices.svg")
+        : name == "library" ? @image-url("icons/library.svg")
+        : name == "refresh" ? @image-url("icons/refresh.svg")
+        : name == "queue" ? @image-url("icons/queue.svg")
+        : name == "external" ? @image-url("icons/external.svg")
+        : name == "restart" ? @image-url("icons/restart.svg")
+        : name == "forward15" ? @image-url("icons/forward15.svg")
+        : name == "back15" ? @image-url("icons/back15.svg")
+        : name == "volume-up" ? @image-url("icons/volume-up.svg")
+        : name == "volume-down" ? @image-url("icons/volume-down.svg")
+        : @image-url("icons/enter.svg");
+}
+
+// Leyenda en una "píldora" gris (como "Expression" en Raycast).
+export component Pill inherits Rectangle {
+    in property <string> text;
+    // Por defecto gris; las tarjetas teñidas le pasan su color.
+    in property <color> fill: Theme.text.with-alpha(0.07);
+    in property <color> label-color: Theme.dim;
+    height: 20px;
+    width: min(label.preferred-width + 14px, 260px);
+    border-radius: 5px;
+    background: root.fill;
+    label := Text {
+        text: root.text;
+        font-size: 12px;
+        color: root.label-color;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        width: parent.width - 10px;
+    }
+}
+
+// Ícono propio estilo Apple/Raycast: squircle SVG a todo color con volumen y brillo vítreo.
+export component GlyphTile inherits Rectangle {
+    in property <string> name;
+    in property <length> size: 24px;
+    width: size;
+    height: size;
+    background: transparent;
+    if root.name == "vermar": Image {
+        width: root.size;
+        height: root.size;
+        source: root.size == 20px ? Theme.logo-20
+            : root.size == 24px ? Theme.logo-24
+            : root.size == 84px ? Theme.logo-84
+            : @image-url("icons/vermar-app-64.png");
+    }
+    if root.name != "vermar": Image {
+        width: root.size;
+        height: root.size;
+        source: Theme.tile-icon(root.name, root.size, Theme.scale);
+    }
+}
+
+
+// Barra de desplazamiento con los colores del tema. La de Slint (estilo
+// Fluent) no se puede pintar, así que en las listas se apaga
+// (`vertical-scrollbar-policy: always-off`) y se pone esta encima, a la
+// derecha, enlazada con `content-y`. Delgada; se ensancha con el mouse y se
+// puede arrastrar.
+export component ThemedScrollbar inherits Rectangle {
+    in property <length> content-height;
+    in property <length> visible-height;
+    in-out property <length> content-y;
+    width: 12px;
+    property <length> max-scroll: max(0px, root.content-height - root.visible-height);
+    property <length> track: root.height - 6px;
+    property <length> thumb-h: max(28px, root.track * root.visible-height / max(1px, root.content-height));
+    property <length> thumb-y: root.max-scroll <= 0px ? 0px
+        : Math.clamp(-root.content-y / root.max-scroll, 0, 1) * (root.track - root.thumb-h);
+    property <length> grab-content: 0px;
+    visible: root.max-scroll > 1px;
+    area := TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                root.grab-content = root.content-y;
+            }
+        }
+        moved => {
+            if (self.pressed && root.track > root.thumb-h) {
+                let step = (self.mouse-y - self.pressed-y) * root.max-scroll / (root.track - root.thumb-h);
+                root.content-y = Math.clamp(root.grab-content - step, -root.max-scroll, 0px);
+            }
+        }
+    }
+    Rectangle {
+        x: parent.width - self.width - 3px;
+        y: 3px + root.thumb-y;
+        width: area.has-hover || area.pressed ? 7px : 4px;
+        height: root.thumb-h;
+        border-radius: self.width / 2;
+        background: Theme.text.with-alpha(area.pressed ? 0.42 : area.has-hover ? 0.3 : 0.16);
+        animate width { duration: 120ms; }
+        animate background { duration: 120ms; }
+    }
+}

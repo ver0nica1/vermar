@@ -1,0 +1,17 @@
+[package]
+name = "vermar-system"
+description = "Comandos del sistema: bloquear, suspender, apagar, reiniciar, vaciar papelera."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vermar-core.workspace = true
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_System_Power",
+    "Win32_System_Shutdown",
+    "Win32_UI_Shell",
+]

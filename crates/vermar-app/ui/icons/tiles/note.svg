@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <clipPath id="sq"><path d="M 64 2 C 119.5 2 126 8.5 126 64 C 126 119.5 119.5 126 64 126 C 8.5 126 2 119.5 2 64 C 2 8.5 8.5 2 64 2 Z"/></clipPath>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#edf0f5"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="52%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.14"/>
+    </linearGradient>
+    <linearGradient id="note_top" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffd53d"/><stop offset="100%" stop-color="#f59e0b"/></linearGradient>
+  </defs>
+  <g clip-path="url(#sq)">
+    <rect width="128" height="128" fill="url(#bg)"/>
+    <rect width="128" height="68" fill="url(#gloss)"/>
+    <!-- Cabecera dorada Apple Notes -->
+    <rect x="0" y="0" width="128" height="39" fill="url(#note_top)"/>
+    <rect x="0" y="39" width="128" height="3" fill="#000000" fill-opacity="0.08"/>
+    <!-- Pespunte decorativo bajo la cabecera -->
+    <line x1="16" y1="47" x2="112" y2="47" stroke="#d4d8e1" stroke-width="2" stroke-dasharray="4 5" stroke-linecap="round"/>
+    <!-- Renglones limpios -->
+    <line x1="16" y1="67" x2="112" y2="67" stroke="#dde1ea" stroke-width="2.5"/>
+    <line x1="16" y1="87" x2="112" y2="87" stroke="#dde1ea" stroke-width="2.5"/>
+    <line x1="16" y1="107" x2="112" y2="107" stroke="#dde1ea" stroke-width="2.5"/>
+    <!-- Texto sutil escrito -->
+    <rect x="22" y="56" width="54" height="6.5" rx="3.2" fill="#475569" fill-opacity="0.65"/>
+    <rect x="22" y="76" width="76" height="6" rx="3" fill="#94a3b8" fill-opacity="0.65"/>
+    <rect x="22" y="96" width="46" height="6" rx="3" fill="#94a3b8" fill-opacity="0.5"/>
+  </g>
+  <path d="M 64 3.5 C 118 3.5 124.5 10 124.5 64 C 124.5 118 118 124.5 64 124.5 C 10 124.5 3.5 118 3.5 64 C 3.5 10 10 3.5 64 3.5 Z" fill="none" stroke="url(#rim)" stroke-width="2.2"/>
+</svg>

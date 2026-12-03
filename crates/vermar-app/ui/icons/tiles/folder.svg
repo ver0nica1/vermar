@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <clipPath id="sq"><path d="M 64 2 C 119.5 2 126 8.5 126 64 C 126 119.5 119.5 126 64 126 C 8.5 126 2 119.5 2 64 C 2 8.5 8.5 2 64 2 Z"/></clipPath>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#5294ff"/>
+      <stop offset="100%" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="52%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.08"/>
+    </linearGradient>
+    <radialGradient id="g_glow" cx="50%" cy="22%" r="68%">
+      <stop offset="0%" stop-color="#93c5fd" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#93c5fd" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <g clip-path="url(#sq)">
+    <rect width="128" height="128" fill="url(#bg)"/>
+  <rect width="128" height="128" fill="url(#g_glow)"/>
+    <rect width="128" height="68" fill="url(#gloss)"/>
+    <!-- Carpeta trasera -->
+    <path d="M22 38 C22 32 26 28 32 28 H51 L59 36 H96 C102 36 106 40 106 46 V92 C106 98 102 102 96 102 H32 C26 102 22 98 22 92 Z" fill="#000000" fill-opacity="0.22"/>
+    <path d="M22 36 C22 30 26 26 32 26 H51 L59 34 H96 C102 34 106 38 106 44 V89 C106 95 102 99 96 99 H32 C26 99 22 95 22 89 Z" fill="#bfdbfe"/>
+    <!-- Hoja blanca dentro -->
+    <rect x="28" y="42" width="72" height="52" rx="9" fill="#ffffff"/>
+    <rect x="38" y="51" width="30" height="5.5" rx="2.7" fill="#93c5fd"/>
+    <rect x="38" y="61" width="22" height="5.5" rx="2.7" fill="#cbd5e1"/>
+    <!-- Lupa frontal con sombra -->
+    <circle cx="66" cy="71" r="19" fill="#000000" fill-opacity="0.16"/>
+    <circle cx="66" cy="69" r="17" fill="#e0f2fe" stroke="#1e3a8a" stroke-width="6"/>
+    <path d="M78 81 L93 96" stroke="#1e3a8a" stroke-width="7.5" stroke-linecap="round"/>
+    <path d="M58 62 A10 10 0 0 1 69 58" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round"/>
+  </g>
+  <path d="M 64 3.5 C 118 3.5 124.5 10 124.5 64 C 124.5 118 118 124.5 64 124.5 C 10 124.5 3.5 118 3.5 64 C 3.5 10 10 3.5 64 3.5 Z" fill="none" stroke="url(#rim)" stroke-width="2.2"/>
+</svg>

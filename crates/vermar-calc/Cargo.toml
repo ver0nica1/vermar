@@ -1,0 +1,15 @@
+[package]
+name = "vermar-calc"
+description = "Calculadora y conversor de unidades y monedas en la barra de búsqueda."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vermar-core.workspace = true
+# Cliente HTTP pequeño y síncrono (sin tokio) para bajar las tasas de cambio
+# una vez al día en un hilo aparte.
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+# Leer y guardar las tasas (JSON) en caché.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -1,0 +1,10 @@
+[package]
+name = "vermar-core"
+description = "Tipos comunes y el trait Provider que implementan todas las fuentes de resultados."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Búsqueda difusa: el motor del editor Helix. Rápido, mantenido y con buen ranking.
+nucleo-matcher = "0.3"

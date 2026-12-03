@@ -1,0 +1,18 @@
+[package]
+name = "vermar-notes"
+description = "Notas flotantes en Markdown (como Raycast Notes): guardado, bloques e imágenes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# El mismo lector de Markdown que ya trae Slint (no suma peso): sacar el
+# texto plano de una línea con formato.
+pulldown-cmark = { version = "0.13", default-features = false }
+# Guardar como PNG las imágenes pegadas.
+png = "0.18"
+# Metadatos de las notas (fijadas, última apertura).
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+# Bajar las imágenes de internet que aparecen en una nota.
+ureq = { version = "3", default-features = false, features = ["rustls"] }

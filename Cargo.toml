@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+# Crates internas del workspace
+vermar-core = { path = "crates/vermar-core" }
+vermar-apps = { path = "crates/vermar-apps" }
+vermar-calc = { path = "crates/vermar-calc" }
+vermar-system = { path = "crates/vermar-system" }
+vermar-web = { path = "crates/vermar-web" }
+vermar-clipboard = { path = "crates/vermar-clipboard" }
+vermar-files = { path = "crates/vermar-files" }
+vermar-processes = { path = "crates/vermar-processes" }
+vermar-translate = { path = "crates/vermar-translate" }
+vermar-editors = { path = "crates/vermar-editors" }
+vermar-colors = { path = "crates/vermar-colors" }
+vermar-svgl = { path = "crates/vermar-svgl" }
+vermar-fonts = { path = "crates/vermar-fonts" }
+vermar-notes = { path = "crates/vermar-notes" }
+vermar-media = { path = "crates/vermar-media" }
+vermar-secret = { path = "crates/vermar-secret" }
+vermar-snippets = { path = "crates/vermar-snippets" }
+vermar-scripts = { path = "crates/vermar-scripts" }
+vermar-wm = { path = "crates/vermar-wm" }
+
+[profile.release]
+# Optimizaciones pensadas para un binario residente pequeño y rápido.
+opt-level = 3
+lto = "thin"        # Elimina código muerto entre crates; reduce tamaño y mejora velocidad.
+codegen-units = 1   # Compila más lento, pero genera código más optimizado.
+panic = "abort"     # Sin "unwinding": binario más pequeño. Un panic cierra la app.
+strip = true        # Quita símbolos de depuración del .exe.

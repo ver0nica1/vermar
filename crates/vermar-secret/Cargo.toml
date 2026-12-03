@@ -1,0 +1,10 @@
+[package]
+name = "vermar-secret"
+description = "Guardar secretos (claves, sesiones) cifrados con la protección de datos de Windows (DPAPI)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies.windows]
+version = "0.62"
+features = ["Win32_Foundation", "Win32_Security_Cryptography"]

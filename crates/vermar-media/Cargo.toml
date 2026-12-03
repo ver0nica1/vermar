@@ -1,0 +1,33 @@
+[package]
+name = "vermar-media"
+description = "Spotify desde el launcher (como spotify-player de Raycast): lo que suena, controles y búsqueda."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vermar-core.workspace = true
+vermar-secret.workspace = true
+# El mismo cliente HTTP que usan calculadora, traductor y svgl (solo se usa si
+# el usuario conecta su cuenta de Spotify para mostrar la playlist activa).
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+serde_json = "1"
+
+# El control multimedia de Windows (el de la ventanita de volumen): lee lo que
+# suena en Spotify y le da órdenes, sin clave ni cuenta de desarrollador.
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media",
+    "Media_Control",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Security_Cryptography",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+]

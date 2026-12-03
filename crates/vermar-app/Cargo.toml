@@ -1,0 +1,96 @@
+[package]
+name = "vermar"
+description = "Launcher ligero tipo Raycast para Windows."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vermar-core.workspace = true
+# Proveedores: cada función vive en su propia crate. Para quitar una, se
+# borra la línea aquí y su `Box::new(...)` en main.rs.
+vermar-apps.workspace = true
+vermar-calc.workspace = true
+vermar-system.workspace = true
+vermar-web.workspace = true
+vermar-clipboard.workspace = true
+vermar-files.workspace = true
+vermar-processes.workspace = true
+vermar-translate.workspace = true
+vermar-editors.workspace = true
+vermar-colors.workspace = true
+vermar-svgl.workspace = true
+vermar-fonts.workspace = true
+vermar-notes.workspace = true
+vermar-media.workspace = true
+vermar-secret.workspace = true
+vermar-snippets.workspace = true
+vermar-scripts.workspace = true
+vermar-wm.workspace = true
+
+# Interfaz. Sin las funciones por defecto para no arrastrar renderizadores
+# que no usamos (OpenGL/Skia/Qt): solo winit + renderizador por software,
+# que es el que menos RAM gasta.
+slint = { version = "1", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-software",
+    "raw-window-handle-06",
+] }
+# Para obtener el HWND de la ventana de Slint (es el estándar del ecosistema).
+raw-window-handle = "0.6"
+
+# Caché de íconos en PNG (y leer los logos PNG de las apps de la Tienda).
+png = "0.18"
+# Rasterizar los logos SVG de SVGL al tamaño físico exacto (ya viene enlazado por Slint).
+resvg = { version = "0.49", default-features = false }
+# Leer el AppxManifest.xml de las apps de la Tienda (solo lectura, sin dependencias).
+roxmltree = "0.21"
+
+# Configuración y datos de uso en TOML.
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+serde_json = "1"
+# Editar config.toml desde la ventana de ajustes sin perder tus comentarios
+# ni el orden del archivo.
+toml_edit = "0.25"
+
+# Bindings oficiales de Microsoft a la API de Windows. Solo se compilan los
+# módulos listados en `features`.
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Shutdown",
+    "Win32_System_SystemInformation",
+    "Win32_System_TaskScheduler",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+slint-build = "1"
+# Incrusta el ícono (assets/vermar.ico) en el .exe.
+embed-resource = "3"

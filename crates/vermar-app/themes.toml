@@ -1,0 +1,115 @@
+# Temas de color de Vermar: los mismos que trae Raycast (Raycast Dark y
+# Light, Sky, Sunset, Midnight, Dawn, Overmar y Noon), con sus colores.
+# Este archivo viene dentro del programa; para agregar los tuyos crea
+# archivos .toml con el mismo formato en %APPDATA%\vermar\themes (un tema
+# con el mismo `id` reemplaza al de aquí). También puedes poner ahí temas de
+# Raycast como .json, tal cual los copia Theme Studio ("Copy as JSON").
+#
+# Funcionan como en Raycast: pocos colores base y el resto sale del texto
+# con transparencia (secundario al 60 %, bordes y fila elegida al 10 %), para
+# que todo se vea bien sobre el fondo translúcido.
+#
+# Cada tema:
+#   id                    identificador (el que se guarda en config.toml)
+#   name                  nombre que se ve en Ajustes
+#   dark                  true si es oscuro (va en la lista de temas oscuros)
+#   background            fondo de la ventana (arriba)
+#   background_secondary  (opcional) fondo de abajo: la ventana va en
+#                         degradado de uno al otro; por omisión, el mismo
+#   text                  texto principal
+#   accent                (opcional) acento: interruptores, foco, enlaces;
+#                         por omisión, el de selección
+#   selection             color de selección de Raycast
+#   red                   (opcional) color de los errores
+#   shadow                (opcional) sombra de paneles; por omisión "#00000040"
+# Los colores van como "#RRGGBB" o "#RRGGBBAA" (con transparencia).
+
+# ---------------------------------------------------------------- oscuros
+
+[[theme]]
+id = "raycast-dark"
+name = "Dark"
+dark = true
+background = "#000000"
+text = "#ffffff"
+accent = "#4fa3f8"
+selection = "#ffffff"
+red = "#ff6363"
+
+[[theme]]
+id = "sky"
+name = "Sky"
+dark = true
+background = "#0e1c3f"
+background_secondary = "#173036"
+text = "#d7f0f4"
+accent = "#4fa3f8"
+selection = "#6688ff"
+red = "#ed5959"
+
+[[theme]]
+id = "sunset"
+name = "Sunset"
+dark = true
+background = "#451a08"
+background_secondary = "#0a3943"
+text = "#faddd1"
+accent = "#4fa3f8"
+selection = "#7698ef"
+red = "#ed5959"
+
+[[theme]]
+id = "midnight"
+name = "Midnight"
+dark = true
+background = "#070034"
+background_secondary = "#11005b"
+text = "#faf0ff"
+accent = "#4fa3f8"
+selection = "#b1a7ff"
+red = "#f84141"
+
+# ------------------------------------------------------------------ claros
+
+[[theme]]
+id = "raycast-light"
+name = "Light"
+dark = false
+background = "#ffffff"
+text = "#000000"
+accent = "#138af2"
+selection = "#000000"
+red = "#b12424"
+
+[[theme]]
+id = "dawn"
+name = "Dawn"
+dark = false
+background = "#fff1f7"
+background_secondary = "#d0c1ff"
+text = "#120032"
+accent = "#4fa3f8"
+selection = "#602aff"
+red = "#e14848"
+
+[[theme]]
+id = "overmar"
+name = "Overmar"
+dark = false
+background = "#d9f9ff"
+background_secondary = "#c7e0fc"
+text = "#002369"
+accent = "#4fa3f8"
+selection = "#0075ff"
+red = "#ee5050"
+
+[[theme]]
+id = "noon"
+name = "Noon"
+dark = false
+background = "#ffe7c6"
+background_secondary = "#fcbfa5"
+text = "#1e003c"
+accent = "#4fa3f8"
+selection = "#7b46ff"
+red = "#da4c4c"

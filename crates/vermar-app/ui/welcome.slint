@@ -1,0 +1,862 @@
+// Configuración inicial: la primera vez que abres Vermar (o desde el menú).
+// Cinco pasos: bienvenida y atajo, apariencia, herramientas, cuentas y listo.
+// Cuentas solo ofrece las de las herramientas que dejaste activadas (y se
+// salta si no queda ninguna). Todo se puede saltar y cambiar después en
+// Ajustes. Ver welcome.rs.
+
+import { Theme, Keycap, KeyText, GlyphTile } from "common.slint";
+import { ToolNav } from "settings.slint";
+
+// Interruptor estilo Apple (el mismo aspecto que en Ajustes).
+component Switch inherits Rectangle {
+    in-out property <bool> checked;
+    callback toggled();
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.checked ? Theme.accent : Theme.text.with-alpha(0.18);
+    animate background { duration: 140ms; }
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: white;
+        drop-shadow-blur: 3px;
+        drop-shadow-color: Theme.shadow;
+        animate x { duration: 140ms; easing: ease-out; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+}
+
+// Botón estilo Apple con contraste adaptativo sobre el acento.
+component WButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 36px;
+    width: max(100px, label.preferred-width + 36px);
+    border-radius: 10px;
+    opacity: root.enabled ? 1 : 0.45;
+    background: root.primary
+        ? (area.pressed ? Theme.accent.darker(0.1) : area.has-hover ? Theme.accent.brighter(0.06) : Theme.accent)
+        : (area.pressed ? Theme.selected : area.has-hover ? Theme.text.with-alpha(0.09) : Theme.text.with-alpha(0.05));
+    border-width: root.primary ? 0px : 1px;
+    border-color: Theme.line.with-alpha(0.85);
+    animate background { duration: 100ms; }
+    label := Text {
+        text: root.text;
+        font-size: 13px;
+        font-weight: 600;
+        color: root.primary ? Theme.on-accent : Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// Miniatura del launcher para las tarjetas de apariencia (estilo macOS).
+component MiniLauncher inherits Rectangle {
+    in property <color> bg;
+    in property <color> fg;
+    in property <color> border-col;
+    in property <color> row-hi;
+    background: root.bg;
+
+    // Barra superior de búsqueda.
+    Rectangle {
+        x: 10px;
+        y: 10px;
+        width: 12px;
+        height: 12px;
+        border-radius: 3.5px;
+        background: Theme.accent;
+    }
+    Rectangle {
+        x: 28px;
+        y: 13px;
+        width: max(0px, parent.width * 0.48);
+        height: 6px;
+        border-radius: 3px;
+        background: root.fg.with-alpha(0.75);
+    }
+    // Separador fino.
+    Rectangle {
+        x: 0px;
+        y: 30px;
+        width: parent.width;
+        height: 1px;
+        background: root.border-col;
+    }
+    // Fila seleccionada.
+    Rectangle {
+        x: 6px;
+        y: 36px;
+        width: max(0px, parent.width - 12px);
+        height: 20px;
+        border-radius: 5px;
+        background: root.row-hi;
+        Rectangle {
+            x: 6px;
+            y: 5px;
+            width: 10px;
+            height: 10px;
+            border-radius: 3px;
+            background: Theme.accent.with-alpha(0.85);
+        }
+        Rectangle {
+            x: 22px;
+            y: 7px;
+            width: max(0px, parent.width * 0.52);
+            height: 6px;
+            border-radius: 3px;
+            background: root.fg.with-alpha(0.78);
+        }
+    }
+    // Segunda fila.
+    Rectangle {
+        x: 12px;
+        y: 65px;
+        width: 10px;
+        height: 10px;
+        border-radius: 3px;
+        background: root.fg.with-alpha(0.22);
+    }
+    Rectangle {
+        x: 28px;
+        y: 67px;
+        width: max(0px, parent.width * 0.44);
+        height: 6px;
+        border-radius: 3px;
+        background: root.fg.with-alpha(0.32);
+    }
+}
+
+// Tarjeta de apariencia (siempre del mismo ancho y alto entre las tres opciones).
+component Choice inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <bool> selected;
+    in property <bool> split-preview: false;
+    in property <color> preview-bg;
+    in property <color> preview-fg;
+    in property <color> preview-border;
+    in property <color> preview-row;
+    callback clicked();
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+    height: 184px;
+    border-radius: 14px;
+    background: root.selected ? Theme.accent.with-alpha(0.11)
+        : area.has-hover ? Theme.text.with-alpha(0.055) : Theme.text.with-alpha(0.035);
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent
+        : area.has-hover ? Theme.dim.with-alpha(0.55) : Theme.line.with-alpha(0.8);
+    animate background { duration: 120ms; }
+    animate border-color { duration: 120ms; }
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 11px;
+
+        // Vista previa estilo macOS (dividida claro/oscuro para "Como Windows").
+        Rectangle {
+            height: 88px;
+            border-radius: 9px;
+            clip: true;
+            border-width: 1px;
+            border-color: Theme.line.with-alpha(0.75);
+
+            if !root.split-preview: MiniLauncher {
+                width: parent.width;
+                height: parent.height;
+                bg: root.preview-bg;
+                fg: root.preview-fg;
+                border-col: root.preview-border;
+                row-hi: root.preview-row;
+            }
+
+            if root.split-preview: Rectangle {
+                width: parent.width;
+                height: parent.height;
+                // Mitad izquierda: modo claro.
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width / 2;
+                    height: parent.height;
+                    clip: true;
+                    MiniLauncher {
+                        width: parent.width * 2;
+                        height: parent.height;
+                        bg: #f5f5f7;
+                        fg: #1d1d1f;
+                        border-col: #00000018;
+                        row-hi: Theme.accent.with-alpha(0.16);
+                    }
+                }
+                // Mitad derecha: modo oscuro.
+                Rectangle {
+                    x: parent.width / 2;
+                    y: 0px;
+                    width: parent.width - self.x;
+                    height: parent.height;
+                    clip: true;
+                    MiniLauncher {
+                        x: -parent.width;
+                        width: parent.width * 2;
+                        height: parent.height;
+                        bg: #1c1c22;
+                        fg: #f5f5f7;
+                        border-col: #ffffff1c;
+                        row-hi: Theme.accent.with-alpha(0.22);
+                    }
+                }
+                // Línea central de separación.
+                Rectangle {
+                    x: parent.width / 2;
+                    y: 0px;
+                    width: 1px;
+                    height: parent.height;
+                    background: #80808040;
+                }
+            }
+        }
+
+        // Título y subtítulo centrados, con el mismo ritmo en las 3 tarjetas.
+        VerticalLayout {
+            spacing: 3px;
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                if root.selected: Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 15px;
+                    height: 15px;
+                    border-radius: 7.5px;
+                    background: Theme.accent;
+                    Image {
+                        width: 9px;
+                        height: 9px;
+                        source: @image-url("icons/check.svg");
+                        colorize: Theme.on-accent;
+                    }
+                }
+                Text {
+                    text: root.title;
+                    font-size: 13.5px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: root.subtitle;
+                font-size: 11.5px;
+                color: Theme.faint;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Una cuenta para conectar (paso 4).
+component AccountRow inherits Rectangle {
+    in property <string> glyph;
+    in property <string> title;
+    in property <string> status;
+    in property <bool> done;
+    in property <string> action;
+    callback clicked();
+    height: 72px;
+    border-radius: 13px;
+    background: Theme.text.with-alpha(0.04);
+    border-width: 1px;
+    border-color: Theme.line.with-alpha(0.75);
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 14px;
+        GlyphTile {
+            y: (parent.height - self.height) / 2;
+            name: root.glyph;
+            size: 36px;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                font-size: 14px;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            Text {
+                text: root.status;
+                font-size: 12px;
+                color: root.done ? #22c55e : Theme.faint;
+                overflow: elide;
+            }
+        }
+        WButton {
+            y: (parent.height - self.height) / 2;
+            text: root.action;
+            primary: !root.done;
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// Un consejo del paso final: la tecla a la derecha de una columna fija y el texto.
+component TipRow inherits VerticalLayout {
+    in property <string> key;
+    in property <string> text;
+    in property <bool> first: false;
+    if !root.first: Rectangle {
+        height: 1px;
+        background: Theme.line.with-alpha(0.55);
+    }
+    HorizontalLayout {
+        height: 40px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 16px;
+        Rectangle {
+            width: 74px;
+            HorizontalLayout {
+                alignment: end;
+                Keycap {
+                    y: (parent.height - self.height) / 2;
+                    text: root.key;
+                }
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: 13px;
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+}
+
+export component WelcomeWindow inherits Window {
+    title: "Bienvenida a Vermar";
+    preferred-width: 700px;
+    preferred-height: 550px;
+    min-width: 620px;
+    min-height: 510px;
+    background: Theme.background;
+    default-font-size: 14px;
+    icon: @image-url("icons/vermar-app-64.png");
+
+    in property <[string]> hotkey-keys;
+    // 0 = seguir a Windows, 1 = claro, 2 = oscuro.
+    in-out property <int> appearance: 0;
+    in property <[ToolNav]> tools;
+    // ¿Están instaladas Spotify y el Traductor (DeepL)? Si no, su cuenta no se
+    // ofrece; si ninguna lo está, el paso de Cuentas se salta.
+    in property <bool> spotify-on;
+    in property <bool> deepl-on;
+    in property <string> spotify-status;
+    in property <bool> spotify-done;
+    in property <string> deepl-status;
+    in property <bool> deepl-done;
+    in-out property <int> step: 0;
+    // Animación continua a 60 fps impulsada desde welcome.rs:
+    // logo-zoom (0 = pantalla completa → 1 = 84 px en su sitio), hero-logo (con destello diagonal),
+    // y revelado escalonado de título, subtítulo y atajo.
+    in-out property <float> logo-opacity: 0.0;
+    in-out property <float> logo-zoom: 0.0;
+    in-out property <bool> logo-settled: false;
+    in-out property <image> hero-logo: @image-url("icons/vermar-app-256.png");
+    in-out property <float> title-p: 0.0;
+    in-out property <float> sub-p: 0.0;
+    in-out property <float> keys-p: 0.0;
+
+    callback set-appearance(int);
+    callback set-tool(string, bool);
+    callback connect-spotify();
+    callback connect-deepl();
+    callback finish();
+
+    property <bool> has-accounts: root.spotify-on || root.deepl-on;
+    // Índice del último paso ("Todo listo").
+    property <int> last-step: 4;
+    // Puntos de progreso: sin cuentas que conectar hay un paso menos.
+    property <int> steps: root.has-accounts ? 5 : 4;
+    property <int> dot: !root.has-accounts && root.step == root.last-step ? 3 : root.step;
+    // Posición vertical de reposo del bloque de bienvenida (idéntica durante y después del zoom).
+    property <length> hero-base-y: max(24px, ((root.height - 67px) - 266px) / 2);
+
+    VerticalLayout {
+        // --- Contenido del paso activo ---
+        Rectangle {
+            vertical-stretch: 1;
+
+            // 1. Bienvenida minimalista estilo Apple.
+            if root.step == 0: Rectangle {
+                // Logo ya asentado en 84 px con destello diagonal píxel a píxel.
+                if root.logo-settled: Image {
+                    width: 84px;
+                    height: 84px;
+                    x: (parent.width - self.width) / 2;
+                    y: root.hero-base-y;
+                    source: root.hero-logo;
+                }
+
+                // Título conciso.
+                Text {
+                    x: 48px;
+                    width: parent.width - 96px;
+                    y: root.hero-base-y + 104px + 14px * (1.0 - root.title-p);
+                    opacity: root.title-p;
+                    text: "Bienvenido a Vermar";
+                    font-size: 30px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                }
+
+                // Una sola línea limpia.
+                Text {
+                    x: 48px;
+                    width: parent.width - 96px;
+                    y: root.hero-base-y + 148px + 12px * (1.0 - root.sub-p);
+                    opacity: root.sub-p;
+                    text: "Todo a un atajo de distancia.";
+                    font-size: 15px;
+                    color: Theme.dim;
+                    horizontal-alignment: center;
+                }
+
+                // Atajo discreto dentro de un contenedor de altura fija (sin solapamientos).
+                Rectangle {
+                    x: 48px;
+                    width: parent.width - 96px;
+                    height: 70px;
+                    y: root.hero-base-y + 196px + 12px * (1.0 - root.keys-p);
+                    opacity: root.keys-p;
+                    VerticalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 7px;
+                            for key[idx] in root.hotkey-keys: HorizontalLayout {
+                                spacing: 7px;
+                                if idx > 0: Text {
+                                    text: "+";
+                                    font-size: 13px;
+                                    font-weight: 500;
+                                    color: Theme.faint;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    height: 36px;
+                                    width: max(38px, key-label.preferred-width + 22px);
+                                    border-radius: 9px;
+                                    // Un velo suave del color del texto sobre el fondo: la tecla
+                                    // se distingue del fondo y la letra se lee en claro y en oscuro.
+                                    background: Theme.text.with-alpha(0.07);
+                                    border-width: 1px;
+                                    border-color: Theme.text.with-alpha(0.16);
+                                    drop-shadow-offset-y: 2px;
+                                    drop-shadow-blur: 4px;
+                                    drop-shadow-color: Theme.shadow-subtle;
+                                    key-label := KeyText {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: key;
+                                        font-size: 14.5px;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            text: "Ábrelo cuando quieras · Personalizable en Ajustes";
+                            font-size: 11.5px;
+                            color: Theme.faint;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // 2. Apariencia (tres tarjetas idénticas estilo macOS).
+            if root.step == 1: VerticalLayout {
+                padding-left: 44px;
+                padding-right: 44px;
+                padding-top: 28px;
+                padding-bottom: 24px;
+                spacing: 10px;
+                alignment: center;
+
+                Text {
+                    text: "Elige tu apariencia";
+                    font-size: 26px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Más temas disponibles en Ajustes.";
+                    font-size: 14px;
+                    color: Theme.dim;
+                    horizontal-alignment: center;
+                }
+                Rectangle {
+                    height: 14px;
+                }
+                HorizontalLayout {
+                    spacing: 14px;
+                    Choice {
+                        title: "Automático";
+                        subtitle: "Igual que Windows";
+                        selected: root.appearance == 0;
+                        split-preview: true;
+                        clicked => {
+                            root.appearance = 0;
+                            root.set-appearance(0);
+                        }
+                    }
+                    Choice {
+                        title: "Claro";
+                        subtitle: "Siempre claro";
+                        selected: root.appearance == 1;
+                        preview-bg: #f5f5f7;
+                        preview-fg: #1d1d1f;
+                        preview-border: #00000018;
+                        preview-row: Theme.accent.with-alpha(0.16);
+                        clicked => {
+                            root.appearance = 1;
+                            root.set-appearance(1);
+                        }
+                    }
+                    Choice {
+                        title: "Oscuro";
+                        subtitle: "Siempre oscuro";
+                        selected: root.appearance == 2;
+                        preview-bg: #1c1c22;
+                        preview-fg: #f5f5f7;
+                        preview-border: #ffffff1c;
+                        preview-row: Theme.accent.with-alpha(0.22);
+                        clicked => {
+                            root.appearance = 2;
+                            root.set-appearance(2);
+                        }
+                    }
+                }
+            }
+
+            // 3. Herramientas (lista agrupada estilo Ajustes de Apple).
+            if root.step == 2: VerticalLayout {
+                padding-left: 40px;
+                padding-right: 40px;
+                padding-top: 28px;
+                padding-bottom: 16px;
+                spacing: 8px;
+                Text {
+                    text: "Herramientas";
+                    font-size: 25px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Activa solo las que quieras usar.";
+                    font-size: 13.5px;
+                    color: Theme.dim;
+                    horizontal-alignment: center;
+                }
+                Rectangle {
+                    height: 6px;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 13px;
+                    background: Theme.text.with-alpha(0.035);
+                    border-width: 1px;
+                    border-color: Theme.line.with-alpha(0.75);
+                    clip: true;
+                    Flickable {
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: parent.width;
+                        content-height: tool-grid.preferred-height;
+                        tool-grid := VerticalLayout {
+                            width: parent.width;
+                            for tool[idx] in root.tools: VerticalLayout {
+                                if idx > 0: HorizontalLayout {
+                                    padding-left: 50px;
+                                    Rectangle {
+                                        height: 1px;
+                                        background: Theme.line.with-alpha(0.55);
+                                    }
+                                }
+                                Rectangle {
+                                    height: 46px;
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        spacing: 12px;
+                                        GlyphTile {
+                                            y: (parent.height - self.height) / 2;
+                                            name: tool.glyph;
+                                            size: 24px;
+                                        }
+                                        Text {
+                                            text: tool.name;
+                                            font-size: 13.5px;
+                                            font-weight: 500;
+                                            color: Theme.text;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Switch {
+                                            y: (parent.height - self.height) / 2;
+                                            checked: tool.installed;
+                                            toggled => {
+                                                root.set-tool(tool.id, self.checked);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Cuentas.
+            if root.step == 3: VerticalLayout {
+                padding-left: 44px;
+                padding-right: 44px;
+                padding-top: 28px;
+                padding-bottom: 24px;
+                spacing: 10px;
+                alignment: center;
+                Text {
+                    text: "Cuentas";
+                    font-size: 26px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Opcional. Puedes conectarlas más tarde.";
+                    font-size: 14px;
+                    color: Theme.dim;
+                    horizontal-alignment: center;
+                }
+                Rectangle {
+                    height: 10px;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    VerticalLayout {
+                        width: min(parent.width, 520px);
+                        spacing: 10px;
+                        if root.spotify-on: AccountRow {
+                            glyph: "music";
+                            title: "Spotify";
+                            status: root.spotify-status;
+                            done: root.spotify-done;
+                            action: root.spotify-done ? "Ver" : "Conectar";
+                            clicked => {
+                                root.connect-spotify();
+                            }
+                        }
+                        if root.deepl-on: AccountRow {
+                            glyph: "translate";
+                            title: "DeepL";
+                            status: root.deepl-status;
+                            done: root.deepl-done;
+                            action: root.deepl-done ? "Ver" : "Conectar";
+                            clicked => {
+                                root.connect-deepl();
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Listo.
+            if root.step == 4: VerticalLayout {
+                padding-left: 44px;
+                padding-right: 44px;
+                padding-top: 24px;
+                padding-bottom: 20px;
+                spacing: 10px;
+                alignment: center;
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 64px;
+                        height: 64px;
+                        border-radius: 32px;
+                        background: #22c55e.with-alpha(0.14);
+                        border-width: 1px;
+                        border-color: #22c55e.with-alpha(0.32);
+                        Image {
+                            width: 28px;
+                            height: 28px;
+                            source: @image-url("icons/check.svg");
+                            colorize: #22c55e;
+                        }
+                    }
+                }
+                Text {
+                    text: "Todo listo";
+                    font-size: 26px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Algunos atajos para empezar:";
+                    font-size: 13.5px;
+                    color: Theme.dim;
+                    horizontal-alignment: center;
+                }
+                Rectangle {
+                    height: 4px;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: min(parent.width, 430px);
+                        border-radius: 13px;
+                        background: Theme.text.with-alpha(0.04);
+                        border-width: 1px;
+                        border-color: Theme.line.with-alpha(0.75);
+                        // Spotify y el Traductor solo si quedaron instalados.
+                        VerticalLayout {
+                            TipRow {
+                                key: "Ctrl K";
+                                text: "Más acciones";
+                                first: true;
+                            }
+                            TipRow {
+                                key: "Ctrl ,";
+                                text: "Ajustes";
+                            }
+                            if root.spotify-on: TipRow {
+                                key: "sp";
+                                text: "Control de Spotify";
+                            }
+                            if root.deepl-on: TipRow {
+                                key: "tr";
+                                text: "Traductor rápido";
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Barra inferior: progreso y navegación ---
+        Rectangle {
+            height: 67px;
+            opacity: root.step == 0 ? root.keys-p : 1.0;
+            VerticalLayout {
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line.with-alpha(0.7);
+                }
+                HorizontalLayout {
+                    height: 66px;
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 7px;
+                        alignment: start;
+                        horizontal-stretch: 1;
+                        for i in root.steps: Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            width: i == root.dot ? 22px : 7px;
+                            height: 7px;
+                            border-radius: 3.5px;
+                            background: i == root.dot ? Theme.accent : Theme.text.with-alpha(0.2);
+                            animate width { duration: 160ms; easing: ease-out; }
+                            animate background { duration: 160ms; }
+                        }
+                    }
+                    if root.step > 0 && root.step < root.last-step: WButton {
+                        y: (parent.height - self.height) / 2;
+                        text: "Atrás";
+                        clicked => {
+                            root.step -= 1;
+                        }
+                    }
+                    if root.step < root.last-step: WButton {
+                        y: (parent.height - self.height) / 2;
+                        text: root.step == 3 && !(root.spotify-on && root.spotify-done) && !(root.deepl-on && root.deepl-done)
+                            ? "Omitir" : "Continuar";
+                        primary: true;
+                        clicked => {
+                            // Sin Spotify ni Traductor no hay cuentas que conectar.
+                            root.step = root.step == 2 && !root.has-accounts ? root.last-step : root.step + 1;
+                        }
+                    }
+                    if root.step == root.last-step: WButton {
+                        y: (parent.height - self.height) / 2;
+                        text: "Empezar";
+                        primary: true;
+                        clicked => {
+                            root.finish();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Logo inicial entrando desde toda la ventana de Vermar hasta aterrizar en 84 px.
+    // Usa mipmaps dedicados (1024 → 512 → 256 → 1:1) para mantenerse siempre nítido sin estirarlo.
+    if root.step == 0 && !root.logo-settled: Image {
+        property <length> start-size: max(root.width, root.height) * 0.94;
+        width: start-size * (1.0 - root.logo-zoom) + 84px * root.logo-zoom;
+        height: self.width;
+        x: (root.width - self.width) / 2;
+        y: ((root.height - self.height) / 2) * (1.0 - root.logo-zoom) + root.hero-base-y * root.logo-zoom;
+        opacity: root.logo-opacity;
+        source: self.width > 320px ? @image-url("../assets/logo.png")
+            : self.width > 160px ? @image-url("icons/vermar-app-512.png")
+            : @image-url("icons/vermar-app-256.png");
+    }
+}

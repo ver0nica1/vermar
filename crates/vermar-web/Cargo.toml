@@ -1,0 +1,11 @@
+[package]
+name = "vermar-web"
+description = "Búsqueda web rápida con prefijos (g, yt, gh...)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vermar-core.workspace = true
+# Codifica el texto para ponerlo en una URL ("café con leche" → "caf%C3%A9%20con%20leche").
+percent-encoding = "2"

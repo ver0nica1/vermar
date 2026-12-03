@@ -1,0 +1,2906 @@
+// Interfaz del launcher. Slint es declarativo (parecido a JSX + CSS): se
+// describe cómo se ve según las propiedades, y Rust solo cambia esas
+// propiedades. Las funciones `callback` son eventos que Rust escucha.
+
+import { Palette, ListView } from "std-widgets.slint";
+import { Theme, Keycap, Pill, GlyphTile, ActionIcon, ThemedScrollbar } from "common.slint";
+import { Settings } from "settings.slint";
+import { WelcomeWindow } from "welcome.slint";
+import { NotesWindow, NoteBlock, NoteRow, NoteAction } from "notes.slint";
+
+// Las ventanas de ajustes y de notas se compilan junto con el launcher, pero
+// se crean solo cuando se abren (ver settings.rs y notes.rs). `Theme` se exporta para que Rust ponga
+// los colores del tema en las dos ventanas.
+export { Settings, WelcomeWindow, Theme, NotesWindow, NoteBlock, NoteRow, NoteAction }
+
+// Un renglón de la lista. Rust lo arma cuando Slint lo pide (solo los visibles).
+export struct ResultRow {
+    // Título de sección encima de la fila ("Sugerencias", "Comandos"…), o vacío.
+    header: string,
+    title: string,
+    subtitle: string,
+    kind: string,
+    // Píldora accesoria estilo Raycast/Apple a la derecha (RAM/CPU, editor, estado…).
+    badge: string,
+    // Tono de la píldora: "", "accent", "warn", "green".
+    badge-tone: string,
+    // Ícono real (apps, archivos). Si `has-icon` es falso se usa `glyph` o `emoji`.
+    icon: image,
+    has-icon: bool,
+    glyph: string,
+    emoji: string,
+    // Nombre de la acción de Enter ("Abrir", "Copiar"...), para la barra inferior.
+    action: string,
+    // "1".."9" para el atajo Ctrl+N, o vacío.
+    shortcut: string,
+    // Texto gris a la derecha (la duración de una canción…).
+    accessory: string,
+    // Ícono redondo (fotos de artistas, como en Raycast).
+    round: bool,
+    // Tienda: ícono de la categoría de la herramienta (como en Raycast), o vacío.
+    category: string,
+}
+
+// Una acción del panel Ctrl+K (estilo Raycast). `index` es su posición original.
+export struct ActionRow {
+    label: string,
+    icon: string,
+    modifier: string,
+    // Segundo modificador ("Shift" en Ctrl+Shift+L), o vacío.
+    modifier2: string,
+    key: string,
+    index: int,
+    separator-before: bool,
+    destructive: bool,
+}
+
+// Un pedazo de la expresión de la calculadora: número u operador (los
+// operadores se ven más claros, como en Raycast).
+export struct CalcPart {
+    text: string,
+    op: bool,
+}
+
+// Tarjeta grande de la calculadora (como en Raycast).
+export struct CalcCard {
+    left: string,
+    // La expresión en pedazos para colorear los operadores. Vacía si es
+    // larga o tiene palabras ("10 km a mi"): entonces se usa `left`.
+    left-parts: [CalcPart],
+    left-caption: string,
+    right: string,
+    right-caption: string,
+    action: string,
+}
+
+// Una línea de la página de detalle de la Tienda: comando y cómo se usa.
+export struct StoreLine {
+    title: string,
+    how: string,
+}
+
+// La página de detalle de una herramienta en la Tienda (`store `).
+export struct StoreDetail {
+    name: string,
+    summary: string,
+    description: string,
+    category: string,
+    glyph: string,
+    installed: bool,
+    core: bool,
+    commands: [StoreLine],
+    // "Instalar", "Desinstalar" o "" (las que vienen con Vermar).
+    action: string,
+}
+
+// Tarjeta "Ahora suena" de Spotify (`sp `).
+export struct MediaCard {
+    title: string,
+    subtitle: string,
+    artist: string,
+    album: string,
+    art: image,
+    has-art: bool,
+    has-song: bool,
+    playing: bool,
+    running: bool,
+    can-next: bool,
+    can-previous: bool,
+    has-shuffle: bool,
+    shuffle: bool,
+    has-repeat: bool,
+    repeat-active: bool,
+    repeat-track: bool,
+    repeat-label: string,
+    // 0..1
+    progress: float,
+    elapsed: string,
+    total: string,
+    playlist-name: string,
+    playlist-art: image,
+    has-playlist-art: bool,
+    action: string,
+}
+
+// Tarjeta de traducción dividida (`tr `), estilo Apple/Raycast.
+export struct TranslateCard {
+    source-text: string,
+    source-lang: string,
+    translated-text: string,
+    target-lang: string,
+    pending: bool,
+    action: string,
+}
+
+// Una celda y una fila (o encabezado) de la cuadrícula de emojis.
+export struct EmojiCell {
+    emoji: string,
+    name: string,
+    image: image,
+    has-image: bool,
+    index: int,
+}
+
+export struct EmojiGridRow {
+    header: string,
+    count: int,
+    cells: [EmojiCell],
+}
+
+// Una fila del selector de categorías de emojis.
+export struct CategoryRow {
+    label: string,
+    icon: string,
+    index: int,
+}
+
+component CategoryIcon inherits Image {
+    in property <string> icon;
+    in property <length> size: 14px;
+    width: self.size;
+    height: self.size;
+    source: icon == "all" ? @image-url("icons/app.svg")
+        : icon == "pinned" ? @image-url("icons/pin.svg")
+        : icon == "logos" ? @image-url("icons/shapes.svg")
+        : icon == "fonts" ? @image-url("icons/type.svg")
+        // Tienda: íconos propios con el estilo de los de Raycast (trazo grueso,
+        // esquinas redondeadas, casi todos dentro de un cuadrado).
+        : icon == "store-all" ? @image-url("icons/store-all.svg")
+        : icon == "installed" ? @image-url("icons/store-installed.svg")
+        : icon == "productivity" ? @image-url("icons/store-productivity.svg")
+        : icon == "system" ? @image-url("icons/store-system.svg")
+        : icon == "development" ? @image-url("icons/store-development.svg")
+        : icon == "design" ? @image-url("icons/store-design.svg")
+        : icon == "media" ? @image-url("icons/store-media.svg")
+        : icon == "internet" ? @image-url("icons/store-internet.svg")
+        : icon == "recent" ? @image-url("icons/cat-recent.svg")
+        : icon == "smileys" ? @image-url("icons/emoji.svg")
+        : icon == "nature" ? @image-url("icons/cat-nature.svg")
+        : icon == "food" ? @image-url("icons/cat-food.svg")
+        : icon == "travel" ? @image-url("icons/cat-travel.svg")
+        : icon == "activity" ? @image-url("icons/cat-activity.svg")
+        : icon == "objects" ? @image-url("icons/cat-objects.svg")
+        : icon == "symbols" ? @image-url("icons/cat-symbols.svg")
+        : icon == "flags" ? @image-url("icons/cat-flags.svg")
+        : @image-url("icons/app.svg");
+}
+
+// El ícono de un resultado: real, propio o emoji. Las fotos redondas
+// (artistas) ya llegan recortadas en círculo y suavizadas desde Rust.
+component RowIcon inherits Rectangle {
+    in property <ResultRow> data;
+    width: 24px;
+    height: 24px;
+    if data.has-icon: Image {
+        width: parent.width;
+        height: parent.height;
+        source: data.icon;
+    }
+    if !data.has-icon && data.emoji != "": Text {
+        text: data.emoji;
+        font-size: 18px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if !data.has-icon && data.emoji == "": GlyphTile {
+        name: data.glyph;
+        size: 24px;
+    }
+}
+
+export component Launcher inherits Window {
+    // --- Datos que pone Rust ---
+    in property <[ResultRow]> results;
+    // Tarjeta de la calculadora. Si existe, es el resultado 0 y la lista empieza en el 1.
+    in property <bool> has-card;
+    // "calc" (calculadora), "media" (Spotify) o "translate" (Traducir).
+    in property <string> card-kind: "calc";
+    in property <MediaCard> media;
+    in property <CalcCard> card;
+    in property <TranslateCard> translate;
+    // Índice "virtual": 0 = tarjeta (si hay), luego las filas.
+    in-out property <int> selected: 0;
+    in-out property <string> query;
+    // Encabezado de la lista ("Resultados", "Sugerencias"...) y modo activo.
+    // Posición vertical de cada fila (las que llevan título de sección son más altas).
+    in property <[length]> row-tops;
+    in property <string> mode;
+    // Modo cuadrícula (`e ` emojis, `svgl ` logos). Las propiedades se llaman
+    // emoji-* porque nació para los emojis; `grid-kind` dice qué se muestra.
+    in property <bool> emoji-mode: false;
+    in property <string> grid-kind: "emoji";
+    // Tienda (`store `): lista normal con el selector de categorías arriba.
+    in property <bool> store-mode: false;
+    // Vista "Buscar en Spotify": flecha para volver, selector de tipo arriba
+    // y en la barra solo lo que se busca (como en Raycast).
+    in property <bool> spotify-search: false;
+    // Modo compacto sin escribir nada: la ventana es solo la barra de búsqueda.
+    in property <bool> collapsed: false;
+    // Texto de ayuda y nombre de la vista de Spotify abierta.
+    in property <string> view-placeholder: "Buscar en Spotify…";
+    in property <string> view-title: "Spotify";
+    // Con el selector de categorías y la flecha para volver (emojis, logos, tienda).
+    property <bool> picker: root.emoji-mode || root.store-mode || root.spotify-search;
+    in property <StoreDetail> detail;
+    in-out property <bool> detail-open: false;
+    callback detail-activate();
+    callback detail-closed();
+    in property <[EmojiGridRow]> emoji-rows;
+    in property <[length]> emoji-row-tops;
+    in property <int> emoji-count: 0;
+    in-out property <int> emoji-selected: 0;
+    in property <string> emoji-selected-name: "";
+    in property <[CategoryRow]> emoji-categories;
+    in property <string> emoji-category-label: "Todas las categorías";
+    in property <string> emoji-category-icon: "all";
+    in-out property <int> emoji-category: 0;
+    in-out property <bool> category-open: false;
+    in-out property <int> category-hover: 0;
+    in-out property <bool> emoji-hover-visible: false;
+    in-out property <string> emoji-hover-name: "";
+    in-out property <length> emoji-hover-x: 0px;
+    in-out property <length> emoji-hover-y: 0px;
+    // Panel de acciones (Ctrl+K)
+    in property <[ActionRow]> actions;
+    in property <string> actions-title;
+    in-out property <bool> actions-open: false;
+    in-out property <int> action-selected: 0;
+    // Texto pequeño abajo a la izquierda (errores, "Enter otra vez para confirmar").
+    in property <string> hint: "";
+
+    // Diálogo de confirmación en medio de la ventana (como "Shut Down" en
+    // Raycast). Rust lo abre con `confirm-open` y responde a los callbacks.
+    in-out property <bool> confirm-open: false;
+    in property <string> confirm-title;
+    in property <string> confirm-message;
+    in property <string> confirm-button;
+    in property <string> confirm-icon: "power";
+    // 0 = el botón que confirma (lo de Enter), 1 = Cancelar.
+    in-out property <int> confirm-focus: 0;
+    callback confirm-accepted();
+    callback confirm-cancelled();
+    // Menú de Vermar (botón de tres líneas, abajo a la izquierda).
+    in property <[ActionRow]> menu-items;
+    in property <string> version;
+    in-out property <bool> menu-open: false;
+    in-out property <int> menu-selected: 0;
+
+    // --- Eventos hacia Rust ---
+    callback query-edited(string);
+    callback activate(int);              // Enter sobre el resultado i
+    callback run-action(int, int);       // (resultado, acción)
+    callback open-actions(int);          // pedir a Rust las acciones del resultado i
+    callback actions-filter-edited(string);
+    callback dismiss();                  // Esc: ocultar la ventana
+    callback open-settings();            // Ctrl+,
+    callback menu-filter-edited(string);
+    callback menu-run(int);              // acción del menú (su índice original)
+    callback emoji-move(int, int);       // (dx, dy) en la cuadrícula 2D
+    callback emoji-select(int);          // índice elegido con el mouse
+    callback emoji-activate(int, int);   // (índice, 0=pegar / 1=copiar)
+    callback emoji-category-changed(int);
+    callback emoji-category-filter-edited(string);
+    callback emoji-exit();
+    callback media-command(string);
+    // Atajo de una acción del resultado elegido ("Ctrl+Shift+L"). Devuelve
+    // si había una acción con ese atajo.
+    callback key-shortcut(string) -> bool;      // "playpause", "next", "previous", "shuffle", "repeat"
+
+    // Tamaño fijo y ventana sin bordes: la decoración la ponemos nosotros.
+    title: "Vermar";
+    no-frame: true;
+    always-on-top: true;
+    // Preferido (no fijo): si Windows le da a la ventana unos píxeles de más,
+    // la lista crece y la barra de abajo sigue pegada al borde.
+    preferred-width: 750px;
+    preferred-height: 475px;
+    // Opaco: el fondo de la ventana es un color sólido (con un degradado
+    // aquí, esta ventana sin marco queda en parte transparente). El
+    // degradado del tema va en un rectángulo debajo de todo.
+    background: Theme.background;
+    default-font-size: 14px;
+
+    property <length> row-h: 38px;
+    property <length> header-h: 32px;
+    property <length> pad: 16px;
+    property <int> offset: root.has-card ? 1 : 0;
+    property <int> total: root.results.length + root.offset;
+    // Medidas de la cuadrícula: emojis 8 por fila; logos 6, más grandes y
+    // con el nombre debajo (como SVGL en Raycast); fuentes 5, aún más
+    // grandes y con el nombre escrito adentro con su fuente (como Google
+    // Fonts en Raycast). `logos` vale para las dos cuadrículas de fichas.
+    // Las fichas son cuadradas y se reparten todo el ancho (16 px de margen
+    // a cada lado); con la ventana de 750 px miden 137,2 (fuentes), 113
+    // (logos) y 81 (emojis). Los altos de fila y el recuadro del nombre
+    // deben coincidir con FONT_ROW_H, LOGO_ROW_H, EMOJI_ROW_H y
+    // FONT_IMAGE_W/H de emoji.rs.
+    property <bool> fonts: root.grid-kind == "fonts";
+    property <bool> logos: root.grid-kind == "logos" || root.fonts;
+    property <int> grid-cols: root.fonts ? 5 : root.logos ? 6 : 8;
+    property <length> grid-gap: root.logos ? 8px : 10px;
+    property <length> grid-width: root.width - 32px;
+    property <length> grid-tile: (root.grid-width - (root.grid-cols - 1) * root.grid-gap) / root.grid-cols;
+    property <length> grid-cell-h: root.logos && !root.fonts ? root.grid-tile + 26px : root.grid-tile;
+    property <length> grid-row-h: root.grid-cell-h + (root.logos && !root.fonts ? 4px : 8px);
+    property <length> grid-image: root.logos ? 50px : 40px;
+    property <string> current-action: root.detail-open ? root.detail.action
+        : root.emoji-mode ? (root.emoji-count > 0 ? (root.fonts ? "Copiar <link>" : root.logos ? "Copiar SVG" : "Pegar") : "")
+        : root.has-card && root.selected == 0 ? (root.card-kind == "media" ? root.media.action
+            : root.card-kind == "translate" ? root.translate.action
+            : root.card.action)
+        : root.selected - root.offset < root.results.length ? root.results[root.selected - root.offset].action : "";
+
+    // Dónde estaba el mouse la última vez (en la ventana). El resaltado sigue
+    // al mouse solo si de verdad se movió: si la lista se desplaza con el
+    // teclado y el mouse está quieto, la fila bajo el mouse cambia pero el
+    // mouse no, y la selección del teclado se respeta.
+    property <length> pointer-x: -1px;
+    property <length> pointer-y: -1px;
+    // El primer movimiento después de abrir solo se anota (al aparecer la
+    // ventana bajo un mouse quieto, Windows también avisa de un "movimiento").
+    property <bool> pointer-armed: false;
+
+    // ¿El mouse se movió de verdad? (`x`, `y` absolutos en la ventana).
+    function pointer-moved(x: length, y: length) -> bool {
+        if (x == root.pointer-x && y == root.pointer-y) {
+            return false;
+        }
+        root.pointer-x = x;
+        root.pointer-y = y;
+        if (!root.pointer-armed) {
+            root.pointer-armed = true;
+            return false;
+        }
+        true
+    }
+
+    // El mouse pasó sobre el resultado `index` (si no hay un panel abierto).
+    function hover-result(index: int, x: length, y: length) {
+        if (root.pointer-moved(x, y) && !root.actions-open && !root.menu-open) {
+            root.selected = index;
+        }
+    }
+
+    // Mantiene visible el renglón seleccionado al moverse con las flechas.
+    function scroll-to-selected() {
+        let i = root.selected - root.offset;
+        if (i < 0) {
+            list.content-y = 0;
+            return;
+        }
+        let top = root.row-tops[i];
+        let bottom = top + root.row-h + (root.results[i].header != "" ? root.header-h : 0px);
+        if (top < -list.content-y) {
+            list.content-y = -top;
+        } else if (bottom > -list.content-y + list.visible-height) {
+            list.content-y = -(bottom - list.visible-height);
+        }
+    }
+
+    function move-selection(delta: int) {
+        if (root.menu-open) {
+            root.menu-selected = Math.clamp(root.menu-selected + delta, 0, root.menu-items.length - 1);
+        } else if (root.actions-open) {
+            root.action-selected = Math.clamp(root.action-selected + delta, 0, max(0, root.actions.length - 1));
+            if (delta > 0) {
+                actions-flick.content-y = min(0px, max(actions-flick.content-y, actions-flick.height - (root.action-selected + 1) * 36px - 10px));
+            } else {
+                actions-flick.content-y = min(0px, max(actions-flick.content-y, -root.action-selected * 33px));
+            }
+        } else if (root.total > 0) {
+            root.selected = Math.clamp(root.selected + delta, 0, root.total - 1);
+            root.scroll-to-selected();
+        }
+    }
+
+    function hover-emoji(index: int, name: string, cell-x: length, cell-y: length, mx: length, my: length) {
+        if (root.pointer-moved(mx, my) && !root.actions-open && !root.menu-open && !root.category-open) {
+            root.emoji-selected = index;
+            root.emoji-select(index);
+            root.emoji-hover-name = name;
+            root.emoji-hover-x = cell-x + root.grid-tile / 2;
+            root.emoji-hover-y = cell-y + root.grid-tile;
+            // Los logos ya muestran el nombre debajo: sin globito.
+            root.emoji-hover-visible = name != "" && !root.logos;
+        }
+    }
+
+    function open-category-dropdown() {
+        root.actions-open = false;
+        root.menu-open = false;
+        root.emoji-hover-visible = false;
+        cat-filter.text = "";
+        root.emoji-category-filter-edited("");
+        // En la Tienda "Instaladas" (1) va arriba de "Todas" (0).
+        root.category-hover = root.store-mode && root.emoji-category <= 1
+            ? 1 - root.emoji-category : root.emoji-category;
+        root.category-open = true;
+        cat-filter.focus();
+    }
+
+    function close-category-dropdown() {
+        root.category-open = false;
+        input.focus();
+    }
+
+    public function scroll-to-emoji-row(row: int, is-first-row: bool) {
+        if (row < 0 || row >= root.emoji-row-tops.length) {
+            return;
+        }
+        if (is-first-row) {
+            emoji-list.content-y = 0;
+            return;
+        }
+        let top = root.emoji-row-tops[row];
+        let h = (root.emoji-rows[row].header != "" ? 32px : 0px) + root.grid-row-h;
+        let bottom = top + h;
+        if (top < -emoji-list.content-y) {
+            emoji-list.content-y = -top;
+        } else if (bottom > -emoji-list.content-y + emoji-list.visible-height) {
+            emoji-list.content-y = -(bottom - emoji-list.visible-height);
+        }
+    }
+
+    function open-actions-panel() {
+        if (root.emoji-mode) {
+            if (root.emoji-count == 0) {
+                return;
+            }
+            root.menu-open = false;
+            root.category-open = false;
+            root.action-selected = 0;
+            filter.text = "";
+            actions-flick.content-y = 0;
+            root.open-actions(root.emoji-selected);
+            root.actions-open = true;
+            filter.focus();
+            return;
+        }
+        if (root.total == 0) {
+            return;
+        }
+        root.menu-open = false;
+        root.action-selected = 0;
+        filter.text = "";
+        actions-flick.content-y = 0;
+        root.open-actions(root.selected);
+        root.actions-open = true;
+        filter.focus();
+    }
+
+    function close-actions-panel() {
+        root.actions-open = false;
+        input.focus();
+    }
+
+    function open-menu() {
+        root.actions-open = false;
+        root.menu-selected = 0;
+        menu-filter.text = "";
+        root.menu-filter-edited("");
+        root.menu-open = true;
+        menu-filter.focus();
+    }
+
+    function close-menu() {
+        root.menu-open = false;
+        input.focus();
+    }
+
+    function run-selected-menu-item() {
+        if (root.menu-selected < root.menu-items.length) {
+            let index = root.menu-items[root.menu-selected].index;
+            root.close-menu();
+            root.menu-run(index);
+        }
+    }
+
+    function run-selected-action() {
+        if (root.action-selected < root.actions.length) {
+            let index = root.actions[root.action-selected].index;
+            root.close-actions-panel();
+            if (root.emoji-mode) {
+                root.emoji-activate(root.emoji-selected, index);
+            } else {
+                root.run-action(root.selected, index);
+            }
+        }
+    }
+
+    // Rust llama a esto cuando un comando cambia la búsqueda (p. ej.
+    // "Historial del portapapeles" escribe "cb "). `cursor` va en bytes UTF-8.
+    public function set-query-text(text: string, cursor: int) {
+        root.query = text;
+        root.selected = 0;
+        list.content-y = 0;
+        emoji-list.content-y = 0;
+        root.close-actions-panel();
+        root.menu-open = false;
+        root.category-open = false;
+        root.emoji-hover-visible = false;
+        input.set-selection-offsets(cursor, cursor);
+    }
+
+    // Cierra el diálogo de confirmación: `yes` = el usuario aceptó.
+    function answer-confirm(yes: bool) {
+        root.confirm-open = false;
+        input.focus();
+        if (yes) {
+            root.confirm-accepted();
+        } else {
+            root.confirm-cancelled();
+        }
+    }
+
+    // Rust lo llama para abrir el diálogo de confirmación.
+    public function open-confirm() {
+        root.actions-open = false;
+        root.menu-open = false;
+        root.category-open = false;
+        root.emoji-hover-visible = false;
+        root.confirm-focus = 0;
+        root.confirm-open = true;
+    }
+
+    // Tema claro u oscuro (de config.toml o del sistema).
+    public function set-dark(dark: bool) {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    // Al cambiar de categoría (Tienda, emojis, logos…) la lista vuelve arriba:
+    // si no, al filtrar estando abajo quedaría corrida y vacía.
+    public function scroll-to-top() {
+        list.content-y = 0;
+        emoji-list.content-y = 0;
+    }
+
+    // Rust llama a esto cada vez que la ventana se vuelve a mostrar.
+    public function reset-view() {
+        list.content-y = 0;
+        emoji-list.content-y = 0;
+        root.actions-open = false;
+        root.menu-open = false;
+        root.category-open = false;
+        root.emoji-hover-visible = false;
+        root.pointer-armed = false;
+        if (root.confirm-open) {
+            root.confirm-open = false;
+            root.confirm-cancelled();
+        }
+        input.select-all();
+        input.focus();
+    }
+
+    // Vuelve de la página de detalle de la Tienda a la lista.
+    public function close-detail() {
+        root.detail-open = false;
+        root.detail-closed();
+        input.focus();
+    }
+
+    // El degradado del tema (de arriba hacia abajo), como en Raycast.
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.launcher-background;
+    }
+
+    // `capture-key-pressed` ve las teclas *antes* que los campos de texto, así
+    // funcionan Ctrl+Enter, Ctrl+1..9 y las flechas aunque el cursor esté en la barra.
+    keys := FocusScope {
+        capture-key-pressed(event) => {
+            // Con el diálogo de confirmación abierto, las teclas son suyas:
+            // Enter elige el botón marcado, Esc cancela, las flechas y Tab
+            // pasan de un botón al otro y lo demás no hace nada.
+            if (root.confirm-open) {
+                if (event.text == Key.Escape) {
+                    root.answer-confirm(false);
+                } else if (event.text == Key.Return || event.text == " ") {
+                    root.answer-confirm(root.confirm-focus == 0);
+                } else if (event.text == Key.LeftArrow || event.text == Key.RightArrow
+                        || event.text == Key.Tab || event.text == Key.Backtab) {
+                    root.confirm-focus = 1 - root.confirm-focus;
+                }
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                if (root.category-open) {
+                    root.close-category-dropdown();
+                } else if (root.menu-open) {
+                    root.close-menu();
+                } else if (root.actions-open) {
+                    root.close-actions-panel();
+                } else if (root.detail-open) {
+                    root.close-detail();
+                } else if (root.spotify-search) {
+                    // Como en Raycast: Esc en una vista de Spotify vuelve atrás.
+                    root.emoji-exit();
+                } else {
+                    root.dismiss();
+                }
+                return accept;
+            }
+            // Retroceso con la barra ya vacía: vuelve atrás, como la flecha
+            // (vistas de Spotify, emojis, logos, fuentes, tienda y detalle).
+            // Solo al presionar, no al dejarla apretada: así, al borrar un
+            // texto largo manteniendo la tecla, no te saca de la vista.
+            if (event.text == Key.Backspace && !event.repeat && root.query == ""
+                    && (root.picker || root.detail-open)
+                    && !root.category-open && !root.menu-open && !root.actions-open) {
+                if (root.detail-open) {
+                    root.close-detail();
+                } else {
+                    root.emoji-exit();
+                }
+                return accept;
+            }
+            // Página de detalle: Enter instala o desinstala; las flechas no
+            // mueven la lista de abajo.
+            if (root.detail-open && !root.actions-open && !root.menu-open) {
+                if (event.text == Key.Return && !event.modifiers.control) {
+                    root.detail-activate();
+                    return accept;
+                }
+                if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                    return accept;
+                }
+            }
+            // Ctrl+, : ajustes (como en Raycast).
+            if (event.modifiers.control && event.text == ",") {
+                root.menu-open = false;
+                root.category-open = false;
+                root.open-settings();
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "k" || event.text == "K")) {
+                if (root.actions-open) {
+                    root.close-actions-panel();
+                } else {
+                    root.open-actions-panel();
+                }
+                return accept;
+            }
+            if (root.picker && event.modifiers.control && (event.text == "p" || event.text == "P")) {
+                if (root.category-open) {
+                    root.close-category-dropdown();
+                } else {
+                    root.open-category-dropdown();
+                }
+                return accept;
+            }
+            if (event.modifiers.control && !root.emoji-mode && !root.detail-open && !root.menu-open && !root.category-open) {
+                if (root.key-shortcut((event.modifiers.shift ? "Ctrl+Shift+" : "Ctrl+")
+                        + (event.text == Key.RightArrow ? "Right" : event.text == Key.LeftArrow ? "Left" : event.text))) {
+                    return accept;
+                }
+            }
+            if (root.category-open) {
+                if (event.text == Key.DownArrow) {
+                    root.category-hover = Math.clamp(root.category-hover + 1, 0, Math.max(0, root.emoji-categories.length - 1));
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.category-hover = Math.clamp(root.category-hover - 1, 0, Math.max(0, root.emoji-categories.length - 1));
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    if (root.category-hover < root.emoji-categories.length) {
+                        let idx = root.emoji-categories[root.category-hover].index;
+                        root.emoji-category = idx;
+                        root.close-category-dropdown();
+                        root.emoji-category-changed(idx);
+                    }
+                    return accept;
+                }
+                // El resto lo escribe el buscador de categorías.
+                return reject;
+            }
+            if (root.menu-open) {
+                if (event.text == Key.DownArrow) {
+                    root.move-selection(1);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.move-selection(-1);
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    root.run-selected-menu-item();
+                    return accept;
+                }
+                // El resto lo escribe el buscador del menú.
+                return reject;
+            }
+            if (root.actions-open) {
+                if (event.text == Key.DownArrow) {
+                    root.move-selection(1);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.move-selection(-1);
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    root.run-selected-action();
+                    return accept;
+                }
+                // El resto lo escribe el buscador de acciones.
+                return reject;
+            }
+            if (root.emoji-mode) {
+                if (event.text == Key.DownArrow) {
+                    root.emoji-hover-visible = false;
+                    root.emoji-move(0, 1);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.emoji-hover-visible = false;
+                    root.emoji-move(0, -1);
+                    return accept;
+                }
+                if (event.text == Key.LeftArrow) {
+                    root.emoji-hover-visible = false;
+                    root.emoji-move(-1, 0);
+                    return accept;
+                }
+                if (event.text == Key.RightArrow) {
+                    root.emoji-hover-visible = false;
+                    root.emoji-move(1, 0);
+                    return accept;
+                }
+                if (event.text == Key.PageDown) {
+                    root.emoji-hover-visible = false;
+                    root.emoji-move(0, 3);
+                    return accept;
+                }
+                if (event.text == Key.PageUp) {
+                    root.emoji-hover-visible = false;
+                    root.emoji-move(0, -3);
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    if (root.emoji-count > 0) {
+                        root.emoji-activate(root.emoji-selected, event.modifiers.control ? 1 : 0);
+                    }
+                    return accept;
+                }
+                return reject;
+            }
+            if (event.text == Key.DownArrow) {
+                root.move-selection(1);
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.move-selection(-1);
+                return accept;
+            }
+            if (event.text == Key.PageDown) {
+                root.move-selection(8);
+                return accept;
+            }
+            if (event.text == Key.PageUp) {
+                root.move-selection(-8);
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                if (root.total > 0) {
+                    if (event.modifiers.control) {
+                        // Ctrl+Enter: la segunda acción (la primera de Ctrl+K).
+                        root.run-action(root.selected, 1);
+                    } else {
+                        root.activate(root.selected);
+                    }
+                }
+                return accept;
+            }
+            if (event.modifiers.control && event.text.character-count == 1 && event.text.is-float() && event.text != "0") {
+                let n = event.text.to-float() - 1;
+                if (n < root.total) {
+                    root.selected = n;
+                    root.activate(n);
+                }
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            // --- Barra de búsqueda ---
+            Rectangle {
+                height: 64px;
+                HorizontalLayout {
+                    padding-left: root.pad + 2px;
+                    padding-right: root.pad;
+                    // Margen vertical: si el campo llega justo a la línea de
+                    // abajo, al redibujar solo el campo (cada tecla) la tapa
+                    // con escalas como 125 %.
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 12px;
+                    if !root.picker && !root.detail-open: GlyphTile {
+                        y: (parent.height - self.height) / 2;
+                        name: "vermar";
+                        size: 24px;
+                    }
+                    if root.picker || root.detail-open: Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 24px;
+                        height: 24px;
+                        // El recuadro (un poco más grande que el lugar, como en
+                        // Raycast) y la flecha dibujada, los dos centrados: el
+                        // carácter "←" de la fuente quedaba más abajo que el
+                        // recuadro.
+                        Rectangle {
+                            x: -3px;
+                            y: -3px;
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 7px;
+                            background: back-area.has-hover ? Theme.soft : transparent;
+                        }
+                        Image {
+                            width: 16px;
+                            height: 16px;
+                            source: @image-url("icons/arrow-left.svg");
+                            colorize: back-area.has-hover ? Theme.text : Theme.dim;
+                        }
+                        back-area := TouchArea {
+                            x: -3px;
+                            y: -3px;
+                            width: 30px;
+                            height: 30px;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (root.detail-open) {
+                                    root.close-detail();
+                                } else {
+                                    root.emoji-exit();
+                                }
+                            }
+                        }
+                    }
+                    input := TextInput {
+                        vertical-alignment: center;
+                        font-size: 20px;
+                        color: Theme.text;
+                        selection-background-color: Theme.accent.with-alpha(0.35);
+                        single-line: true;
+                        text <=> root.query;
+                        edited => {
+                            root.selected = 0;
+                            list.content-y = 0;
+                            emoji-list.content-y = 0;
+                            root.actions-open = false;
+                            root.category-open = false;
+                            root.emoji-hover-visible = false;
+                            root.query-edited(self.text);
+                        }
+                    }
+                    // Modo activo (p. ej. "Portapapeles" con "cb ", "Spotify" con "sp ").
+                    if root.mode != "" && !root.picker: Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 26px;
+                        width: chip.preferred-width + 20px;
+                        border-radius: 13px;
+                        border-width: 1px;
+                        border-color: Theme.line.with-alpha(0.7);
+                        background: Theme.soft;
+                        chip := Text {
+                            text: root.mode;
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: Theme.dim;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    // Selector de categoría en modo Emoji (estilo Raycast).
+                    if root.picker && !root.detail-open: Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        // Como el de Raycast: solo borde, ícono, nombre y flechita.
+                        height: 30px;
+                        width: cat-row.preferred-width;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: root.category-open || cat-area.has-hover
+                            ? Theme.text.with-alpha(0.55) : Theme.text.with-alpha(0.32);
+                        background: cat-area.has-hover ? Theme.text.with-alpha(0.04) : transparent;
+                        cat-row := HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 8px;
+                            CategoryIcon {
+                                y: (parent.height - self.height) / 2;
+                                size: 17px;
+                                icon: root.emoji-category-icon;
+                                colorize: Theme.text;
+                            }
+                            Text {
+                                text: root.emoji-category-label;
+                                font-size: 13px;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                padding-left: 6px;
+                                Path {
+                                    width: 8px;
+                                    height: 5px;
+                                    viewbox-width: 8;
+                                    viewbox-height: 5;
+                                    commands: root.category-open
+                                        ? "M 0.8 4.2 L 4 0.9 L 7.2 4.2"
+                                        : "M 0.8 0.8 L 4 4.1 L 7.2 0.8";
+                                    stroke: Theme.text;
+                                    stroke-width: 1.4px;
+                                }
+                            }
+                        }
+                        cat-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (root.category-open) {
+                                    root.close-category-dropdown();
+                                } else {
+                                    root.open-category-dropdown();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Texto de ayuda cuando la barra está vacía.
+                if root.query == "": Text {
+                    x: root.pad + 2px + 24px + 12px;
+                    vertical-alignment: center;
+                    height: parent.height;
+                    text: root.spotify-search ? root.view-placeholder
+                            : root.store-mode ? "Buscar en la Tienda…"
+                            : "Buscar apps, comandos, archivos…";
+                    font-size: 19px;
+                    color: Theme.faint;
+                }
+            }
+
+            Rectangle {
+                height: root.collapsed ? 0px : 1px;
+                background: Theme.line;
+            }
+
+            // --- Panel "Ahora suena" de Spotify (estilo Raycast Detail + controles minimalistas Apple) ---
+            if root.has-card && root.card-kind == "media": VerticalLayout {
+                property <bool> expanded: root.results.length == 0;
+                padding-left: expanded ? 0px : 10px;
+                padding-right: expanded ? 0px : 10px;
+                padding-top: expanded ? 0px : 6px;
+                padding-bottom: expanded ? 0px : 2px;
+                height: expanded ? 357px : 140px;
+
+                if !expanded: HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    height: 24px;
+                    Text {
+                        text: "Ahora suena";
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: Theme.faint;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Vista dividida estilo Raycast Now Playing: portada grande pura a la izquierda,
+                // metadatos + controles minimalistas Apple abajo a la derecha.
+                if expanded: HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 0px;
+
+                    // --- Columna izquierda: título, artista y portada grande pura (sin recuadro) ---
+                    Rectangle {
+                        horizontal-stretch: 60;
+                        TouchArea {
+                            clicked => {
+                                root.selected = 0;
+                                root.activate(0);
+                            }
+                        }
+                        VerticalLayout {
+                            padding-left: 24px;
+                            padding-right: 24px;
+                            padding-top: 16px;
+                            padding-bottom: 16px;
+                            spacing: 0px;
+
+                            Text {
+                                text: root.media.title;
+                                font-size: 21px;
+                                font-weight: 700;
+                                color: Theme.text;
+                                overflow: elide;
+                                height: 28px;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.media.artist != "" ? "por " + root.media.artist : root.media.subtitle;
+                                font-size: 13.5px;
+                                color: Theme.dim;
+                                overflow: elide;
+                                height: 20px;
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle { vertical-stretch: 1; min-height: 10px; }
+
+                            // Solo la portada grande (sin recuadro ni borde).
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 244px;
+                                    height: 244px;
+                                    border-radius: 12px;
+                                    clip: true;
+                                    background: root.media.has-art ? transparent : @linear-gradient(180deg, #25d366 0%, #14833b 100%);
+                                    if root.media.has-art: Image {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        source: root.media.art;
+                                        image-fit: cover;
+                                    }
+                                    if !root.media.has-art: Image {
+                                        width: 80px;
+                                        height: 80px;
+                                        source: @image-url("icons/music.svg");
+                                        colorize: white;
+                                    }
+                                }
+                            }
+
+                            Rectangle { vertical-stretch: 1; }
+                        }
+                    }
+
+                    // --- Divisor vertical estilo Raycast Detail ---
+                    Rectangle {
+                        width: 1px;
+                        background: Theme.line;
+                    }
+
+                    // --- Columna derecha: metadatos + playlist (si aplica) + controles minimalistas Apple ---
+                    Rectangle {
+                        horizontal-stretch: 40;
+                        VerticalLayout {
+                            padding-left: 20px;
+                            padding-right: 20px;
+                            padding-top: 16px;
+                            padding-bottom: 14px;
+                            spacing: 10px;
+
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text {
+                                    text: "Canción";
+                                    font-size: 11px;
+                                    color: Theme.faint;
+                                }
+                                Text {
+                                    text: root.media.running ? root.media.title : "—";
+                                    font-size: 13px;
+                                    font-weight: 500;
+                                    color: Theme.text;
+                                    wrap: word-wrap;
+                                    overflow: elide;
+                                    max-height: 34px;
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text {
+                                    text: "Duración";
+                                    font-size: 11px;
+                                    color: Theme.faint;
+                                }
+                                Text {
+                                    text: root.media.total != "" ? root.media.total : "—";
+                                    font-size: 13px;
+                                    font-weight: 500;
+                                    color: Theme.text;
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text {
+                                    text: "Artista";
+                                    font-size: 11px;
+                                    color: Theme.faint;
+                                }
+                                Text {
+                                    text: root.media.artist != "" ? root.media.artist : "—";
+                                    font-size: 13px;
+                                    font-weight: 500;
+                                    color: Theme.text;
+                                    overflow: elide;
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 2px;
+                                Text {
+                                    text: "Álbum";
+                                    font-size: 11px;
+                                    color: Theme.faint;
+                                }
+                                Text {
+                                    text: root.media.album != "" ? root.media.album : "—";
+                                    font-size: 13px;
+                                    font-weight: 500;
+                                    color: Theme.text;
+                                    wrap: word-wrap;
+                                    overflow: elide;
+                                    max-height: 34px;
+                                }
+                            }
+                            // Solo se muestra si se reproduce desde una playlist (con su foto, estilo Raycast).
+                            if root.media.playlist-name != "": VerticalLayout {
+                                spacing: 4px;
+                                Text {
+                                    text: "En playlist";
+                                    font-size: 11px;
+                                    color: Theme.faint;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    Rectangle {
+                                        height: 26px;
+                                        width: min(pl-row.preferred-width, 240px);
+                                        border-radius: 7px;
+                                        background: Theme.soft;
+                                        pl-row := HorizontalLayout {
+                                            padding-left: 5px;
+                                            padding-right: 9px;
+                                            spacing: 7px;
+                                            Rectangle {
+                                                y: (parent.height - self.height) / 2;
+                                                width: 18px;
+                                                height: 18px;
+                                                border-radius: 4px;
+                                                clip: true;
+                                                background: root.media.has-playlist-art ? transparent : #1db954;
+                                                if root.media.has-playlist-art: Image {
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    source: root.media.playlist-art;
+                                                    image-fit: cover;
+                                                }
+                                                if !root.media.has-playlist-art: Image {
+                                                    width: 11px;
+                                                    height: 11px;
+                                                    source: @image-url("icons/music.svg");
+                                                    colorize: white;
+                                                }
+                                            }
+                                            Text {
+                                                text: root.media.playlist-name;
+                                                font-size: 12px;
+                                                font-weight: 500;
+                                                color: Theme.text;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle { vertical-stretch: 1; }
+
+                            // Barra de progreso minimalista + controles de reproducción estilo Apple.
+                            if root.media.running && root.media.total != "": Rectangle {
+                                height: 14px;
+                                Text {
+                                    x: 0px;
+                                    width: 32px;
+                                    text: root.media.elapsed;
+                                    font-size: 10px;
+                                    color: Theme.faint;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    x: 36px;
+                                    y: 5px;
+                                    width: parent.width - 72px;
+                                    height: 4px;
+                                    border-radius: 2px;
+                                    background: Theme.text.with-alpha(0.13);
+                                    Rectangle {
+                                        x: 0px;
+                                        width: parent.width * Math.clamp(root.media.progress, 0, 1);
+                                        height: parent.height;
+                                        border-radius: 2px;
+                                        background: root.media.playing ? Theme.text.with-alpha(0.85) : Theme.text.with-alpha(0.45);
+                                    }
+                                }
+                                Text {
+                                    x: parent.width - 32px;
+                                    width: 32px;
+                                    text: root.media.total;
+                                    font-size: 10px;
+                                    color: Theme.faint;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if root.media.running: HorizontalLayout {
+                                height: 38px;
+                                alignment: center;
+                                spacing: 10px;
+                                if root.media.has-shuffle: Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    width: 28px;
+                                    height: 28px;
+                                    border-radius: 14px;
+                                    background: shuf-exp.has-hover ? Theme.soft : transparent;
+                                    Image {
+                                        width: 14px;
+                                        height: 14px;
+                                        source: @image-url("icons/shuffle.svg");
+                                        colorize: root.media.shuffle ? #4ade80 : shuf-exp.has-hover ? Theme.text : Theme.faint;
+                                    }
+                                    if root.media.shuffle: Rectangle {
+                                        y: parent.height - 3px;
+                                        width: 3px;
+                                        height: 3px;
+                                        border-radius: 1.5px;
+                                        background: #4ade80;
+                                    }
+                                    shuf-exp := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.media-command("shuffle"); }
+                                    }
+                                }
+                                if root.media.can-previous: Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    width: 32px;
+                                    height: 32px;
+                                    border-radius: 16px;
+                                    background: prev-exp.has-hover ? Theme.soft : transparent;
+                                    Image {
+                                        width: 15px;
+                                        height: 15px;
+                                        source: @image-url("icons/previous.svg");
+                                        colorize: prev-exp.has-hover ? Theme.text : Theme.text.with-alpha(0.8);
+                                    }
+                                    prev-exp := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.media-command("previous"); }
+                                    }
+                                }
+                                Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    width: 36px;
+                                    height: 36px;
+                                    border-radius: 18px;
+                                    background: play-exp.has-hover ? Theme.text : Theme.text.with-alpha(0.9);
+                                    Image {
+                                        x: root.media.playing ? (parent.width - self.width) / 2 : (parent.width - self.width) / 2 + 1px;
+                                        width: 15px;
+                                        height: 15px;
+                                        source: root.media.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                                        colorize: Theme.background;
+                                    }
+                                    play-exp := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.media-command("playpause"); }
+                                    }
+                                }
+                                if root.media.can-next: Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    width: 32px;
+                                    height: 32px;
+                                    border-radius: 16px;
+                                    background: next-exp.has-hover ? Theme.soft : transparent;
+                                    Image {
+                                        width: 15px;
+                                        height: 15px;
+                                        source: @image-url("icons/next.svg");
+                                        colorize: next-exp.has-hover ? Theme.text : Theme.text.with-alpha(0.8);
+                                    }
+                                    next-exp := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.media-command("next"); }
+                                    }
+                                }
+                                if root.media.has-repeat: Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    width: 28px;
+                                    height: 28px;
+                                    border-radius: 14px;
+                                    background: rep-exp.has-hover ? Theme.soft : transparent;
+                                    Image {
+                                        width: 14px;
+                                        height: 14px;
+                                        source: @image-url("icons/repeat.svg");
+                                        colorize: root.media.repeat-active ? #4ade80 : rep-exp.has-hover ? Theme.text : Theme.faint;
+                                    }
+                                    if root.media.repeat-active: Rectangle {
+                                        y: parent.height - 3px;
+                                        width: 3px;
+                                        height: 3px;
+                                        border-radius: 1.5px;
+                                        background: #4ade80;
+                                    }
+                                    if root.media.repeat-track: Text {
+                                        x: parent.width - 9px;
+                                        y: 2px;
+                                        text: "1";
+                                        font-size: 8.5px;
+                                        font-weight: 700;
+                                        color: #4ade80;
+                                    }
+                                    rep-exp := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.media-command("repeat"); }
+                                    }
+                                }
+                            }
+
+                            if !root.media.running: HorizontalLayout {
+                                height: 34px;
+                                alignment: start;
+                                Rectangle {
+                                    height: 28px;
+                                    width: launch-sp.preferred-width + 24px;
+                                    border-radius: 14px;
+                                    border-width: 1px;
+                                    border-color: launch-area.has-hover ? Theme.dim : Theme.line;
+                                    background: launch-area.has-hover ? Theme.selected : Theme.soft;
+                                    launch-sp := Text {
+                                        text: "Abrir Spotify";
+                                        font-size: 12px;
+                                        font-weight: 500;
+                                        color: Theme.text;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    launch-area := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.media-command("open"); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Modo compacto cuando escribes `sp <búsqueda>` (deja lugar a "Buscar en Spotify" abajo).
+                if !expanded: Rectangle {
+                    height: 108px;
+                    border-radius: 14px;
+                    border-width: 1px;
+                    border-color: root.selected == 0 ? Theme.accent.with-alpha(0.6) : Theme.line.with-alpha(0.65);
+                    background: root.selected == 0 ? Theme.selected : Theme.text.with-alpha(0.045);
+                    TouchArea {
+                        clicked => {
+                            root.selected = 0;
+                            root.activate(0);
+                        }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.move) {
+                                root.hover-result(0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                            }
+                        }
+                    }
+                    Rectangle {
+                        x: 14px;
+                        y: 14px;
+                        width: 80px;
+                        height: 80px;
+                        border-radius: 12px;
+                        clip: true;
+                        border-width: 1px;
+                        border-color: #ffffff1f;
+                        background: root.media.has-art ? transparent : @linear-gradient(180deg, #25d366 0%, #14833b 100%);
+                        if root.media.has-art: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.media.art;
+                            image-fit: cover;
+                        }
+                        if !root.media.has-art: Image {
+                            width: 34px;
+                            height: 34px;
+                            source: @image-url("icons/music.svg");
+                            colorize: white;
+                        }
+                    }
+                    Text {
+                        x: 108px;
+                        y: 16px;
+                        width: parent.width - 124px;
+                        text: root.media.title;
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+                    Text {
+                        x: 108px;
+                        y: 38px;
+                        width: parent.width - 124px;
+                        text: root.media.subtitle;
+                        font-size: 12.5px;
+                        color: Theme.dim;
+                        overflow: elide;
+                    }
+                    if root.media.running: HorizontalLayout {
+                        x: 108px;
+                        y: 62px;
+                        width: parent.width - 124px;
+                        height: 34px;
+                        spacing: 8px;
+                        alignment: start;
+                        if root.media.can-previous: Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            width: 28px;
+                            height: 28px;
+                            border-radius: 14px;
+                            background: prev-cmp.has-hover ? Theme.soft : transparent;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("icons/previous.svg");
+                                colorize: prev-cmp.has-hover ? Theme.text : Theme.dim;
+                            }
+                            prev-cmp := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.media-command("previous"); }
+                            }
+                        }
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            width: 32px;
+                            height: 32px;
+                            border-radius: 16px;
+                            background: play-cmp.has-hover ? #ffffff : #f2f2f7;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: root.media.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                                colorize: #0a0a0c;
+                            }
+                            play-cmp := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.media-command("playpause"); }
+                            }
+                        }
+                        if root.media.can-next: Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            width: 28px;
+                            height: 28px;
+                            border-radius: 14px;
+                            background: next-cmp.has-hover ? Theme.soft : transparent;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("icons/next.svg");
+                                colorize: next-cmp.has-hover ? Theme.text : Theme.dim;
+                            }
+                            next-cmp := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.media-command("next"); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- Tarjeta de traducción dividida (`tr `, estilo Apple / Raycast) ---
+            if root.has-card && root.card-kind == "translate": VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 6px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    height: 24px;
+                    Text {
+                        text: "Traducción";
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: Theme.faint;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    height: 132px;
+                    border-radius: 14px;
+                    border-width: 1px;
+                    border-color: root.selected == 0 ? Theme.accent.with-alpha(0.6) : Theme.line.with-alpha(0.65);
+                    background: root.selected == 0 ? Theme.selected : Theme.text.with-alpha(0.045);
+                    TouchArea {
+                        clicked => {
+                            root.selected = 0;
+                            root.activate(0);
+                        }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.move) {
+                                root.hover-result(0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        padding: 14px;
+                        spacing: 0px;
+                        // Panel izquierdo: texto original + idioma detectado.
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 10px;
+                            Text {
+                                text: root.translate.source-text;
+                                font-size: 15px;
+                                color: Theme.text.with-alpha(0.84);
+                                wrap: word-wrap;
+                                overflow: elide;
+                                vertical-stretch: 1;
+                                vertical-alignment: center;
+                                horizontal-alignment: center;
+                            }
+                            HorizontalLayout {
+                                alignment: center;
+                                Pill {
+                                    text: root.translate.source-lang;
+                                }
+                            }
+                        }
+                        // Divisor central con flecha circular estilo Apple.
+                        Rectangle {
+                            width: 44px;
+                            Rectangle {
+                                width: 1px;
+                                height: parent.height + 28px;
+                                background: Theme.line.with-alpha(0.7);
+                            }
+                            Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 14px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                background: Theme.background;
+                                Text {
+                                    text: "→";
+                                    font-size: 15px;
+                                    color: Theme.dim;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        // Panel derecho: resultado traducido + idioma destino destacado.
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 10px;
+                            Text {
+                                text: root.translate.pending ? "Traduciendo…" : root.translate.translated-text;
+                                font-size: 16px;
+                                font-weight: root.translate.pending ? 400 : 600;
+                                color: root.translate.pending ? Theme.faint : Theme.text;
+                                wrap: word-wrap;
+                                overflow: elide;
+                                vertical-stretch: 1;
+                                vertical-alignment: center;
+                                horizontal-alignment: center;
+                            }
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 22px;
+                                    width: min(tr-target.preferred-width + 18px, 200px);
+                                    border-radius: 11px;
+                                    border-width: 1px;
+                                    border-color: #38a1ff44;
+                                    background: #007aff24;
+                                    tr-target := Text {
+                                        text: root.translate.target-lang;
+                                        font-size: 11.5px;
+                                        font-weight: 500;
+                                        color: #60a5fa;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        width: parent.width - 12px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- Tarjeta de la calculadora (medidas de Raycast) ---
+            if root.has-card && root.card-kind == "calc": VerticalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-top: 6px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    Text {
+                        text: "Calculadora";
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: Theme.faint;
+                        height: 24px;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    height: 124px;
+                    border-radius: 10px;
+                    // Teñida con el acento del tema, como en Raycast.
+                    background: root.selected == 0 ? Theme.card-tint : Theme.card-tint-idle;
+                    TouchArea {
+                        clicked => {
+                            root.selected = 0;
+                            root.activate(0);
+                        }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.move) {
+                                root.hover-result(0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        // Número arriba del centro y su etiqueta abajo, como en Raycast.
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            padding-top: 32px;
+                            spacing: 23px;
+                            if root.card.left-parts.length > 0: HorizontalLayout {
+                                alignment: center;
+                                height: 34px;
+                                for part in root.card.left-parts: Text {
+                                    text: part.text;
+                                    font-size: 28px;
+                                    font-weight: 600;
+                                    color: part.op ? Theme.faint : Theme.text;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if root.card.left-parts.length == 0: Text {
+                                height: 34px;
+                                text: root.card.left;
+                                font-size: 28px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            HorizontalLayout {
+                                alignment: center;
+                                Pill {
+                                    fill: Theme.card-tint-strong;
+                                    label-color: Theme.text;
+                                    text: root.card.left-caption;
+                                }
+                            }
+                        }
+                        // Línea vertical de arriba abajo, cortada en el medio
+                        // para la flecha (como en Raycast).
+                        Rectangle {
+                            width: 40px;
+                            Rectangle {
+                                y: 0px;
+                                width: 1px;
+                                height: parent.height / 2 - 18px;
+                                background: Theme.card-tint-strong;
+                            }
+                            Text {
+                                text: "→";
+                                font-size: 17px;
+                                color: Theme.text;
+                            }
+                            Rectangle {
+                                y: parent.height / 2 + 18px;
+                                width: 1px;
+                                height: parent.height / 2 - 18px;
+                                background: Theme.card-tint-strong;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            padding-top: 32px;
+                            spacing: 23px;
+                            Text {
+                                height: 34px;
+                                text: root.card.right;
+                                font-size: 28px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            HorizontalLayout {
+                                alignment: center;
+                                Pill {
+                                    fill: Theme.card-tint-strong;
+                                    label-color: Theme.text;
+                                    text: root.card.right-caption;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- Lista de resultados o cuadrícula de emojis (solo crean filas visibles) ---
+            Rectangle {
+                property <bool> hidden-by-media: root.has-card && root.card-kind == "media" && root.results.length == 0;
+                visible: !hidden-by-media;
+                min-height: 0px;
+                // Aunque esté oculta sigue estirándose: así se queda con el
+                // espacio sobrante y la barra inferior queda pegada al borde
+                // de abajo (si no, sobraban ~12px debajo de ella).
+                vertical-stretch: 1;
+                clip: true;
+                // --- Página de detalle de una herramienta (Tienda) ---
+                if root.detail-open: Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: detail-col.preferred-height;
+                    detail-col := VerticalLayout {
+                        padding-left: 26px;
+                        padding-right: 26px;
+                        padding-top: 20px;
+                        padding-bottom: 20px;
+                        spacing: 16px;
+                        HorizontalLayout {
+                            spacing: 18px;
+                            GlyphTile {
+                                y: (parent.height - self.height) / 2;
+                                name: root.detail.glyph;
+                                size: 64px;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 6px;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: root.detail.name;
+                                    font-size: 24px;
+                                    font-weight: 700;
+                                    color: Theme.text;
+                                    overflow: elide;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 8px;
+                                    Pill {
+                                        text: root.detail.category;
+                                    }
+                                    Text {
+                                        text: root.detail.summary;
+                                        font-size: 12.5px;
+                                        color: Theme.dim;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                            // Interruptor de instalada, como el de Raycast junto
+                            // al nombre de la extensión: encendido = instalada; al
+                            // tocarlo se instala o desinstala ahí mismo. Las que
+                            // vienen con Vermar lo muestran encendido y fijo.
+                            install-switch := Rectangle {
+                                property <bool> on: root.detail.installed || root.detail.core;
+                                y: (parent.height - self.height) / 2;
+                                width: 36px;
+                                height: 20px;
+                                border-radius: 10px;
+                                background: self.on ? Theme.accent : Theme.text.with-alpha(0.18);
+                                opacity: root.detail.core ? 0.5 : 1;
+                                animate background { duration: 140ms; }
+                                Rectangle {
+                                    y: 2px;
+                                    x: install-switch.on ? install-switch.width - self.width - 2px : 2px;
+                                    width: 16px;
+                                    height: 16px;
+                                    border-radius: 8px;
+                                    background: white;
+                                    drop-shadow-blur: 3px;
+                                    drop-shadow-color: Theme.shadow;
+                                    animate x { duration: 140ms; easing: ease-out; }
+                                }
+                                TouchArea {
+                                    enabled: !root.detail.core;
+                                    mouse-cursor: root.detail.core ? default : pointer;
+                                    clicked => {
+                                        root.detail-activate();
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.line;
+                        }
+                        Text {
+                            text: "Descripción";
+                            font-size: 12px;
+                            color: Theme.faint;
+                        }
+                        Text {
+                            text: root.detail.description;
+                            font-size: 14px;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "Comandos";
+                            font-size: 12px;
+                            color: Theme.faint;
+                        }
+                        VerticalLayout {
+                            spacing: 2px;
+                            for line in root.detail.commands: Rectangle {
+                                height: 34px;
+                                border-radius: 8px;
+                                background: Theme.soft;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+                                    GlyphTile {
+                                        y: (parent.height - self.height) / 2;
+                                        name: root.detail.glyph;
+                                        size: 18px;
+                                    }
+                                    Text {
+                                        text: line.title;
+                                        font-size: 13px;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Pill {
+                                        y: (parent.height - self.height) / 2;
+                                        text: line.how;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                list := ListView {
+                    vertical-scrollbar-policy: always-off;
+                    // Nunca más abajo del principio: si Slint deja la lista
+                    // corrida hacia abajo (hueco arriba), se vuelve a poner.
+                    changed content-y => {
+                        if (self.content-y > 0px) {
+                            self.content-y = 0px;
+                        }
+                    }
+                    visible: !root.emoji-mode && !parent.hidden-by-media && !root.detail-open;
+                    width: parent.width;
+                    height: parent.hidden-by-media ? 0px : parent.height;
+                    for row[i] in root.results: Rectangle {
+                    property <bool> is-selected: i + root.offset == root.selected;
+                    property <length> head: row.header != "" ? root.header-h : 0px;
+                    height: root.row-h + self.head;
+
+                    // Título de sección, pequeño y gris (como en Raycast).
+                    if row.header != "": Text {
+                        x: 16px;
+                        y: 0;
+                        height: root.header-h;
+                        text: row.header;
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: Theme.faint;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        x: 8px;
+                        y: parent.head;
+                        width: parent.width - 16px;
+                        height: root.row-h;
+                        border-radius: 8px;
+                        background: is-selected ? Theme.selected : transparent;
+                    }
+
+                    TouchArea {
+                        y: parent.head;
+                        height: root.row-h;
+                        clicked => {
+                            root.selected = i + root.offset;
+                            root.activate(i + root.offset);
+                        }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.move) {
+                                root.hover-result(i + root.offset, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        y: parent.head;
+                        height: root.row-h;
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 10px;
+                        alignment: stretch;
+                        RowIcon {
+                            y: (parent.height - self.height) / 2;
+                            data: row;
+                        }
+                        Text {
+                            text: row.title;
+                            font-size: 14px;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            max-width: 360px;
+                        }
+                        Text {
+                            text: row.subtitle;
+                            font-size: 14px;
+                            color: Theme.faint;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        if row.badge != "": Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            height: 22px;
+                            width: min(badge-txt.preferred-width + 16px, 200px);
+                            border-radius: 11px;
+                            border-width: 1px;
+                            border-color: row.badge-tone == "warn" ? #ff696144
+                                : row.badge-tone == "green" ? #22c55e44
+                                : row.badge-tone == "accent" ? Theme.accent.with-alpha(0.35)
+                                : Theme.line.with-alpha(0.55);
+                            background: row.badge-tone == "warn" ? #ff3b301f
+                                : row.badge-tone == "green" ? #1db95422
+                                : row.badge-tone == "accent" ? Theme.accent.with-alpha(0.14)
+                                : Theme.soft;
+                            badge-txt := Text {
+                                text: row.badge;
+                                font-size: 11.5px;
+                                font-weight: 500;
+                                color: row.badge-tone == "warn" ? #ff7b72
+                                    : row.badge-tone == "green" ? #4ade80
+                                    : row.badge-tone == "accent" ? Theme.accent
+                                    : Theme.dim;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                width: parent.width - 10px;
+                            }
+                        }
+                        // Tienda: instalada (chulo en un círculo verde, de
+                        // línea) o por instalar (flecha hacia abajo en un
+                        // círculo gris), en vez de texto.
+                        if row.badge == "" && row.kind == "@installed": Image {
+                            y: (parent.height - self.height) / 2;
+                            width: 18px;
+                            height: 18px;
+                            source: @image-url("icons/check-circle.svg");
+                            colorize: Theme.is-dark ? #4ade80 : #16a34a;
+                        }
+                        if row.badge == "" && row.kind == "@install": Image {
+                            y: (parent.height - self.height) / 2;
+                            width: 18px;
+                            height: 18px;
+                            source: @image-url("icons/download.svg");
+                            colorize: Theme.faint;
+                        }
+                        // Y al lado, la categoría a la que pertenece.
+                        if row.category != "": CategoryIcon {
+                            y: (parent.height - self.height) / 2;
+                            size: 18px;
+                            icon: row.category;
+                            colorize: Theme.dim;
+                        }
+                        if row.badge == "" && row.kind != "" && row.kind != "@installed" && row.kind != "@install": Text {
+                            text: row.kind;
+                            font-size: 14px;
+                            color: Theme.faint;
+                            vertical-alignment: center;
+                        }
+                        if row.accessory != "": Text {
+                            text: row.accessory;
+                            font-size: 14px;
+                            color: Theme.faint;
+                            vertical-alignment: center;
+                        }
+                        if row.shortcut != "": HorizontalLayout {
+                            spacing: 3px;
+                            alignment: center;
+                            Keycap {
+                                y: (parent.height - self.height) / 2;
+                                text: "Ctrl";
+                                opacity: is-selected ? 1 : 0.6;
+                            }
+                            Keycap {
+                                y: (parent.height - self.height) / 2;
+                                text: row.shortcut;
+                                opacity: is-selected ? 1 : 0.6;
+                            }
+                        }
+                    }
+                }
+                }
+
+                // --- Cuadrícula virtualizada de emojis (8 columnas por fila) ---
+                emoji-list := ListView {
+                    vertical-scrollbar-policy: always-off;
+                    visible: root.emoji-mode && !parent.hidden-by-media;
+                    width: parent.width;
+                    height: parent.hidden-by-media ? 0px : parent.height;
+                    for row in root.emoji-rows: Rectangle {
+                        property <length> head: row.header != "" ? 32px : 0px;
+                        height: self.head + root.grid-row-h;
+                        if row.header != "": HorizontalLayout {
+                            x: 16px;
+                            y: 0px;
+                            height: 32px;
+                            alignment: start;
+                            spacing: 6px;
+                            Text {
+                                text: row.header;
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: Theme.faint;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: row.count;
+                                font-size: 12px;
+                                color: Theme.faint.with-alpha(0.65);
+                                vertical-alignment: center;
+                            }
+                        }
+                        HorizontalLayout {
+                            x: 16px;
+                            y: parent.head;
+                            width: root.grid-width;
+                            height: root.grid-cell-h;
+                            spacing: root.grid-gap;
+                            alignment: start;
+                            for cell in row.cells: Rectangle {
+                                property <bool> is-selected: cell.index == root.emoji-selected;
+                                width: root.grid-tile;
+                                height: root.grid-cell-h;
+                                // La ficha (el nombre del logo va debajo, afuera).
+                                Rectangle {
+                                    y: 0px;
+                                    width: parent.width;
+                                    height: root.grid-tile;
+                                    border-radius: root.logos ? 14px : 12px;
+                                    background: is-selected ? Theme.accent.with-alpha(0.15)
+                                        : cell-area.has-hover ? Theme.selected.transparentize(0.25)
+                                        : root.logos ? Theme.text.with-alpha(0.045) : Theme.soft;
+                                    border-width: is-selected ? 1.5px : 1px;
+                                    border-color: is-selected ? Theme.accent
+                                        : cell-area.has-hover ? Theme.dim.with-alpha(0.5)
+                                        : Theme.line.with-alpha(0.55);
+                                    if cell.has-image: Image {
+                                        width: root.fonts ? root.grid-tile - 24px : root.grid-image;
+                                        height: root.fonts ? root.grid-tile * 0.5 : root.grid-image;
+                                        source: cell.image;
+                                    }
+                                    // Fuente mientras baja su vista previa: el nombre en letra normal.
+                                    if !cell.has-image && root.fonts: Text {
+                                        width: parent.width - 20px;
+                                        text: cell.emoji;
+                                        font-size: 15px;
+                                        color: Theme.faint;
+                                        wrap: word-wrap;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    // Emoji sin imagen, o la inicial del logo mientras baja.
+                                    if !cell.has-image && !root.fonts: Text {
+                                        text: cell.emoji;
+                                        font-size: root.logos ? 28px : 38px;
+                                        font-weight: root.logos ? 600 : 400;
+                                        color: root.logos ? Theme.faint : Theme.text;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                if root.logos && !root.fonts: Text {
+                                    y: root.grid-tile + 6px;
+                                    x: 2px;
+                                    width: parent.width - 4px;
+                                    height: 18px;
+                                    text: cell.name;
+                                    font-size: 12px;
+                                    font-weight: is-selected ? 600 : 400;
+                                    color: is-selected ? Theme.text : Theme.dim;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                cell-area := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.emoji-selected = cell.index;
+                                        root.emoji-activate(cell.index, 0);
+                                    }
+                                    pointer-event(event) => {
+                                        if (event.kind == PointerEventKind.move) {
+                                            root.hover-emoji(
+                                                cell.index,
+                                                cell.name,
+                                                self.absolute-position.x,
+                                                self.absolute-position.y,
+                                                self.absolute-position.x + self.mouse-x,
+                                                self.absolute-position.y + self.mouse-y,
+                                            );
+                                        }
+                                    }
+                                    changed has-hover => {
+                                        if (!self.has-hover && root.emoji-selected == cell.index) {
+                                            root.emoji-hover-visible = false;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Barras de desplazamiento con los colores del tema.
+                if !root.emoji-mode && !root.detail-open: ThemedScrollbar {
+                    x: parent.width - self.width;
+                    height: parent.height;
+                    content-height: list.content-height;
+                    visible-height: list.visible-height;
+                    content-y <=> list.content-y;
+                }
+                if root.emoji-mode: ThemedScrollbar {
+                    x: parent.width - self.width;
+                    height: parent.height;
+                    content-height: emoji-list.content-height;
+                    visible-height: emoji-list.visible-height;
+                    content-y <=> emoji-list.content-y;
+                }
+            }
+
+            // --- Barra inferior (no está en la ventana compacta) ---
+            Rectangle {
+                height: root.collapsed ? 0px : 1px;
+                background: Theme.line;
+            }
+            Rectangle {
+                height: root.collapsed ? 0px : 40px;
+                visible: !root.collapsed;
+                HorizontalLayout {
+                    padding-left: root.pad - 8px;
+                    padding-right: root.pad - 4px;
+                    spacing: 6px;
+                    // Botón del menú de Vermar (tres líneas).
+                    menu-button := Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 6px;
+                        background: root.menu-open ? Theme.selected : menu-area.has-hover ? Theme.soft : transparent;
+                        Image {
+                            width: 16px;
+                            height: 16px;
+                            source: @image-url("icons/menu.svg");
+                            colorize: root.menu-open || menu-area.has-hover ? Theme.text : Theme.dim;
+                        }
+                        menu-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (root.menu-open) {
+                                    root.close-menu();
+                                } else {
+                                    root.open-menu();
+                                }
+                            }
+                        }
+                    }
+                    if root.emoji-mode && root.hint == "": GlyphTile {
+                        y: (parent.height - self.height) / 2;
+                        name: root.fonts ? "fonts" : root.logos ? "svgl" : "emoji";
+                        size: 18px;
+                    }
+                    if root.spotify-search && root.hint == "": GlyphTile {
+                        y: (parent.height - self.height) / 2;
+                        name: "music";
+                        size: 18px;
+                    }
+                    if !root.emoji-mode && root.has-card && root.card-kind == "media" && root.hint == "": GlyphTile {
+                        y: (parent.height - self.height) / 2;
+                        name: "music";
+                        size: 18px;
+                    }
+                    Text {
+                        text: root.hint != "" ? root.hint
+                            : root.emoji-mode && root.emoji-selected-name != "" ? (root.fonts ? "Google Fonts — " : root.logos ? "SVG Logos — " : "Buscar emoji — ") + root.emoji-selected-name
+                            : root.emoji-mode ? (root.fonts ? "Google Fonts" : root.logos ? "SVG Logos" : "Buscar emoji")
+                            : root.spotify-search ? root.view-title
+                            : root.store-mode ? "Tienda"
+                            : root.has-card && root.card-kind == "media" ? "Ahora suena"
+                            : "Vermar";
+                        vertical-alignment: center;
+                        font-size: 12.5px;
+                        color: root.hint != "" ? Theme.text
+                            : (root.emoji-mode && root.emoji-selected-name != "") || root.spotify-search || (root.has-card && root.card-kind == "media") ? Theme.dim
+                            : Theme.faint;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if root.current-action != "": HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+                        Text {
+                            text: root.current-action;
+                            font-size: 12.5px;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                        Keycap {
+                            y: (parent.height - self.height) / 2;
+                            text: "↵";
+                        }
+                        Rectangle {
+                            width: 1px;
+                            height: 16px;
+                            y: (parent.height - self.height) / 2;
+                            background: Theme.line;
+                        }
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            height: 28px;
+                            width: act-btn-row.preferred-width;
+                            border-radius: 6px;
+                            background: root.actions-open ? Theme.selected
+                                : act-btn-area.has-hover ? Theme.soft : transparent;
+                            act-btn-area := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if (root.actions-open) {
+                                        root.close-actions-panel();
+                                    } else {
+                                        root.open-actions-panel();
+                                    }
+                                }
+                            }
+                            act-btn-row := HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 4px;
+                                spacing: 5px;
+                                Text {
+                                    text: "Acciones";
+                                    font-size: 12.5px;
+                                    color: root.actions-open || act-btn-area.has-hover ? Theme.text : Theme.dim;
+                                    vertical-alignment: center;
+                                }
+                                Keycap {
+                                    y: (parent.height - self.height) / 2;
+                                    text: "Ctrl";
+                                }
+                                Keycap {
+                                    y: (parent.height - self.height) / 2;
+                                    text: "K";
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Tooltip flotante del emoji bajo el cursor (estilo Raycast) ---
+        if root.emoji-mode && root.emoji-hover-visible && !root.category-open && !root.actions-open && !root.menu-open: Rectangle {
+            width: Math.min(260px, hover-label.preferred-width + 20px);
+            height: 26px;
+            x: Math.clamp(root.emoji-hover-x - self.width / 2, 12px, parent.width - self.width - 12px);
+            y: root.emoji-hover-y + self.height + 6px > parent.height - 44px
+                ? Math.max(64px, root.emoji-hover-y - 76px - self.height - 4px)
+                : root.emoji-hover-y + 4px;
+            border-radius: 7px;
+            border-width: 1px;
+            border-color: Theme.line;
+            background: Theme.background;
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-color: Theme.shadow-panel;
+            hover-label := Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height;
+                text: root.emoji-hover-name;
+                font-size: 12px;
+                color: Theme.text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // --- Panel de acciones (Ctrl+K), abajo a la derecha ---
+        if root.actions-open || root.menu-open || root.category-open: TouchArea {
+            // Clic fuera del panel, menú o selector de categoría: cerrarlo.
+            clicked => {
+                if (root.category-open) {
+                    root.close-category-dropdown();
+                } else if (root.menu-open) {
+                    root.close-menu();
+                } else {
+                    root.close-actions-panel();
+                }
+            }
+        }
+        // --- Selector de categorías de emoji (arriba a la derecha, estilo Raycast) ---
+        category-panel := Rectangle {
+            visible: root.picker && root.category-open;
+            x: parent.width - self.width - 14px;
+            y: 52px;
+            width: 212px;
+            // En la Tienda, una línea separa "Instaladas" de las categorías.
+            property <bool> store-sep: root.store-mode && cat-filter.text == "" && root.emoji-categories.length > 1;
+            height: Math.min(392px, 40px + Math.max(1, root.emoji-categories.length) * 32px + 14px + (self.store-sep ? 17px : 0px));
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.line;
+            // Lila suave, como el menú de Raycast (el tono del tema sobre el fondo).
+            background: Theme.card-tint;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.shadow-panel;
+            TouchArea { }
+            VerticalLayout {
+                Rectangle {
+                    height: 40px;
+                    cat-filter := TextInput {
+                        x: 16px;
+                        width: parent.width - 32px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        font-size: 14px;
+                        color: Theme.text;
+                        selection-background-color: Theme.accent.with-alpha(0.35);
+                        single-line: true;
+                        edited => {
+                            root.category-hover = 0;
+                            root.emoji-category-filter-edited(self.text);
+                        }
+                    }
+                    if cat-filter.text == "": Text {
+                        x: 16px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        text: root.store-mode ? "Buscar categorías…" : "Buscar…";
+                        font-size: 14px;
+                        color: Theme.faint;
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line;
+                }
+                if root.emoji-categories.length == 0: Rectangle {
+                    height: 36px;
+                    Text {
+                        x: 16px;
+                        height: parent.height;
+                        text: "Sin resultados";
+                        font-size: 12px;
+                        color: Theme.faint;
+                        vertical-alignment: center;
+                    }
+                }
+                // Aire arriba y abajo de la lista, como en Raycast.
+                if root.emoji-categories.length > 0: Rectangle { height: 6px; }
+                if root.emoji-categories.length > 0: ListView {
+                    vertical-stretch: 1;
+                    for cat[c] in root.emoji-categories: cat-row-item := Rectangle {
+                        property <bool> sep: category-panel.store-sep && cat.index == 0 && c > 0;
+                        height: 32px + (self.sep ? 17px : 0px);
+                        background: transparent;
+                        if cat-row-item.sep: Rectangle {
+                            x: 0;
+                            y: 8px;
+                            width: parent.width;
+                            height: 1px;
+                            background: Theme.line;
+                        }
+                        Rectangle {
+                            x: 6px;
+                            y: cat-row-item.sep ? 17px : 0px;
+                            width: parent.width - 12px;
+                            height: 32px;
+                            border-radius: 6px;
+                            background: c == root.category-hover ? Theme.tint.mix(Theme.background, 0.3) : transparent;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.emoji-category = cat.index;
+                                    root.close-category-dropdown();
+                                    root.emoji-category-changed(cat.index);
+                                }
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        root.category-hover = c;
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                CategoryIcon {
+                                    y: (parent.height - self.height) / 2;
+                                    size: 18px;
+                                    icon: cat.icon;
+                                    colorize: Theme.text;
+                                }
+                                Text {
+                                    text: cat.label;
+                                    font-size: 13px;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        actions-panel := Rectangle {
+            // Como en Raycast: angosto, filas bajas, alto limitado (lo demás
+            // se desplaza) y el buscador abajo.
+            property <length> max-h: min(330px, max(180px, parent.height - 68px));
+            property <length> content-h: max(32px, actions-col.preferred-height);
+            visible: root.actions-open;
+            x: parent.width - self.width - 10px;
+            y: parent.height - self.height - 48px;
+            width: 350px;
+            height: min(self.max-h, 41px + self.content-h + 10px);
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.text.with-alpha(0.14);
+            background: Theme.background.mix(Theme.text, 0.94);
+            drop-shadow-blur: 28px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.shadow-panel;
+            TouchArea { }
+
+            // Buscador abajo, como en Raycast.
+            Rectangle {
+                y: parent.height - self.height;
+                height: 41px;
+                filter := TextInput {
+                    x: 14px;
+                    width: parent.width - 28px;
+                    vertical-alignment: center;
+                    font-size: 13.5px;
+                    color: Theme.text;
+                    selection-background-color: Theme.accent.with-alpha(0.35);
+                    single-line: true;
+                    edited => {
+                        root.action-selected = 0;
+                        actions-flick.content-y = 0;
+                        root.actions-filter-edited(self.text);
+                    }
+                }
+                if filter.text == "": Text {
+                    x: 14px;
+                    vertical-alignment: center;
+                    height: parent.height;
+                    text: "Buscar acciones…";
+                    font-size: 13.5px;
+                    color: Theme.faint;
+                }
+                Rectangle {
+                    y: 0px;
+                    height: 1px;
+                    background: Theme.line.with-alpha(0.85);
+                }
+            }
+
+            actions-flick := Flickable {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: max(0px, parent.height - 41px);
+                content-height: actions-col.preferred-height + 10px;
+                actions-col := VerticalLayout {
+                    x: 6px;
+                    y: 5px;
+                    width: parent.width - 12px;
+                    spacing: 1px;
+                    for action[j] in root.actions: VerticalLayout {
+                        spacing: 0px;
+                        if action.separator-before && j > 0: Rectangle {
+                            height: 9px;
+                            Rectangle {
+                                x: 4px;
+                                y: 4px;
+                                width: parent.width - 8px;
+                                height: 1px;
+                                background: Theme.line.with-alpha(0.65);
+                            }
+                        }
+                        Rectangle {
+                            height: 32px;
+                            border-radius: 7px;
+                            background: j == root.action-selected ? Theme.selected : transparent;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.action-selected = j;
+                                    root.run-selected-action();
+                                }
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        root.action-selected = j;
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 14px;
+                                spacing: 10px;
+                                ActionIcon {
+                                    y: (parent.height - self.height) / 2;
+                                    name: action.icon;
+                                    colorize: action.destructive ? Theme.danger
+                                        : j == root.action-selected ? Theme.text : Theme.dim;
+                                }
+                                Text {
+                                    text: action.label;
+                                    font-size: 13px;
+                                    font-weight: j == root.action-selected ? 500 : 400;
+                                    vertical-alignment: center;
+                                    color: action.destructive ? Theme.danger : Theme.text;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    if action.modifier != "": Keycap {
+                                        y: (parent.height - self.height) / 2;
+                                        text: action.modifier;
+                                    }
+                                    if action.modifier2 != "": Keycap {
+                                        y: (parent.height - self.height) / 2;
+                                        text: action.modifier2;
+                                    }
+                                    if action.key != "": Keycap {
+                                        y: (parent.height - self.height) / 2;
+                                        text: action.key;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.actions.length == 0: Rectangle {
+                        height: 36px;
+                        Text {
+                            x: 10px;
+                            text: "Ninguna acción coincide";
+                            font-size: 13px;
+                            color: Theme.faint;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            ThemedScrollbar {
+                x: parent.width - self.width - 1px;
+                y: 2px;
+                height: max(0px, parent.height - 45px);
+                content-height: actions-flick.content-height;
+                visible-height: actions-flick.height;
+                content-y <=> actions-flick.content-y;
+            }
+        }
+
+        // --- Menú de Vermar, abajo a la izquierda (mismo estilo Raycast) ---
+        menu-panel := Rectangle {
+            visible: root.menu-open;
+            x: 8px;
+            y: parent.height - self.height - 46px;
+            width: 300px;
+            height: min(parent.height - 64px, 41px + 48px + menu-col.preferred-height + 12px);
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.text.with-alpha(0.14);
+            background: Theme.background.mix(Theme.text, 0.94);
+            drop-shadow-blur: 28px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.shadow-panel;
+            TouchArea { }
+
+            VerticalLayout {
+                spacing: 0px;
+                // Buscador arriba (estilo Raycast).
+                Rectangle {
+                    height: 41px;
+                    menu-filter := TextInput {
+                        x: 14px;
+                        width: parent.width - 28px;
+                        vertical-alignment: center;
+                        font-size: 13.5px;
+                        color: Theme.text;
+                        selection-background-color: Theme.accent.with-alpha(0.35);
+                        single-line: true;
+                        edited => {
+                            root.menu-selected = 0;
+                            root.menu-filter-edited(self.text);
+                        }
+                    }
+                    if menu-filter.text == "": Text {
+                        x: 14px;
+                        vertical-alignment: center;
+                        height: parent.height;
+                        text: "Buscar acciones…";
+                        font-size: 13.5px;
+                        color: Theme.faint;
+                    }
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Theme.line.with-alpha(0.85);
+                    }
+                }
+                // Lista de opciones con íconos y divisores de grupo.
+                menu-col := VerticalLayout {
+                    padding: 6px;
+                    spacing: 1px;
+                    for item[j] in root.menu-items: VerticalLayout {
+                        spacing: 0px;
+                        if item.separator-before && j > 0: Rectangle {
+                            height: 11px;
+                            Rectangle {
+                                x: 4px;
+                                y: 5px;
+                                width: parent.width - 8px;
+                                height: 1px;
+                                background: Theme.line.with-alpha(0.65);
+                            }
+                        }
+                        Rectangle {
+                            height: 34px;
+                            border-radius: 7px;
+                            background: j == root.menu-selected ? Theme.selected : transparent;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.menu-selected = j;
+                                    root.run-selected-menu-item();
+                                }
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        root.menu-selected = j;
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                ActionIcon {
+                                    y: (parent.height - self.height) / 2;
+                                    name: item.icon;
+                                    colorize: item.destructive ? Theme.danger
+                                        : j == root.menu-selected ? Theme.text : Theme.dim;
+                                }
+                                Text {
+                                    text: item.label;
+                                    font-size: 13px;
+                                    font-weight: j == root.menu-selected ? 500 : 400;
+                                    vertical-alignment: center;
+                                    color: item.destructive ? Theme.danger : Theme.text;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    if item.modifier != "": Keycap {
+                                        y: (parent.height - self.height) / 2;
+                                        text: item.modifier;
+                                    }
+                                    if item.key != "": Keycap {
+                                        y: (parent.height - self.height) / 2;
+                                        text: item.key;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.menu-items.length == 0: Rectangle {
+                        height: 36px;
+                        Text {
+                            x: 10px;
+                            text: "Ninguna acción coincide";
+                            font-size: 13px;
+                            color: Theme.faint;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line.with-alpha(0.7);
+                }
+                // Pie compacto: logo y versión de Vermar.
+                HorizontalLayout {
+                    height: 46px;
+                    padding-left: 12px;
+                    spacing: 10px;
+                    Image {
+                        y: (parent.height - self.height) / 2;
+                        width: 26px;
+                        height: 26px;
+                        source: Theme.logo-26;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        Text {
+                            text: "Vermar";
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            color: Theme.text;
+                        }
+                        Text {
+                            text: "Versión " + root.version;
+                            font-size: 11px;
+                            color: Theme.faint;
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Diálogo de confirmación (Apagar, Reiniciar…), como en Raycast ---
+        // Encima de todo: oscurece la ventana y un clic fuera cancela.
+        if root.confirm-open: TouchArea {
+            clicked => {
+                root.answer-confirm(false);
+            }
+            Rectangle {
+                background: Theme.is-dark ? #00000066 : #0000002e;
+            }
+        }
+        if root.confirm-open: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 420px;
+            height: confirm-col.preferred-height;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.text.with-alpha(0.14);
+            background: Theme.background.mix(Theme.text, 0.94);
+            drop-shadow-blur: 32px;
+            drop-shadow-offset-y: 10px;
+            drop-shadow-color: Theme.shadow-panel;
+            // Los clics dentro del diálogo no lo cierran.
+            TouchArea { }
+            confirm-col := VerticalLayout {
+                padding-top: 22px;
+                padding-bottom: 20px;
+                padding-left: 30px;
+                padding-right: 30px;
+                spacing: 0px;
+                HorizontalLayout {
+                    alignment: center;
+                    GlyphTile {
+                        name: root.confirm-icon;
+                        size: 30px;
+                    }
+                }
+                Rectangle { height: 12px; }
+                Text {
+                    text: root.confirm-title;
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+                Rectangle { height: 6px; }
+                Text {
+                    text: root.confirm-message;
+                    font-size: 13px;
+                    color: Theme.faint;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 18px; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    // El que confirma, en rojo (como en Raycast).
+                    Rectangle {
+                        height: 40px;
+                        border-radius: 7px;
+                        background: Theme.danger.with-alpha(yes-area.pressed ? 0.3
+                            : root.confirm-focus == 0 || yes-area.has-hover ? 0.22 : 0.14);
+                        border-width: root.confirm-focus == 0 ? 1px : 0px;
+                        border-color: Theme.danger.with-alpha(0.55);
+                        yes-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.answer-confirm(true);
+                            }
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    root.confirm-focus = 0;
+                                }
+                            }
+                        }
+                        Text {
+                            text: root.confirm-button;
+                            font-size: 14px;
+                            font-weight: 500;
+                            color: Theme.danger;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Rectangle {
+                        height: 40px;
+                        border-radius: 7px;
+                        background: Theme.text.with-alpha(no-area.pressed ? 0.16
+                            : root.confirm-focus == 1 || no-area.has-hover ? 0.12 : 0.08);
+                        border-width: root.confirm-focus == 1 ? 1px : 0px;
+                        border-color: Theme.text.with-alpha(0.3);
+                        no-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.answer-confirm(false);
+                            }
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    root.confirm-focus = 1;
+                                }
+                            }
+                        }
+                        Text {
+                            text: "Cancelar";
+                            font-size: 14px;
+                            color: Theme.text;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,2046 @@
+//! Ventana de ajustes.
+//!
+//! - Se crea al abrirla ([`open`]) y se destruye al cerrarla: mientras no se
+//!   usa no ocupa memoria.
+//! - Muestra lo que dice `config.toml`; cada cambio se guarda en el archivo
+//!   (con [`live::save`]) y se aplica al instante. Si editas el archivo a
+//!   mano, [`refresh`] actualiza la ventana.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use slint::{
+    CloseRequestResponse, ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString,
+    VecModel,
+};
+use vermar_core::Icon;
+
+use crate::config::{self, DEFAULT_HOTKEY, Theme, UiSize};
+use crate::icons::{IconCache, shell_key};
+use crate::{
+    APP, ItemSetting, SearchHit, Settings, SnippetRow, ThemeTile, actions, hotkey, live, theme, win,
+};
+
+thread_local! {
+    static WINDOW: RefCell<Option<Settings>> = const { RefCell::new(None) };
+    /// Mientras el usuario crea su app de Spotify, mira el portapapeles para
+    /// tomar el Client ID en cuanto lo copie.
+    static SPOTIFY_WATCH: slint::Timer = slint::Timer::default();
+    /// Borra el aviso de error después de un momento.
+    static STATUS_TIMER: slint::Timer = slint::Timer::default();
+    /// Lista de apps de la ventana abierta (se va con ella al cerrarla).
+    static APPS: RefCell<Option<Rc<ItemsModel>>> = const { RefCell::new(None) };
+    static APPS_FILTER: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Revisa cuándo termina de reescanear las apps.
+    static APPS_POLL: slint::Timer = slint::Timer::default();
+    /// Lista de comandos de la ventana abierta.
+    static COMMANDS: RefCell<Option<Rc<ItemsModel>>> = const { RefCell::new(None) };
+    /// Comandos de la herramienta abierta (su página).
+    static TOOL_COMMANDS: RefCell<Option<Rc<ItemsModel>>> = const { RefCell::new(None) };
+    /// La herramienta abierta (índice en `store::TOOLS`).
+    static CURRENT_TOOL: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Revisa cuándo termina de indexar y actualiza la memoria en "Acerca de".
+    static TICK: slint::Timer = slint::Timer::default();
+    /// Lo último que se supo de la clave de DeepL: (texto, ¿es un error?).
+    static DEEPL_STATUS: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
+    /// Palabra original del snippet que se está editando ("" = nuevo).
+    static SNIPPET_ORIGINAL: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Última escala DPI aplicada al logo e ícono de la ventana de ajustes.
+    static LAST_LOGO_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    // El parpadeo al cambiar el tamaño de la interfaz.
+    static FLASH: slint::Timer = slint::Timer::default();
+}
+
+/// Un resultado configurable (app o comando) en una lista de ajustes.
+#[derive(Clone)]
+pub struct ItemEntry {
+    pub key: String,
+    pub name: String,
+    pub detail: String,
+    pub icon: Icon,
+    pub visible: bool,
+    pub alias: String,
+    pub hotkey: String,
+}
+
+/// Lista de apps o comandos que arma cada fila al pedirla Slint: como está en
+/// un `ListView`, los íconos se cargan solo para las filas que se ven.
+pub struct ItemsModel {
+    rows: RefCell<Vec<ItemEntry>>,
+    notify: ModelNotify,
+    icons: Rc<IconCache>,
+}
+
+impl ItemsModel {
+    pub fn new(icons: Rc<IconCache>) -> Self {
+        Self {
+            rows: RefCell::new(Vec::new()),
+            notify: ModelNotify::default(),
+            icons,
+        }
+    }
+
+    pub fn set(&self, rows: Vec<ItemEntry>) {
+        *self.rows.borrow_mut() = rows;
+        self.notify.reset();
+    }
+
+    fn icon_ready(&self, key: &str) {
+        let changed: Vec<usize> = self
+            .rows
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| shell_key(&r.icon).is_some_and(|(k, _)| k == key))
+            .map(|(i, _)| i)
+            .collect();
+        for i in changed {
+            self.notify.row_changed(i);
+        }
+    }
+}
+
+impl Model for ItemsModel {
+    type Data = ItemSetting;
+
+    fn row_count(&self) -> usize {
+        self.rows.borrow().len()
+    }
+
+    fn row_data(&self, row: usize) -> Option<ItemSetting> {
+        let rows = self.rows.borrow();
+        let entry = rows.get(row)?;
+        let icon = self.icons.parts(&entry.icon);
+        Some(ItemSetting {
+            key: entry.key.as_str().into(),
+            name: entry.name.as_str().into(),
+            detail: entry.detail.as_str().into(),
+            icon: icon.image,
+            has_icon: icon.has_image,
+            glyph: icon.glyph.into(),
+            visible: entry.visible,
+            alias: entry.alias.as_str().into(),
+            hotkey_keys: keys_model(&entry.hotkey),
+        })
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+}
+
+/// Llegó un ícono nuevo: redibuja las filas de la ventana que lo usan.
+pub fn icon_ready(key: &str) {
+    for list in [&APPS, &COMMANDS, &TOOL_COMMANDS] {
+        list.with(|m| {
+            if let Some(model) = &*m.borrow() {
+                model.icon_ready(key);
+            }
+        });
+    }
+}
+
+/// Títulos del menú lateral (deben coincidir con settings.slint).
+/// Página y nombre de sección de una clave del buscador.
+fn page_of_key(key: &str) -> (i32, String) {
+    match key {
+        "general" => (0, "General".into()),
+        "shortcuts" => (1, "Atajos y comandos".into()),
+        "about" => (ABOUT_PAGE, "Acerca de".into()),
+        id => (
+            crate::store::page_of(id),
+            crate::store::TOOLS
+                .iter()
+                .find(|t| t.id == id)
+                .map_or("", |t| t.name)
+                .to_string(),
+        ),
+    }
+}
+
+/// Lo que encuentra el buscador: (título, palabras clave, página: "general",
+/// "shortcuts", "about" o el id de una herramienta).
+const ENTRIES: &[(&str, &str, &str)] = &[
+    (
+        "Abrir al iniciar sesión",
+        "inicio arranque windows login startup automatico",
+        "general",
+    ),
+    (
+        "Mostrar ícono en la bandeja",
+        "tray bandeja icono reloj notificaciones",
+        "general",
+    ),
+    (
+        "Atajo global",
+        "hotkey teclas combinacion abrir alt espacio",
+        "general",
+    ),
+    (
+        "Seguir el tema del sistema",
+        "tema apariencia sistema windows",
+        "general",
+    ),
+    (
+        "Tema claro u oscuro",
+        "tema oscuro claro dark light apariencia",
+        "general",
+    ),
+    (
+        "Tamaño de la interfaz",
+        "tamaño grande pequeño mediano zoom escala letra",
+        "general",
+    ),
+    (
+        "Ocultar aplicaciones",
+        "apps ocultar esconder quitar",
+        "apps",
+    ),
+    (
+        "Alias de aplicaciones",
+        "alias apodo nombre corto apps",
+        "apps",
+    ),
+    ("Atajo por aplicación", "atajo hotkey apps teclas", "apps"),
+    (
+        "Carpetas de apps portables",
+        "portable exe carpetas apps",
+        "apps",
+    ),
+    (
+        "Reescanear aplicaciones",
+        "reescanear actualizar apps nuevas",
+        "apps",
+    ),
+    (
+        "Carpetas indexadas",
+        "archivos carpetas indice buscar",
+        "files",
+    ),
+    (
+        "Patrones a ignorar",
+        "ignorar node_modules target excluir",
+        "files",
+    ),
+    (
+        "Reconstruir el índice",
+        "indice reconstruir archivos estado",
+        "files",
+    ),
+    (
+        "Activar o desactivar comandos",
+        "comandos desactivar sistema",
+        "shortcuts",
+    ),
+    (
+        "Alias y atajos de comandos",
+        "alias atajo comandos scripts",
+        "shortcuts",
+    ),
+    (
+        "Carpeta de scripts",
+        "scripts carpeta ps1 bat python",
+        "scripts",
+    ),
+    (
+        "Traducir con DeepL",
+        "deepl traducir traductor clave api google",
+        "translate",
+    ),
+    (
+        "Elementos del historial",
+        "portapapeles historial cantidad",
+        "clipboard",
+    ),
+    (
+        "Apps a ignorar en el portapapeles",
+        "contraseñas keepass bitwarden ignorar",
+        "clipboard",
+    ),
+    (
+        "Snippets",
+        "snippets textos plantillas crear editar",
+        "snippets",
+    ),
+    (
+        "Conectar Spotify",
+        "spotify playlist api client id oauth conectar cuenta musica",
+        "spotify",
+    ),
+    ("Versión", "version acerca", "about"),
+    ("Uso de memoria", "ram memoria", "about"),
+    ("Carpeta de configuración", "config toml carpeta", "about"),
+];
+
+/// Tamaño de la ventana (fijo: el de settings.slint), antes del tamaño de la
+/// interfaz. Como la de Raycast en tamaño pequeño.
+const SETTINGS_WIDTH: f32 = 800.0;
+const SETTINGS_HEIGHT: f32 = 522.0;
+/// Página "Acerca de" (las de Vermar son 0..2; las herramientas, 10 + i).
+pub const ABOUT_PAGE: i32 = 2;
+
+/// La página de la herramienta Spotify.
+pub fn spotify_page() -> i32 {
+    crate::store::page_of("spotify")
+}
+
+/// Abre la ventana en una página (o la trae al frente en esa página).
+pub fn open_page(page: i32) {
+    open();
+    WINDOW.with(|w| {
+        if let Some(window) = &*w.borrow() {
+            window.invoke_show_page(page);
+        }
+    });
+}
+
+/// La ventana de ajustes, si está abierta (para no ocultar el launcher cuando
+/// le haces clic).
+pub fn hwnd() -> Option<windows::Win32::Foundation::HWND> {
+    WINDOW.with(|w| w.borrow().as_ref().and_then(|s| win::hwnd_of(s.window())))
+}
+
+/// Colores del tema en la ventana (si está abierta).
+pub fn set_colors(colors: theme::Colors) {
+    WINDOW.with(|w| {
+        if let Some(window) = &*w.borrow() {
+            theme::set_colors!(window, colors);
+            // La barra de título también, con el fondo y el texto del tema.
+            if let Some(h) = win::hwnd_of(window.window()) {
+                win::set_title_bar_colors(h, colors.background, colors.text);
+            }
+        }
+    });
+}
+
+/// Tamaño de la interfaz para esta ventana (Pequeño, Mediano o Grande).
+fn ui_factor() -> f32 {
+    APP.with(|a| {
+        a.borrow()
+            .as_ref()
+            .map(|app| app.config.borrow().ui_size.settings_factor())
+    })
+    .unwrap_or(1.0)
+}
+
+/// Cambió el tamaño de la interfaz: la ventana (si está abierta) crece o se
+/// achica, centrada en el mismo lugar, con un parpadeo corto como Raycast.
+pub fn apply_ui_size() {
+    if let Some(window) = WINDOW.with(|w| w.borrow().as_ref().map(|s| s.clone_strong())) {
+        apply_scale(&window, true);
+    }
+}
+
+/// Pone la escala de la ventana en (pantalla × tamaño de la interfaz).
+/// Con `flash`, la ventana se apaga un instante y vuelve a aparecer, para
+/// que no se vea el redibujo a medias.
+fn apply_scale(window: &Settings, flash: bool) {
+    let Some(h) = win::hwnd_of(window.window()) else {
+        return;
+    };
+    let target = win::monitor_scale(h) * ui_factor();
+    let current = window.window().scale_factor();
+    if (current - target).abs() < 0.001 {
+        return;
+    }
+    if flash {
+        win::set_layered(h, true);
+        win::set_alpha(h, 0);
+    }
+    let rect = win::outer_rect(h);
+    window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+            scale_factor: target,
+        });
+    // Slint pide su propio tamaño al cambiar la escala (un instante
+    // después, y no queda bien), así que el tamaño final se pone después:
+    // el mismo rectángulo × el cambio de escala, centrado en el mismo
+    // lugar. Directo con Windows: set_size le sumaría una barra de título
+    // que la ventana no tiene.
+    if let Some((x, y, w, hh)) = rect {
+        let k = target / current;
+        let (nw, nh) = (
+            (w as f32 * k).round() as i32,
+            (hh as f32 * k).round() as i32,
+        );
+        let (nx, ny) = (x + (w - nw) / 2, y + (hh - nh) / 2);
+        win::set_rect(h, nx, ny, nw, nh);
+        slint::Timer::single_shot(Duration::from_millis(60), move || {
+            if let Some(h) = hwnd() {
+                win::set_rect(h, nx, ny, nw, nh);
+            }
+        });
+    }
+    theme::set_logos!(window, target);
+    LAST_LOGO_SCALE.with(|s| s.set(target));
+    if flash {
+        // Vuelve a aparecer en 220 ms, cuando ya tiene su tamaño y se redibujó.
+        let start = std::time::Instant::now();
+        FLASH.with(|t| {
+            t.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(16),
+                move || {
+                    let Some(h) = hwnd() else {
+                        FLASH.with(|t| t.stop());
+                        return;
+                    };
+                    let t = (start.elapsed().as_secs_f32() - 0.1).max(0.0) / 0.12;
+                    if t >= 1.0 {
+                        win::set_alpha(h, 255);
+                        win::set_layered(h, false);
+                        FLASH.with(|t| t.stop());
+                    } else {
+                        win::set_alpha(h, (t * 255.0) as u8);
+                    }
+                },
+            )
+        });
+    }
+}
+
+/// Abre la ventana (o la trae al frente si ya está abierta).
+pub fn open() {
+    let existing = WINDOW.with(|w| w.borrow().as_ref().map(|s| s.clone_strong()));
+    if let Some(window) = existing {
+        let _ = window.show();
+        if let Some(h) = win::hwnd_of(window.window()) {
+            win::focus(h);
+        }
+        return;
+    }
+    let Ok(window) = Settings::new() else {
+        return;
+    };
+    if let Some(app) = APP.with(|a| a.borrow().clone()) {
+        let model = Rc::new(ItemsModel::new(app.icons.clone()));
+        window.set_apps(ModelRc::from(model.clone()));
+        APPS.with(|m| *m.borrow_mut() = Some(model));
+        let model = Rc::new(ItemsModel::new(app.icons.clone()));
+        window.set_commands(ModelRc::from(model.clone()));
+        COMMANDS.with(|m| *m.borrow_mut() = Some(model));
+        let model = Rc::new(ItemsModel::new(app.icons.clone()));
+        window.set_tool_commands(ModelRc::from(model.clone()));
+        TOOL_COMMANDS.with(|m| *m.borrow_mut() = Some(model));
+        CURRENT_TOOL.with(|c| c.set(None));
+    }
+    window.set_version(env!("CARGO_PKG_VERSION").into());
+    window.set_default_hotkey_label(DEFAULT_HOTKEY.replace('+', " + ").into());
+    // Los colores que se ven ahora en el launcher (el tema activo).
+    if let Some(app) = APP.with(|a| a.borrow().clone()) {
+        theme::set_colors!(window, app.colors.get());
+        window.invoke_set_dark(theme::active(&app.config.borrow()).dark);
+    }
+    let (_, _, init_scale) = win::placement_near_cursor(SETTINGS_WIDTH, SETTINGS_HEIGHT);
+    theme::set_logos!(window, init_scale);
+    // Cada segundo: memoria en "Acerca de" y estado del índice de archivos.
+    TICK.with(|t| {
+        t.start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
+            if let Some(window) = WINDOW.with(|w| w.borrow().as_ref().map(|s| s.clone_strong())) {
+                refresh_live(&window);
+            }
+        })
+    });
+    wire(&window);
+    WINDOW.with(|w| *w.borrow_mut() = Some(window.clone_strong()));
+    // Siempre del mismo tamaño y centrada en la pantalla donde está el mouse,
+    // como Raycast.
+    let (x, y, _) = win::placement_near_cursor(SETTINGS_WIDTH, SETTINGS_HEIGHT);
+    window
+        .window()
+        .set_position(slint::PhysicalPosition::new(x, y));
+    // Lo que se sabía de DeepL era de la vez anterior: se vuelve a preguntar.
+    DEEPL_STATUS.with(|s| s.borrow_mut().take());
+    let _ = window.show();
+    refresh();
+    refresh_deepl_usage();
+    // Centrar con su marco real (barra de título incluida), darle el foco y
+    // el color a la barra de título: el sistema de ventanas la crea un instante
+    // después de `show`.
+    finish_when_ready(0);
+}
+
+/// Termina de preparar la ventana de ajustes en cuanto Windows la creó (lo
+/// intenta unas veces, cada pocos milisegundos).
+fn finish_when_ready(attempt: u32) {
+    let hwnd = hwnd();
+    match hwnd {
+        Some(h) => {
+            // La barra de título oscura y el ícono multi-resolución necesitan que la ventana exista.
+            if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                win::set_dark_title_bar(h, theme::active(&app.config.borrow()).dark);
+                let colors = app.colors.get();
+                win::set_title_bar_colors(h, colors.background, colors.text);
+            }
+            win::set_window_icon(h);
+            // La barra de título la dibuja la ventana (como Raycast).
+            win::remove_title_bar(h);
+            if let Some(window) = WINDOW.with(|w| w.borrow().as_ref().map(|s| s.clone_strong())) {
+                let scale = win::monitor_scale(h);
+                theme::set_logos!(window, scale);
+                LAST_LOGO_SCALE.with(|s| s.set(scale));
+                // El de Raycast en pequeño (winit le sumó una barra de
+                // título que la ventana ya no tiene).
+                if let Some((x, y, _, _)) = win::outer_rect(h) {
+                    win::set_rect(
+                        h,
+                        x,
+                        y,
+                        (SETTINGS_WIDTH * scale).round() as i32,
+                        (SETTINGS_HEIGHT * scale).round() as i32,
+                    );
+                }
+                // Con el tamaño de la interfaz (antes de centrarla).
+                apply_scale(&window, false);
+            }
+            win::center_visible(h);
+            win::focus(h);
+        }
+        None if attempt < 20 => {
+            slint::Timer::single_shot(Duration::from_millis(5), move || {
+                finish_when_ready(attempt + 1)
+            });
+        }
+        None => {}
+    }
+}
+
+/// Las fichas del selector de temas (oscuros o claros), con el elegido marcado.
+fn theme_tiles(themes: &[theme::ThemeDef], dark: bool, current: &str) -> ModelRc<ThemeTile> {
+    let tiles: Vec<ThemeTile> = themes
+        .iter()
+        .filter(|t| t.dark == dark)
+        .map(|t| ThemeTile {
+            id: t.id.as_str().into(),
+            name: t.name.as_str().into(),
+            background: theme::slint_color(t.colors.background),
+            background_secondary: theme::slint_color(t.colors.background_secondary),
+            selection: theme::slint_color(t.colors.selection),
+            text: theme::slint_color(t.colors.text),
+            text_secondary: theme::slint_color(t.colors.text_secondary),
+            accent: theme::slint_color(t.colors.accent),
+            border: theme::slint_color(t.colors.border),
+            current: t.id == current,
+        })
+        .collect();
+    ModelRc::new(VecModel::from(tiles))
+}
+
+/// Vuelve a llenar la ventana con la configuración actual (si está abierta).
+pub fn refresh() {
+    let Some(window) = WINDOW.with(|w| w.borrow().as_ref().map(|s| s.clone_strong())) else {
+        return;
+    };
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    let cfg = app.config.borrow().clone();
+    window.set_start_at_login(
+        cfg.start_at_login
+            .unwrap_or_else(crate::autostart::is_enabled),
+    );
+    window.set_tray_icon(cfg.tray_icon);
+    // El atajo que de verdad está activo (no solo lo que dice el archivo).
+    let active = app.main_hotkey.borrow().clone();
+    window.set_hotkey_keys(keys_model(&active));
+    window.set_hotkey_error(if active != cfg.hotkey {
+        "Atajo de prueba activo (VERMAR_HOTKEY); elegir otro lo reemplaza.".into()
+    } else {
+        SharedString::new()
+    });
+    window.set_follow_system(cfg.theme == Theme::System);
+    window.set_theme(live::dark_mode(cfg.theme) as i32);
+    // Temas: los de fábrica y los propios. Si el elegido no existe, se marca
+    // el que se usa en su lugar.
+    let (themes, errors) = theme::all();
+    let current = |id: &str, dark: bool, fallback: &str| {
+        if themes.iter().any(|t| t.id == id && t.dark == dark) {
+            id.to_string()
+        } else {
+            fallback.to_string()
+        }
+    };
+    let dark_id = current(&cfg.theme_dark, true, theme::DEFAULT_DARK);
+    let light_id = current(&cfg.theme_light, false, theme::DEFAULT_LIGHT);
+    window.set_dark_themes(theme_tiles(&themes, true, &dark_id));
+    window.set_light_themes(theme_tiles(&themes, false, &light_id));
+    window.set_themes_error(
+        errors
+            .first()
+            .map(|e| format!("No se pudo leer un tema: {e}"))
+            .unwrap_or_default()
+            .into(),
+    );
+    window.set_window_compact(cfg.window_mode == config::WindowMode::Compact);
+    window.set_ui_size(match cfg.ui_size {
+        UiSize::Small => 0,
+        UiSize::Medium => 1,
+        UiSize::Large => 2,
+    });
+    window.set_wm_gap(wm_gap_index(cfg.windows.gap));
+    window.set_wm_screen_gap(wm_gap_index(cfg.windows.screen_gap));
+    window.set_wm_cycle(cfg.windows.cycle);
+    set_dark(theme::active(&cfg).dark);
+    window.set_apps_folders(ModelRc::new(VecModel::from(
+        cfg.apps
+            .folders
+            .iter()
+            .map(|f| SharedString::from(f.to_string_lossy().as_ref()))
+            .collect::<Vec<_>>(),
+    )));
+    refresh_apps(&window);
+    refresh_commands(&app, &cfg);
+    refresh_tools(&window, &cfg);
+    refresh_files(&window, &cfg);
+    refresh_clipboard(&window, &cfg);
+    window.set_spotify_redirect_uri(vermar_media::REDIRECT_URI.into());
+    if window.get_spotify_client_id().trim() != cfg.spotify.client_id.as_str() {
+        window.set_spotify_client_id(cfg.spotify.client_id.as_str().into());
+    }
+    window.set_spotify_id_ok(vermar_media::is_client_id(&window.get_spotify_client_id()));
+    show_deepl(&window);
+    window.set_scripts_folder(
+        crate::scripts_dir()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default()
+            .into(),
+    );
+    window.set_config_folder(
+        config::config_dir()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default()
+            .into(),
+    );
+    refresh_live(&window);
+}
+
+/// Lo que cambia solo (cada segundo): memoria y estado del índice.
+fn refresh_live(window: &Settings) {
+    if let Some(h) = win::hwnd_of(window.window()) {
+        // Si pasó a otra pantalla, Windows le puso la escala de esa pantalla:
+        // se le vuelve a sumar el tamaño de la interfaz.
+        apply_scale(window, false);
+        let scale = win::monitor_scale(h) * ui_factor();
+        if (LAST_LOGO_SCALE.with(|s| s.get()) - scale).abs() > 0.01 {
+            LAST_LOGO_SCALE.with(|s| s.set(scale));
+            theme::set_logos!(window, scale);
+            win::set_window_icon(h);
+        }
+    }
+    if let Some(bytes) = win::private_memory() {
+        window.set_memory(
+            format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+                .replace('.', ",")
+                .into(),
+        );
+    }
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    let status = app.files.status();
+    window.set_files_building(status.building);
+    window.set_files_summary(
+        if status.building {
+            format!("Indexando… ({} elementos hasta ahora)", group(status.count))
+        } else if !app.config.borrow().files.enabled {
+            "Desactivada".to_string()
+        } else {
+            let age = status
+                .age
+                .map(|d| match d.as_secs() / 60 {
+                    0 => "hace un momento".to_string(),
+                    m => format!("hace {m} min"),
+                })
+                .unwrap_or_else(|| "nunca".into());
+            format!(
+                "{} elementos indexados · actualizado {age}",
+                group(status.count)
+            )
+        }
+        .into(),
+    );
+    window.set_clip_summary(
+        format!(
+            "Escribe «cb» en el launcher. Hay {} elementos guardados.",
+            app.clipboard.count()
+        )
+        .into(),
+    );
+    refresh_spotify(window, &app);
+}
+
+fn refresh_spotify(window: &Settings, app: &crate::App) {
+    match app.spotify.auth_status() {
+        vermar_media::AuthStatus::Connected(account) => {
+            window.set_spotify_connected(true);
+            window.set_spotify_connecting(false);
+            window.set_spotify_account(account.into());
+        }
+        vermar_media::AuthStatus::Connecting => {
+            window.set_spotify_connected(false);
+            window.set_spotify_connecting(true);
+            window.set_spotify_account(SharedString::new());
+        }
+        vermar_media::AuthStatus::Disconnected => {
+            window.set_spotify_connected(false);
+            window.set_spotify_connecting(false);
+            window.set_spotify_account(SharedString::new());
+        }
+    }
+}
+
+/// 27257 → "27.257".
+fn group(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn strings(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
+    ModelRc::new(VecModel::from(
+        items
+            .into_iter()
+            .map(SharedString::from)
+            .collect::<Vec<_>>(),
+    ))
+}
+
+fn refresh_files(window: &Settings, cfg: &config::Config) {
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    window.set_files_enabled(cfg.files.enabled);
+    let defaults: Vec<String> = app
+        .files
+        .default_roots()
+        .iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    window.set_files_defaults(defaults.join(", ").into());
+    window.set_files_folders(strings(
+        cfg.files
+            .folders
+            .iter()
+            .map(|f| f.to_string_lossy().into_owned()),
+    ));
+    window.set_files_ignore(strings(cfg.files.ignore.iter().cloned()));
+}
+
+fn refresh_clipboard(window: &Settings, cfg: &config::Config) {
+    window.set_clip_enabled(cfg.clipboard.enabled);
+    window.set_clip_max(cfg.clipboard.max_items as i32);
+    window.set_clip_ignore(strings(cfg.clipboard.ignore_apps.iter().cloned()));
+    let rows: Vec<SnippetRow> = cfg
+        .snippets
+        .iter()
+        .map(|(keyword, text)| SnippetRow {
+            keyword: keyword.as_str().into(),
+            preview: text.replace('\n', " ⏎ ").into(),
+        })
+        .collect();
+    window.set_snippets(ModelRc::new(VecModel::from(rows)));
+}
+
+/// Comandos de todos los proveedores, con sus ajustes de config.toml.
+fn refresh_commands(app: &crate::App, cfg: &config::Config) {
+    let tagged = app.engine.borrow_mut().all_commands_tagged();
+    // Los de la herramienta abierta, para su página.
+    let current = CURRENT_TOOL.with(|c| c.get());
+    let mut mine: Vec<vermar_core::ResultItem> = Vec::new();
+    let mut commands = Vec::with_capacity(tagged.len());
+    for (provider, item) in tagged {
+        if current.is_some() && crate::store::tool_of(provider, &item.key) == current {
+            mine.push(item.clone());
+        }
+        commands.push(item);
+    }
+    let entry = |c: vermar_core::ResultItem| {
+        let item = cfg.items.get(&c.key).cloned().unwrap_or_default();
+        ItemEntry {
+            name: c.title,
+            detail: c.subtitle,
+            icon: c.icon,
+            visible: !item.hidden,
+            alias: item.alias,
+            hotkey: item.hotkey,
+            key: c.key,
+        }
+    };
+    let tool_entries: Vec<ItemEntry> = mine.into_iter().map(entry).collect();
+    TOOL_COMMANDS.with(|m| {
+        if let Some(model) = &*m.borrow() {
+            model.set(tool_entries);
+        }
+    });
+    let entries: Vec<ItemEntry> = commands
+        .into_iter()
+        .map(|c| {
+            let item = cfg.items.get(&c.key).cloned().unwrap_or_default();
+            ItemEntry {
+                name: c.title,
+                detail: c.subtitle,
+                icon: c.icon,
+                visible: !item.hidden,
+                alias: item.alias,
+                hotkey: item.hotkey,
+                key: c.key,
+            }
+        })
+        .collect();
+    COMMANDS.with(|m| {
+        if let Some(model) = &*m.borrow() {
+            model.set(entries);
+        }
+    });
+}
+
+/// Agrega o quita un texto de una lista de config.toml (`[tabla] clave = [...]`).
+fn edit_list(table: &str, key: &str, current: Vec<String>, change: impl FnOnce(&mut Vec<String>)) {
+    let mut list = current;
+    change(&mut list);
+    save(|doc| {
+        config::set(
+            doc,
+            Some(table),
+            key,
+            config::string_array(list.iter().map(String::as_str)),
+        )
+    });
+}
+
+fn current_config() -> Option<config::Config> {
+    APP.with(|a| a.borrow().as_ref().map(|app| app.config.borrow().clone()))
+}
+
+/// Valida y guarda el snippet del editor.
+fn save_snippet(window: &Settings) {
+    let key = window.get_snippet_key().trim().to_string();
+    let text = window.get_snippet_text().to_string();
+    let original = SNIPPET_ORIGINAL.with(|o| o.borrow().clone());
+    let error = if key.is_empty() {
+        Some("Escribe la palabra que lo activa.")
+    } else if key.contains(char::is_whitespace) {
+        Some("La palabra no puede tener espacios.")
+    } else if text.trim().is_empty() {
+        Some("Escribe el texto del snippet.")
+    } else if key != original
+        && current_config().is_some_and(|c| c.snippets.iter().any(|(k, _)| *k == key))
+    {
+        Some("Ya hay un snippet con esa palabra.")
+    } else {
+        None
+    };
+    if let Some(error) = error {
+        window.set_snippet_error(error.into());
+        return;
+    }
+    window.set_snippet_error(SharedString::new());
+    match live::save(|doc| put_snippet(doc, &original, &key, &text)) {
+        Ok(()) => {
+            window.set_snippet_editing(false);
+            show_status("", false);
+        }
+        Err(e) => window.set_snippet_error(e.into()),
+    }
+}
+
+/// Guarda el snippet `key` con `text` en `[snippets]`. Si se renombró
+/// (`original` distinto de `key`), borra el anterior.
+fn put_snippet(doc: &mut toml_edit::DocumentMut, original: &str, key: &str, text: &str) {
+    if !original.is_empty()
+        && original != key
+        && let Some(table) = doc.get_mut("snippets").and_then(|t| t.as_table_mut())
+    {
+        table.remove(original);
+    }
+    config::set(doc, Some("snippets"), key, text);
+}
+
+/// Llena la lista de apps (con el filtro escrito) y el resumen de arriba.
+fn refresh_apps(window: &Settings) {
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    let cfg = app.config.borrow().clone();
+    let filter = APPS_FILTER.with(|f| f.borrow().clone());
+    let mut fuzzy = vermar_core::Fuzzy::new();
+    fuzzy.set_query(filter.trim());
+    let apps = app.apps.apps();
+    let total = apps.len();
+    let entries: Vec<ItemEntry> = apps
+        .into_iter()
+        .filter(|a| filter.trim().is_empty() || fuzzy.score(&a.name).is_some())
+        .map(|a| {
+            let key = a.key();
+            let item = cfg.items.get(&key).cloned().unwrap_or_default();
+            ItemEntry {
+                name: a.name.clone(),
+                detail: a.detail().into(),
+                icon: a.icon(),
+                visible: !item.hidden,
+                alias: item.alias,
+                hotkey: item.hotkey,
+                key,
+            }
+        })
+        .collect();
+    let hidden = cfg
+        .items
+        .iter()
+        .filter(|(k, i)| k.starts_with("apps:") && i.hidden)
+        .count();
+    let loading = app.apps.is_loading();
+    window.set_apps_loading(loading);
+    window.set_apps_summary(
+        if loading && total == 0 {
+            "Buscando apps…".to_string()
+        } else {
+            let age = app
+                .apps
+                .age()
+                .map(|d| match d.as_secs() / 60 {
+                    0 => "hace un momento".to_string(),
+                    m => format!("hace {m} min"),
+                })
+                .unwrap_or_default();
+            format!("{total} apps encontradas ({hidden} ocultas) · última búsqueda {age}")
+        }
+        .into(),
+    );
+    APPS.with(|m| {
+        if let Some(model) = &*m.borrow() {
+            model.set(entries);
+        }
+    });
+}
+
+/// Mientras se reescanea, revisa cada 300 ms si ya terminó.
+fn watch_rescan() {
+    APPS_POLL.with(|t| {
+        t.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(300),
+            || {
+                let loading = APP
+                    .with(|a| a.borrow().as_ref().map(|app| app.apps.is_loading()))
+                    .unwrap_or(false);
+                if let Some(window) = WINDOW.with(|w| w.borrow().as_ref().map(|s| s.clone_strong()))
+                {
+                    refresh_apps(&window);
+                }
+                if !loading {
+                    APPS_POLL.with(|t| t.stop());
+                }
+            },
+        )
+    });
+}
+
+/// Cambia el tema de la ventana (si está abierta).
+pub fn set_dark(dark: bool) {
+    WINDOW.with(|w| {
+        if let Some(window) = &*w.borrow() {
+            window.invoke_set_dark(dark);
+            if let Some(h) = win::hwnd_of(window.window()) {
+                win::set_dark_title_bar(h, dark);
+            }
+        }
+    });
+}
+
+/// Muestra un error junto al campo del atajo (si la ventana está abierta).
+pub fn show_hotkey_error(message: &str) {
+    WINDOW.with(|w| {
+        if let Some(window) = &*w.borrow() {
+            window.set_hotkey_error(message.into());
+        }
+    });
+}
+
+/// Aviso flotante. Solo se usa para errores (los cambios se guardan en
+/// silencio); se borra solo a los pocos segundos o con el siguiente cambio
+/// que sí se guarde.
+pub fn show_status(message: &str, error: bool) {
+    WINDOW.with(|w| {
+        if let Some(window) = &*w.borrow() {
+            window.set_status(message.into());
+            window.set_status_error(error);
+        }
+    });
+    STATUS_TIMER.with(|t| {
+        if message.is_empty() {
+            t.stop();
+        } else {
+            t.start(slint::TimerMode::SingleShot, Duration::from_secs(8), || {
+                show_status("", false)
+            })
+        }
+    });
+}
+
+/// Carpetas de apps portables de la configuración, como texto.
+fn current_folders() -> Vec<String> {
+    APP.with(|a| {
+        a.borrow()
+            .as_ref()
+            .map(|app| {
+                app.config
+                    .borrow()
+                    .apps
+                    .folders
+                    .iter()
+                    .map(|f| f.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// `"Ctrl+Alt+K"` → `["Ctrl", "Alt", "K"]` (para dibujar las teclas).
+fn keys_model(hotkey: &str) -> ModelRc<SharedString> {
+    if hotkey.trim().is_empty() {
+        return ModelRc::new(VecModel::<SharedString>::default());
+    }
+    let keys: Vec<SharedString> = match hotkey.strip_suffix("++") {
+        Some(rest) => rest.split('+').chain(["+"]).map(Into::into).collect(),
+        None => hotkey.split('+').map(Into::into).collect(),
+    };
+    ModelRc::new(VecModel::from(keys))
+}
+
+/// Guarda con `live::save`, en silencio. Si falla, muestra el error.
+fn save(edit: impl FnOnce(&mut toml_edit::DocumentMut)) {
+    match live::save(edit) {
+        Ok(()) => show_status("", false),
+        Err(e) => show_status(&format!("No se pudo guardar: {e}"), true),
+    }
+}
+
+/// Texto de un atajo a partir de la tecla que dio Slint y los modificadores.
+fn hotkey_text(key: &str, ctrl: bool, alt: bool, shift: bool, meta: bool) -> Option<String> {
+    use slint::platform::Key;
+    let named: &[(Key, &str)] = &[
+        (Key::Space, "Space"),
+        (Key::Return, "Enter"),
+        (Key::Tab, "Tab"),
+        (Key::Backspace, "Backspace"),
+        (Key::Delete, "Delete"),
+        (Key::Insert, "Insert"),
+        (Key::Home, "Home"),
+        (Key::End, "End"),
+        (Key::PageUp, "PageUp"),
+        (Key::PageDown, "PageDown"),
+        (Key::UpArrow, "Up"),
+        (Key::DownArrow, "Down"),
+        (Key::LeftArrow, "Left"),
+        (Key::RightArrow, "Right"),
+        (Key::F1, "F1"),
+        (Key::F2, "F2"),
+        (Key::F3, "F3"),
+        (Key::F4, "F4"),
+        (Key::F5, "F5"),
+        (Key::F6, "F6"),
+        (Key::F7, "F7"),
+        (Key::F8, "F8"),
+        (Key::F9, "F9"),
+        (Key::F10, "F10"),
+        (Key::F11, "F11"),
+        (Key::F12, "F12"),
+    ];
+    // La tecla Windows sola (el botón "Usar la tecla Windows").
+    if key == SharedString::from(Key::Meta).as_str() {
+        return (meta && !ctrl && !alt && !shift).then(|| "Win".to_string());
+    }
+    let name = if key == " " {
+        "Space".to_string()
+    } else if let Some((_, n)) = named
+        .iter()
+        .find(|(k, _)| SharedString::from(*k).as_str() == key)
+    {
+        n.to_string()
+    } else {
+        let mut chars = key.chars();
+        let c = chars.next()?;
+        if chars.next().is_some() || c.is_control() {
+            return None;
+        }
+        c.to_uppercase().collect()
+    };
+    let mut parts = Vec::new();
+    if ctrl {
+        parts.push("Ctrl");
+    }
+    if alt {
+        parts.push("Alt");
+    }
+    if shift {
+        parts.push("Shift");
+    }
+    if meta {
+        parts.push("Win");
+    }
+    let mut text = parts.join("+");
+    if !text.is_empty() {
+        text.push('+');
+    }
+    text.push_str(&name);
+    Some(text)
+}
+
+/// Valida un atajo principal nuevo: formato, que esté libre y que no lo use
+/// ya un resultado.
+fn check_main_hotkey(text: &str) -> Result<(), String> {
+    let h = hotkey::validate(text)?;
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return Ok(());
+    };
+    let cfg = app.config.borrow();
+    for (key, item) in &cfg.items {
+        if hotkey::Hotkey::parse(&item.hotkey).is_ok_and(|other| other == h) {
+            return Err(format!("{text} ya es el atajo de «{key}»"));
+        }
+    }
+    // El atajo actual cuenta como ocupado (lo tiene Vermar): está bien.
+    let current = hotkey::Hotkey::parse(&app.main_hotkey.borrow()).ok();
+    if current != Some(h) && !hotkey::is_available(&h) {
+        return Err(format!("{text} ya lo usa otra aplicación"));
+    }
+    Ok(())
+}
+
+fn set_hotkey(window: &Settings, text: String) -> bool {
+    match check_main_hotkey(&text) {
+        Ok(()) => {
+            window.set_hotkey_error(SharedString::new());
+            save(|doc| config::set(doc, None, "hotkey", text.as_str()));
+            true
+        }
+        Err(e) => {
+            window.set_hotkey_error(format!("No se guardó: {e}.").into());
+            false
+        }
+    }
+}
+
+/// Vuelve a registrar los atajos de Vermar (el principal y los de resultados).
+fn resume_hotkeys() {
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    let cfg = app.config.borrow();
+    let main = app.main_hotkey.borrow().clone();
+    if let Ok(h) = hotkey::Hotkey::parse(&main) {
+        hotkey::send(hotkey::Command::SetMain(Some(h)));
+    }
+    hotkey::send(hotkey::Command::SetItems(live::item_hotkeys(&cfg.items)));
+}
+
+/// Suelta todos los atajos de Vermar mientras se graba uno: si no, Windows
+/// los atraparía antes de que la combinación llegue a la ventana.
+fn suspend_hotkeys() {
+    hotkey::send(hotkey::Command::SetMain(None));
+    hotkey::send(hotkey::Command::SetItems(Vec::new()));
+}
+
+/// Valida el atajo de un resultado: formato, que no lo use Vermar para otra
+/// cosa y que esté libre.
+fn check_item_hotkey(key: &str, text: &str) -> Result<(), String> {
+    let h = hotkey::validate(text)?;
+    if h.is_win_alone() {
+        return Err("la tecla Windows sola es solo para abrir Vermar".into());
+    }
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return Ok(());
+    };
+    let cfg = app.config.borrow();
+    if hotkey::Hotkey::parse(&cfg.hotkey).is_ok_and(|main| main == h) {
+        return Err(format!("{text} es el atajo principal de Vermar"));
+    }
+    for (other, item) in &cfg.items {
+        if other != key && hotkey::Hotkey::parse(&item.hotkey).is_ok_and(|o| o == h) {
+            return Err(format!("{text} ya es el atajo de «{other}»"));
+        }
+    }
+    // Mientras se graba, los atajos de Vermar están sueltos: si no está
+    // libre, lo tiene otra aplicación.
+    if !hotkey::is_available(&h) {
+        return Err(format!("{text} ya lo usa otra aplicación"));
+    }
+    Ok(())
+}
+
+/// Valida un alias: que no lo tenga otro resultado.
+fn check_alias(key: &str, alias: &str) -> Result<(), String> {
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return Ok(());
+    };
+    let cfg = app.config.borrow();
+    let wanted = alias.to_lowercase();
+    for (other, item) in &cfg.items {
+        if other != key && item.alias.trim().to_lowercase() == wanted {
+            return Err(format!("el alias «{alias}» ya es de «{other}»"));
+        }
+    }
+    Ok(())
+}
+
+fn wire(window: &Settings) {
+    // Barra de título propia: arrastrar, minimizar, cerrar (no se maximiza:
+    // la ventana tiene un tamaño fijo).
+    let weak = window.as_weak();
+    window.on_window_drag(move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        if let Some(h) = win::hwnd_of(window.window()) {
+            // Mientras Windows mueve la ventana se queda con el mouse, y la
+            // interfaz no se entera de que se soltó el botón: la barra se
+            // quedaba "apretada" y se tragaba los clics siguientes. Se le
+            // avisa que se soltó en cuanto termina este evento.
+            let weak = window.as_weak();
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if let Some(window) = weak.upgrade() {
+                    let w = window.window();
+                    w.dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                        position: slint::LogicalPosition::new(-1.0, -1.0),
+                        button: slint::platform::PointerEventButton::Left,
+                    });
+                    w.dispatch_event(slint::platform::WindowEvent::PointerExited);
+                }
+            });
+            win::start_window_drag(h, None);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_window_minimize(move || {
+        if let Some(window) = weak.upgrade() {
+            window.window().set_minimized(true);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_window_close(move || {
+        if let Some(h) = weak.upgrade().and_then(|w| win::hwnd_of(w.window())) {
+            win::request_close(h);
+        }
+    });
+
+    // Cerrar: se oculta y se destruye un instante después (no se puede
+    // destruir dentro de su propio evento).
+    window.window().on_close_requested(move || {
+        resume_hotkeys();
+        slint::Timer::single_shot(Duration::ZERO, || {
+            WINDOW.with(|w| w.borrow_mut().take());
+            APPS.with(|m| m.borrow_mut().take());
+            COMMANDS.with(|m| m.borrow_mut().take());
+            APPS_FILTER.with(|f| f.borrow_mut().clear());
+            TICK.with(|t| t.stop());
+            APPS_POLL.with(|t| t.stop());
+        });
+        CloseRequestResponse::HideWindow
+    });
+
+    let weak = window.as_weak();
+    window.on_search_edited(move |text| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let mut fuzzy = vermar_core::Fuzzy::new();
+        fuzzy.set_query(text.trim());
+        let hits: Vec<SearchHit> = ENTRIES
+            .iter()
+            .filter(|(title, words, _)| fuzzy.best_score([*title, *words]).is_some())
+            .map(|(title, _, key)| {
+                let (page, section) = page_of_key(key);
+                SearchHit {
+                    title: (*title).into(),
+                    section: section.into(),
+                    page,
+                }
+            })
+            .collect();
+        window.set_hits(ModelRc::new(VecModel::from(hits)));
+    });
+
+    window.on_set_start_at_login(|on| save(|doc| config::set(doc, None, "start_at_login", on)));
+    window.on_set_tray_icon(|on| save(|doc| config::set(doc, None, "tray_icon", on)));
+
+    // Mientras se graba un atajo, el actual se suelta: si no, Windows lo
+    // atraparía antes de que llegue a la ventana.
+    let weak = window.as_weak();
+    window.on_hotkey_recording(move |on| {
+        if on {
+            if let Some(window) = weak.upgrade() {
+                window.set_hotkey_error(SharedString::new());
+            }
+            suspend_hotkeys();
+        } else {
+            if let Some(window) = weak.upgrade() {
+                window.set_hotkey_error(SharedString::new());
+            }
+            resume_hotkeys();
+        }
+    });
+
+    // --- Aplicaciones ---
+    let weak = window.as_weak();
+    window.on_apps_filter_edited(move |text| {
+        APPS_FILTER.with(|f| *f.borrow_mut() = text.to_string());
+        if let Some(window) = weak.upgrade() {
+            refresh_apps(&window);
+        }
+    });
+    window.on_apps_rescan(|| {
+        if let Some(app) = APP.with(|a| a.borrow().clone()) {
+            app.apps.rescan();
+        }
+        watch_rescan();
+    });
+    let weak = window.as_weak();
+    window.on_apps_add_folder(move || {
+        let owner = weak.upgrade().and_then(|w| win::hwnd_of(w.window()));
+        let Some(folder) = win::pick_folder(owner) else {
+            return;
+        };
+        let mut folders = current_folders();
+        if !folders.iter().any(|f| f.eq_ignore_ascii_case(&folder)) {
+            folders.push(folder);
+        }
+        save(|doc| {
+            config::set(
+                doc,
+                Some("apps"),
+                "folders",
+                config::string_array(folders.iter().map(String::as_str)),
+            )
+        });
+        watch_rescan();
+    });
+    window.on_apps_remove_folder(|i| {
+        let mut folders = current_folders();
+        if (i as usize) < folders.len() {
+            folders.remove(i as usize);
+        }
+        save(|doc| {
+            config::set(
+                doc,
+                Some("apps"),
+                "folders",
+                config::string_array(folders.iter().map(String::as_str)),
+            )
+        });
+        watch_rescan();
+    });
+
+    // --- Búsqueda de archivos ---
+    window.on_files_set_enabled(|on| save(|doc| config::set(doc, Some("files"), "enabled", on)));
+    let weak = window.as_weak();
+    window.on_files_add_folder(move || {
+        let owner = weak.upgrade().and_then(|w| win::hwnd_of(w.window()));
+        let Some(folder) = win::pick_folder(owner) else {
+            return;
+        };
+        let Some(cfg) = current_config() else { return };
+        let current = cfg
+            .files
+            .folders
+            .iter()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect();
+        edit_list("files", "folders", current, |list| {
+            if !list.iter().any(|f| f.eq_ignore_ascii_case(&folder)) {
+                list.push(folder);
+            }
+        });
+    });
+    window.on_files_remove_folder(|i| {
+        let Some(cfg) = current_config() else { return };
+        let current = cfg
+            .files
+            .folders
+            .iter()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect();
+        edit_list("files", "folders", current, |list| {
+            if (i as usize) < list.len() {
+                list.remove(i as usize);
+            }
+        });
+    });
+    window.on_files_add_ignore(|text| {
+        let name = text.trim().trim_matches(['\\', '/']).to_string();
+        if name.is_empty() || name.contains(['\\', '/', '*', '?']) {
+            show_status(
+                "Escribe solo el nombre de la carpeta, sin rutas ni comodines.",
+                true,
+            );
+            return;
+        }
+        let Some(cfg) = current_config() else { return };
+        edit_list("files", "ignore", cfg.files.ignore, |list| {
+            if !list.iter().any(|p| p.eq_ignore_ascii_case(&name)) {
+                list.push(name);
+            }
+        });
+    });
+    window.on_files_remove_ignore(|i| {
+        let Some(cfg) = current_config() else { return };
+        edit_list("files", "ignore", cfg.files.ignore, |list| {
+            if (i as usize) < list.len() {
+                list.remove(i as usize);
+            }
+        });
+    });
+    window.on_files_rebuild(|| {
+        if let Some(app) = APP.with(|a| a.borrow().clone()) {
+            app.files.rebuild();
+        }
+    });
+
+    // --- Comandos y scripts ---
+    window.on_open_scripts_folder(|| {
+        if let Some(dir) = crate::scripts_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            if let Err(e) = actions::open(&dir.to_string_lossy()) {
+                show_status(&e, true);
+            }
+        }
+    });
+
+    // --- Portapapeles y snippets ---
+    window.on_open_tool(|i| {
+        CURRENT_TOOL.with(|c| c.set(Some(i.max(0) as usize)));
+        refresh();
+    });
+    window.on_tool_set_active(|on| {
+        if let Some(i) = CURRENT_TOOL.with(|c| c.get())
+            && let Err(e) = crate::store::set_active(i, on)
+        {
+            show_status(&format!("No se pudo guardar: {e}"), true);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_tool_uninstall(move || {
+        let Some(i) = CURRENT_TOOL.with(|c| c.get()) else {
+            return;
+        };
+        crate::store::set_installed(i, false);
+        // Ya no está en el menú: se vuelve a General.
+        if let Some(window) = weak.upgrade() {
+            window.invoke_go(0);
+        }
+        if let Some(tool) = crate::store::TOOLS.get(i) {
+            show_status(
+                &format!(
+                    "{} se desinstaló. Puedes volver a instalarla desde la Tienda.",
+                    tool.name
+                ),
+                false,
+            );
+        }
+    });
+    window.on_tool_open_store(|| {
+        if let Some(i) = CURRENT_TOOL.with(|c| c.get()) {
+            crate::open_store_page(i);
+        }
+    });
+    window.on_deepl_save(|key| deepl_save(key.to_string()));
+    window.on_deepl_remove(|| {
+        crate::secret::remove(DEEPL);
+        if let Some(app) = APP.with(|a| a.borrow().clone()) {
+            app.translate.set_deepl_key(None);
+        }
+        set_deepl_status("Quitada: se usa el traductor gratuito de Google.", false);
+    });
+    window.on_deepl_open_site(|| {
+        let _ = actions::open("https://www.deepl.com/pro-api");
+    });
+    window.on_clip_set_enabled(|on| save(|doc| config::set(doc, Some("clipboard"), "enabled", on)));
+    window.on_clip_set_max(|n| {
+        let n = n.clamp(10, 2000) as i64;
+        save(|doc| config::set(doc, Some("clipboard"), "max_items", n));
+    });
+    window.on_clip_add_ignore(|text| {
+        let exe = text.trim().to_string();
+        if exe.is_empty() || exe.contains(['\\', '/']) {
+            show_status(
+                "Escribe solo el nombre del ejecutable, p. ej. KeePassXC.exe.",
+                true,
+            );
+            return;
+        }
+        let exe = if exe.to_lowercase().ends_with(".exe") {
+            exe
+        } else {
+            format!("{exe}.exe")
+        };
+        let Some(cfg) = current_config() else { return };
+        edit_list(
+            "clipboard",
+            "ignore_apps",
+            cfg.clipboard.ignore_apps,
+            |list| {
+                if !list.iter().any(|a| a.eq_ignore_ascii_case(&exe)) {
+                    list.push(exe);
+                }
+            },
+        );
+    });
+    window.on_clip_remove_ignore(|i| {
+        let Some(cfg) = current_config() else { return };
+        edit_list(
+            "clipboard",
+            "ignore_apps",
+            cfg.clipboard.ignore_apps,
+            |list| {
+                if (i as usize) < list.len() {
+                    list.remove(i as usize);
+                }
+            },
+        );
+    });
+    let weak = window.as_weak();
+    window.on_snippet_new(move || {
+        if let Some(window) = weak.upgrade() {
+            SNIPPET_ORIGINAL.with(|o| o.borrow_mut().clear());
+            window.set_snippet_key(SharedString::new());
+            window.set_snippet_text(SharedString::new());
+            window.set_snippet_error(SharedString::new());
+            window.set_snippet_editing(true);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_snippet_edit(move |keyword| {
+        let (Some(window), Some(cfg)) = (weak.upgrade(), current_config()) else {
+            return;
+        };
+        let text = cfg
+            .snippets
+            .iter()
+            .find(|(k, _)| *k == keyword.as_str())
+            .map(|(_, t)| t.clone())
+            .unwrap_or_default();
+        SNIPPET_ORIGINAL.with(|o| *o.borrow_mut() = keyword.to_string());
+        window.set_snippet_key(keyword);
+        window.set_snippet_text(text.into());
+        window.set_snippet_error(SharedString::new());
+        window.set_snippet_editing(true);
+    });
+    window.on_snippet_delete(|keyword| {
+        save(|doc| {
+            if let Some(table) = doc.get_mut("snippets").and_then(|t| t.as_table_mut()) {
+                table.remove(&keyword);
+            }
+        });
+    });
+    let weak = window.as_weak();
+    window.on_snippet_save(move || {
+        if let Some(window) = weak.upgrade() {
+            save_snippet(&window);
+        }
+    });
+
+    // --- Acerca de ---
+    window.on_open_config_folder(|| {
+        if let Some(dir) = config::config_dir()
+            && let Err(e) = actions::open(&dir.to_string_lossy())
+        {
+            show_status(&e, true);
+        }
+    });
+    window.on_open_config_file(|| {
+        if let Some(path) = config::path()
+            && let Err(e) = actions::open(&path.to_string_lossy())
+        {
+            show_status(&e, true);
+        }
+    });
+
+    // --- Ajustes por resultado (apps y comandos) ---
+    window.on_item_set_visible(|key, on| {
+        let value = (!on).then(|| toml_edit::Value::from(true));
+        save(|doc| config::set_item(doc, &key, "hidden", value));
+    });
+    window.on_item_set_alias(|key, alias| {
+        let alias = alias.trim().to_string();
+        if let Err(e) = check_alias(&key, &alias) {
+            show_status(&format!("No se guardó: {e}."), true);
+            refresh();
+            return;
+        }
+        let value = (!alias.is_empty()).then(|| toml_edit::Value::from(alias.as_str()));
+        save(|doc| config::set_item(doc, &key, "alias", value));
+    });
+    let weak = window.as_weak();
+    window.on_item_hotkey_recorded(move |key, text, ctrl, alt, shift, meta| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        // Retroceso o Supr sin modificadores: quitar el atajo.
+        if !ctrl && !alt && !shift && !meta {
+            let k = hotkey_text(&text, false, false, false, false);
+            if matches!(k.as_deref(), Some("Backspace") | Some("Delete")) {
+                save(|doc| config::set_item(doc, &key, "hotkey", None));
+                window.set_hotkey_modal_keys(keys_model(""));
+                window.set_hotkey_modal_error(SharedString::new());
+                if window.get_hotkey_modal_open() {
+                    suspend_hotkeys();
+                }
+                return;
+            }
+        }
+        let Some(combo) = hotkey_text(&text, ctrl, alt, shift, meta) else {
+            window.set_hotkey_modal_error("Esa tecla no sirve para un atajo.".into());
+            return;
+        };
+        match check_item_hotkey(&key, &combo) {
+            Ok(()) => {
+                save(|doc| config::set_item(doc, &key, "hotkey", Some(combo.as_str().into())));
+                window.set_hotkey_modal_keys(keys_model(&combo));
+                window.set_hotkey_modal_error(SharedString::new());
+                if window.get_hotkey_modal_open() {
+                    suspend_hotkeys();
+                }
+            }
+            Err(e) => window.set_hotkey_modal_error(format!("{e}.").into()),
+        }
+    });
+    window.on_item_clear_hotkey(|key| save(|doc| config::set_item(doc, &key, "hotkey", None)));
+    let weak = window.as_weak();
+    window.on_hotkey_recorded(move |key, ctrl, alt, shift, meta| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let Some(text) = hotkey_text(&key, ctrl, alt, shift, meta) else {
+            window.set_hotkey_modal_error("Esa tecla no sirve para un atajo.".into());
+            return;
+        };
+        match check_main_hotkey(&text) {
+            Ok(()) => {
+                window.set_hotkey_error(SharedString::new());
+                window.set_hotkey_modal_error(SharedString::new());
+                save(|doc| config::set(doc, None, "hotkey", text.as_str()));
+                window.set_hotkey_modal_keys(keys_model(&text));
+                if window.get_hotkey_modal_open() {
+                    suspend_hotkeys();
+                }
+            }
+            Err(e) => window.set_hotkey_modal_error(format!("{e}.").into()),
+        }
+    });
+    let weak = window.as_weak();
+    window.on_reset_hotkey(move || {
+        if let Some(window) = weak.upgrade()
+            && set_hotkey(&window, DEFAULT_HOTKEY.to_string())
+            && window.get_hotkey_modal_open()
+            && window.get_hotkey_modal_key().is_empty()
+        {
+            window.set_hotkey_modal_keys(keys_model(DEFAULT_HOTKEY));
+            window.set_hotkey_modal_error(SharedString::new());
+            suspend_hotkeys();
+        }
+    });
+
+    window.on_set_follow_system(|on| {
+        let theme = if on {
+            Theme::System
+        } else {
+            // Al dejar de seguir al sistema, se queda con el tema que se ve ahora.
+            let dark = live::dark_mode(Theme::System);
+            if dark { Theme::Dark } else { Theme::Light }
+        };
+        save(|doc| config::set(doc, None, "theme", theme.as_str()));
+    });
+    window.on_set_theme(|i| {
+        let theme = if i == 1 { Theme::Dark } else { Theme::Light };
+        save(|doc| config::set(doc, None, "theme", theme.as_str()));
+    });
+    window.on_pick_theme(|id, dark| {
+        let key = if dark { "theme_dark" } else { "theme_light" };
+        let follow = current_config().is_some_and(|c| c.theme == Theme::System);
+        save(|doc| {
+            config::set(doc, None, key, id.as_str());
+            // Sin seguir al sistema, elegir un tema también cambia al modo de
+            // ese tema: así se ve al instante.
+            if !follow {
+                let mode = if dark { Theme::Dark } else { Theme::Light };
+                config::set(doc, None, "theme", mode.as_str());
+            }
+        });
+    });
+    window.on_open_themes_folder(|| {
+        if let Some(dir) = config::config_dir().map(|d| d.join("themes")) {
+            let _ = std::fs::create_dir_all(&dir);
+            if let Err(e) = actions::open(&dir.to_string_lossy()) {
+                show_status(&e, true);
+            }
+        }
+    });
+    window.on_wm_set_gap(|i| {
+        let px = WM_GAPS.get(i as usize).copied().unwrap_or(0) as i64;
+        save(|doc| config::set(doc, Some("windows"), "gap", px));
+    });
+    window.on_wm_set_screen_gap(|i| {
+        let px = WM_GAPS.get(i as usize).copied().unwrap_or(0) as i64;
+        save(|doc| config::set(doc, Some("windows"), "screen_gap", px));
+    });
+    window.on_wm_set_cycle(|on| save(|doc| config::set(doc, Some("windows"), "cycle", on)));
+    window.on_set_window_compact(|compact| {
+        let mode = if compact {
+            config::WindowMode::Compact
+        } else {
+            config::WindowMode::Expanded
+        };
+        save(|doc| config::set(doc, None, "window_mode", mode.as_str()));
+    });
+    window.on_set_ui_size(|i| {
+        let size = match i {
+            0 => UiSize::Small,
+            2 => UiSize::Large,
+            _ => UiSize::Medium,
+        };
+        save(|doc| config::set(doc, None, "ui_size", size.as_str()));
+    });
+
+    // --- Spotify ---
+    let weak = window.as_weak();
+    window.on_spotify_set_client_id(move |text| {
+        let trimmed = text.trim().to_string();
+        if let Some(window) = weak.upgrade() {
+            window.set_spotify_id_ok(vermar_media::is_client_id(&trimmed));
+        }
+        save(|doc| config::set(doc, Some("spotify"), "client_id", trimmed.as_str()));
+    });
+    window.on_spotify_copy_redirect(|| {
+        match vermar_clipboard::set_text(vermar_media::REDIRECT_URI) {
+            Ok(()) => show_status("Dirección copiada: pégala en «Redirect URIs»", false),
+            Err(e) => show_status(&format!("No se pudo copiar: {e}"), true),
+        }
+    });
+    let weak = window.as_weak();
+    window.on_spotify_open_dashboard(move || {
+        // La dirección queda lista para pegar en el formulario de Spotify.
+        let _ = vermar_clipboard::set_text(vermar_media::REDIRECT_URI);
+        if let Err(e) = actions::open(vermar_media::DASHBOARD_URL) {
+            show_status(&e, true);
+            return;
+        }
+        show_status("Dirección copiada. Crea la app y copia su Client ID", false);
+        watch_spotify_client_id(weak.clone());
+    });
+    let weak = window.as_weak();
+    window.on_spotify_connect(move || {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let Some(app) = APP.with(|a| a.borrow().clone()) else {
+            return;
+        };
+        let client_id = window.get_spotify_client_id().trim().to_string();
+        if client_id != app.config.borrow().spotify.client_id {
+            save(|doc| config::set(doc, Some("spotify"), "client_id", client_id.as_str()));
+        }
+        match app.spotify.begin_connect(&client_id, |result| {
+            let _ = slint::invoke_from_event_loop(move || {
+                refresh();
+                match result {
+                    Ok(account) => {
+                        show_status(&format!("Spotify conectado como {account}"), false);
+                    }
+                    Err(e) => show_status(&e, true),
+                }
+            });
+        }) {
+            Ok(auth_url) => {
+                refresh_spotify(&window, &app);
+                if let Err(e) = actions::open(&auth_url) {
+                    show_status(&format!("No se pudo abrir el navegador: {e}"), true);
+                } else {
+                    show_status(
+                        "Autoriza Vermar en tu navegador para completar la conexión",
+                        false,
+                    );
+                }
+            }
+            Err(e) => show_status(&e, true),
+        }
+    });
+    let weak = window.as_weak();
+    window.on_spotify_disconnect(move || {
+        let Some(app) = APP.with(|a| a.borrow().clone()) else {
+            return;
+        };
+        app.spotify.disconnect();
+        if let Some(window) = weak.upgrade() {
+            refresh_spotify(&window, &app);
+        }
+        show_status("Spotify desconectado", false);
+    });
+}
+
+/// Los espacios de Ventanas que se pueden elegir (en píxeles al 100 %).
+const WM_GAPS: [u32; 4] = [0, 4, 8, 16];
+
+/// La opción más cercana a `px` (config.toml puede tener otro número).
+fn wm_gap_index(px: u32) -> i32 {
+    WM_GAPS
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, g)| g.abs_diff(px))
+        .map_or(0, |(i, _)| i as i32)
+}
+
+// ---------------------------------------------------------------------------
+// Herramientas (abajo en el menú lateral)
+// ---------------------------------------------------------------------------
+
+/// La lista de herramientas del menú y la página de la abierta.
+fn refresh_tools(window: &Settings, cfg: &config::Config) {
+    use crate::store::{TOOLS, is_active, is_installed};
+    let nav: Vec<crate::ToolNav> = TOOLS
+        .iter()
+        .map(|t| crate::ToolNav {
+            id: t.id.into(),
+            name: t.name.into(),
+            glyph: t.glyph.into(),
+            installed: t.core || is_installed(cfg, t.id),
+            active: t.core || is_active(cfg, t.id),
+        })
+        .collect();
+    window.set_tools(ModelRc::new(VecModel::from(nav)));
+    let Some(tool) = CURRENT_TOOL.with(|c| c.get()).and_then(|i| TOOLS.get(i)) else {
+        return;
+    };
+    window.set_tool(crate::ToolPage {
+        name: tool.name.into(),
+        description: tool.description.into(),
+        glyph: tool.glyph.into(),
+        installed: tool.core || is_installed(cfg, tool.id),
+        active: tool.core || is_active(cfg, tool.id),
+        core: tool.core,
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Traducir con DeepL
+// ---------------------------------------------------------------------------
+
+/// Nombre de la clave guardada (`%APPDATA%\vermar\deepl.key`, cifrada).
+pub const DEEPL: &str = "deepl";
+
+/// 1234567 → "1.234.567".
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn usage_text(used: u64, limit: u64) -> String {
+    if limit == 0 {
+        format!(
+            "DeepL activo · usaste {} caracteres este mes.",
+            thousands(used)
+        )
+    } else {
+        format!(
+            "DeepL activo · usaste {} de {} caracteres este mes.",
+            thousands(used),
+            thousands(limit)
+        )
+    }
+}
+
+fn set_deepl_status(text: &str, error: bool) {
+    DEEPL_STATUS.with(|s| *s.borrow_mut() = Some((text.to_string(), error)));
+    WINDOW.with(|w| {
+        if let Some(window) = &*w.borrow() {
+            show_deepl(window);
+        }
+    });
+}
+
+/// La tarjeta de DeepL según la clave guardada y lo último que se supo.
+fn show_deepl(window: &Settings) {
+    let has_key = crate::secret::load(DEEPL).is_some();
+    window.set_deepl_has_key(has_key);
+    let (text, error) = DEEPL_STATUS.with(|s| s.borrow().clone()).unwrap_or_else(|| {
+        let text = if has_key {
+            "Traduce con DeepL; si no tiene el idioma o falla, con Google."
+        } else {
+            "Opcional. Con una clave gratis de DeepL (500.000 caracteres al mes) traduces con un servicio oficial; sin clave se usa Google."
+        };
+        (text.to_string(), false)
+    });
+    window.set_deepl_status(text.into());
+    window.set_deepl_error(error);
+}
+
+/// Al abrir los ajustes con una clave: cuánto queda del mes (en segundo plano).
+pub fn refresh_deepl_usage() {
+    let Some(key) = crate::secret::load(DEEPL) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let result = vermar_translate::deepl::usage(&key);
+        let _ = slint::invoke_from_event_loop(move || match result {
+            Ok((used, limit)) => set_deepl_status(&usage_text(used, limit), false),
+            Err(vermar_translate::deepl::Error::BadKey) => set_deepl_status(
+                "DeepL ya no acepta la clave guardada: se usa Google. Pega una nueva.",
+                true,
+            ),
+            // Sin internet: se deja el texto de siempre.
+            Err(_) => {}
+        });
+    });
+}
+
+/// Comprueba la clave con DeepL y, si sirve, la guarda cifrada.
+fn deepl_save(key: String) {
+    let key = key.trim().to_string();
+    if key.is_empty() {
+        return;
+    }
+    WINDOW.with(|w| {
+        if let Some(window) = &*w.borrow() {
+            window.set_deepl_checking(true);
+        }
+    });
+    set_deepl_status("Comprobando la clave con DeepL…", false);
+    std::thread::spawn(move || {
+        let result = vermar_translate::deepl::usage(&key);
+        let _ = slint::invoke_from_event_loop(move || {
+            WINDOW.with(|w| {
+                if let Some(window) = &*w.borrow() {
+                    window.set_deepl_checking(false);
+                }
+            });
+            match result {
+                Ok((used, limit)) => match crate::secret::save(DEEPL, &key) {
+                    Ok(()) => {
+                        if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                            app.translate.set_deepl_key(Some(key));
+                        }
+                        set_deepl_status(&usage_text(used, limit), false);
+                    }
+                    Err(e) => set_deepl_status(&format!("No se pudo guardar: {e}"), true),
+                },
+                Err(vermar_translate::deepl::Error::BadKey) => {
+                    set_deepl_status("DeepL no aceptó esa clave; no se guardó. Revísala.", true)
+                }
+                Err(e) => set_deepl_status(
+                    &format!("{}; no se guardó. Prueba de nuevo.", e.message()),
+                    true,
+                ),
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arma_el_texto_del_atajo() {
+        assert_eq!(
+            hotkey_text("k", true, true, false, false).as_deref(),
+            Some("Ctrl+Alt+K")
+        );
+        assert_eq!(
+            hotkey_text(" ", false, true, false, false).as_deref(),
+            Some("Alt+Space")
+        );
+        assert_eq!(
+            hotkey_text("|", false, true, false, false).as_deref(),
+            Some("Alt+|")
+        );
+        let f9: SharedString = slint::platform::Key::F9.into();
+        assert_eq!(
+            hotkey_text(&f9, false, false, false, false).as_deref(),
+            Some("F9")
+        );
+        assert_eq!(hotkey_text("\u{1}", true, false, false, false), None);
+        let meta: SharedString = slint::platform::Key::Meta.into();
+        assert_eq!(
+            hotkey_text(&meta, false, false, false, true).as_deref(),
+            Some("Win")
+        );
+    }
+
+    #[test]
+    fn crea_renombra_y_borra_snippets() {
+        let mut doc: toml_edit::DocumentMut = "hotkey = \"Alt+|\"\n".parse().unwrap();
+        put_snippet(&mut doc, "", "firma", "Saludos,\nAna");
+        put_snippet(&mut doc, "", "hola", "¡Hola!");
+        put_snippet(&mut doc, "firma", "despedida", "Saludos,\nAna");
+        let cfg = config::parse(&doc.to_string()).unwrap();
+        let keys: Vec<&str> = cfg.snippets.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(keys, ["despedida", "hola"]);
+        assert_eq!(cfg.snippets[0].1, "Saludos,\nAna");
+    }
+
+    #[test]
+    fn separa_las_teclas() {
+        let keys = |t| {
+            keys_model(t)
+                .iter()
+                .map(|k| k.to_string())
+                .collect::<Vec<_>>()
+        };
+        use slint::Model;
+        assert_eq!(keys("Alt+|"), ["Alt", "|"]);
+        assert_eq!(keys("Ctrl++"), ["Ctrl", "+"]);
+        assert!(keys("").is_empty());
+    }
+}
+
+/// Mira el portapapeles cada segundo (hasta 20 minutos) mientras el usuario
+/// crea su app en Spotify. Cuando copia algo con forma de Client ID, lo pone
+/// en Ajustes, lo guarda y abre la página para aceptar la conexión.
+fn watch_spotify_client_id(weak: slint::Weak<Settings>) {
+    let started = std::time::Instant::now();
+    SPOTIFY_WATCH.with(|timer| {
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(1),
+            move || {
+                let stop = || SPOTIFY_WATCH.with(|t| t.stop());
+                let Some(window) = weak.upgrade() else {
+                    return stop();
+                };
+                if started.elapsed() > std::time::Duration::from_secs(20 * 60)
+                    || window.get_spotify_connected()
+                    || window.get_spotify_connecting()
+                {
+                    return stop();
+                }
+                let Some(text) = vermar_clipboard::read_text() else {
+                    return;
+                };
+                let id = text.trim();
+                if !vermar_media::is_client_id(id) {
+                    return;
+                }
+                stop();
+                window.set_spotify_client_id(id.into());
+                window.set_spotify_id_ok(true);
+                let id = id.to_string();
+                save(|doc| config::set(doc, Some("spotify"), "client_id", id.as_str()));
+                window.invoke_spotify_connect();
+            },
+        );
+    });
+}

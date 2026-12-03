@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <clipPath id="sq"><path d="M 64 2 C 119.5 2 126 8.5 126 64 C 126 119.5 119.5 126 64 126 C 8.5 126 2 119.5 2 64 C 2 8.5 8.5 2 64 2 Z"/></clipPath>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#331824"/>
+      <stop offset="100%" stop-color="#140910"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="52%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.08"/>
+    </linearGradient>
+    <radialGradient id="g_glow" cx="50%" cy="22%" r="68%">
+      <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#f43f5e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ecg" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#ff8fa3"/><stop offset="50%" stop-color="#ff3b5c"/><stop offset="100%" stop-color="#ff8fa3"/></linearGradient>
+  </defs>
+  <g clip-path="url(#sq)">
+    <rect width="128" height="128" fill="url(#bg)"/>
+  <rect width="128" height="128" fill="url(#g_glow)"/>
+    <rect width="128" height="68" fill="url(#gloss)"/>
+    <!-- Cuadrícula sutil de osciloscopio -->
+    <path d="M0 40 H128 M0 64 H128 M0 88 H128 M40 0 V128 M64 0 V128 M88 0 V128" stroke="#fb7185" stroke-opacity="0.12" stroke-width="1.5"/>
+    <!-- Resplandor detrás del pulso -->
+    <path d="M12 66 H34 L46 34 L61 94 L76 48 L86 66 H116" fill="none" stroke="#fb7185" stroke-opacity="0.35" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- Pulso ECG nítido -->
+    <path d="M12 66 H34 L46 34 L61 94 L76 48 L86 66 H116" fill="none" stroke="url(#ecg)" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <path d="M 64 3.5 C 118 3.5 124.5 10 124.5 64 C 124.5 118 118 124.5 64 124.5 C 10 124.5 3.5 118 3.5 64 C 3.5 10 10 3.5 64 3.5 Z" fill="none" stroke="url(#rim)" stroke-width="2.2"/>
+</svg>

@@ -1,0 +1,13 @@
+[package]
+name = "vermar-svgl"
+description = "Buscar logos de svgl.app y copiar su SVG, con el prefijo `svgl`."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vermar-core.workspace = true
+vermar-clipboard.workspace = true
+# El mismo cliente HTTP que usan la calculadora y el traductor.
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+serde_json = "1"

@@ -1,0 +1,12 @@
+[package]
+name = "vermar-translate"
+description = "Traduce con Google mientras escribes, con el prefijo `tr`."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vermar-core.workspace = true
+# El mismo cliente HTTP que usa la calculadora para las tasas de cambio.
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+serde_json = "1"

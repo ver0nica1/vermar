@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <clipPath id="sq"><path d="M 64 2 C 119.5 2 126 8.5 126 64 C 126 119.5 119.5 126 64 126 C 8.5 126 2 119.5 2 64 C 2 8.5 8.5 2 64 2 Z"/></clipPath>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1c2540"/>
+      <stop offset="100%" stop-color="#0b1020"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="20%" r="70%">
+      <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#60a5fa" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.14"/>
+      <stop offset="52%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#c3cbe0"/>
+      <stop offset="55%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#8f9bb8"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="liquid" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#7dd3fc"/><stop offset="100%" stop-color="#3b82f6"/></linearGradient>
+    <linearGradient id="drop" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#7dd3fc"/><stop offset="100%" stop-color="#3b82f6"/></linearGradient>
+  </defs>
+  <g clip-path="url(#sq)">
+    <rect width="128" height="128" fill="url(#bg)"/>
+    <rect width="128" height="128" fill="url(#glow)"/>
+    <rect width="128" height="68" fill="url(#gloss)"/>
+    <g transform="translate(1.5 3.5) rotate(45 64 60)" fill="#000000" fill-opacity="0.35">
+      <rect x="54" y="12" width="20" height="28" rx="10"/>
+      <rect x="49" y="38" width="30" height="9" rx="4.5"/>
+      <rect x="57.5" y="46" width="13" height="42" rx="4"/>
+      <path d="M57.5 87 L70.5 87 L64 101 Z"/>
+    </g>
+    <g transform="rotate(45 64 60)">
+      <rect x="54" y="12" width="20" height="28" rx="10" fill="#eef2ff"/>
+      <rect x="49" y="38" width="30" height="9" rx="4.5" fill="url(#metal)"/>
+      <rect x="57.5" y="46" width="13" height="42" rx="4" fill="url(#glass)" stroke="#ffffff" stroke-opacity="0.55" stroke-width="1.4"/>
+      <rect x="60.5" y="62" width="7" height="24" rx="2.5" fill="url(#liquid)"/>
+      <path d="M57.5 87 L70.5 87 L64 101 Z" fill="url(#metal)"/>
+    </g>
+    <path d="M34 92 C34 92 27.5 100.5 27.5 105 A6.5 6.5 0 0 0 40.5 105 C40.5 100.5 34 92 34 92 Z" fill="url(#drop)"/>
+  </g>
+  <path d="M 64 3.5 C 118 3.5 124.5 10 124.5 64 C 124.5 118 118 124.5 64 124.5 C 10 124.5 3.5 118 3.5 64 C 3.5 10 10 3.5 64 3.5 Z" fill="none" stroke="url(#rim)" stroke-width="2.2"/>
+</svg>

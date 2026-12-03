@@ -1,0 +1,555 @@
+//! Motor de búsqueda: pregunta a todos los proveedores, mezcla y ordena.
+//!
+//! Con la barra vacía arma la pantalla inicial en dos secciones:
+//! - **Sugerencias**: lo que más usas (frecuencia y recencia, de `usage.toml`).
+//! - **Comandos**: los comandos de todos los proveedores (sistema, Vermar,
+//!   modos, scripts), agrupados por proveedor.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use vermar_core::{Action, Fuzzy, Outcome, Provider, Query, ResultItem, score};
+
+use crate::config::ItemConfig;
+
+use crate::actions;
+use crate::usage::Usage;
+
+/// Máximo de resultados que se muestran; más que esto nadie los mira.
+const MAX_RESULTS: usize = 50;
+/// Cuántas sugerencias se muestran con la barra vacía.
+const MAX_SUGGESTIONS: usize = 6;
+
+/// Títulos de las secciones de la pantalla inicial.
+pub const SUGGESTIONS: &str = "Sugerencias";
+pub const COMMANDS: &str = "Comandos";
+pub const APPS: &str = "Aplicaciones";
+
+pub struct Engine {
+    // `Box<dyn Provider>` = "un valor de cualquier tipo que implemente Provider".
+    // Así podemos tener apps, calculadora, etc. en la misma lista.
+    providers: Vec<Box<dyn Provider>>,
+    fuzzy: Fuzzy,
+    usage: Usage,
+    results: Vec<ResultItem>,
+    /// Secciones de la última búsqueda: (índice donde empieza, título).
+    sections: Vec<(usize, &'static str)>,
+    /// Proveedor que reclamó la última búsqueda (un modo como `cb `).
+    claimant: Option<usize>,
+    /// Claves de resultados ocultos (`hidden = true` en `[items]`).
+    hidden: HashSet<String>,
+    /// Alias en minúsculas → clave del resultado.
+    aliases: HashMap<String, String>,
+    /// Proveedores de herramientas desinstaladas en la Tienda (no responden).
+    off_providers: HashSet<&'static str>,
+    /// Comandos sueltos de herramientas desinstaladas (p. ej. las notas, que
+    /// viven en el proveedor de Vermar).
+    off_keys: HashSet<String>,
+    /// Resultado y acción que esperan respuesta en el diálogo de
+    /// confirmación (`Outcome::Confirm`).
+    pending_confirm: Option<(ResultItem, u32)>,
+}
+
+impl Engine {
+    pub fn new(providers: Vec<Box<dyn Provider>>, usage: Usage) -> Self {
+        Self {
+            providers,
+            fuzzy: Fuzzy::new(),
+            usage,
+            results: Vec::new(),
+            sections: Vec::new(),
+            claimant: None,
+            hidden: HashSet::new(),
+            aliases: HashMap::new(),
+            off_providers: HashSet::new(),
+            off_keys: HashSet::new(),
+            pending_confirm: None,
+        }
+    }
+
+    /// Lo que se desinstaló en la Tienda: nombres de proveedores y claves de
+    /// comandos que no deben aparecer.
+    pub fn set_disabled(&mut self, providers: HashSet<&'static str>, keys: HashSet<String>) {
+        self.off_providers = providers;
+        self.off_keys = keys;
+    }
+
+    /// ¿Hay que esconder este resultado (oculto en Ajustes o desinstalado)?
+    fn is_hidden(&self, key: &str) -> bool {
+        self.hidden.contains(key) || self.off_keys.contains(key)
+    }
+
+    /// Aplica los ajustes por resultado de config.toml (ocultos y alias).
+    pub fn set_item_settings(&mut self, items: &BTreeMap<String, ItemConfig>) {
+        self.hidden = items
+            .iter()
+            .filter(|(_, i)| i.hidden)
+            .map(|(k, _)| k.clone())
+            .collect();
+        self.aliases = items
+            .iter()
+            .filter(|(_, i)| !i.alias.trim().is_empty())
+            .map(|(k, i)| (i.alias.trim().to_lowercase(), k.clone()))
+            .collect();
+    }
+
+    /// Reemplaza el proveedor llamado `name` (p. ej. al cambiar los buscadores
+    /// web en config.toml). Si no existía, lo agrega.
+    pub fn replace_provider(&mut self, provider: Box<dyn Provider>) {
+        match self
+            .providers
+            .iter()
+            .position(|p| p.name() == provider.name())
+        {
+            Some(i) => self.providers[i] = provider,
+            None => self.providers.push(provider),
+        }
+    }
+
+    /// Todos los comandos de lo instalado (para la ventana de ajustes), con el
+    /// nombre de su proveedor (para agruparlos por herramienta).
+    pub fn all_commands_tagged(&mut self) -> Vec<(&'static str, ResultItem)> {
+        let mut out = Vec::new();
+        for provider in &mut self.providers {
+            if self.off_providers.contains(provider.name()) {
+                continue;
+            }
+            let name = provider.name();
+            let mut commands = Vec::new();
+            provider.commands(&mut commands);
+            out.extend(
+                commands
+                    .into_iter()
+                    .filter(|c| !self.off_keys.contains(&c.key))
+                    .map(|c| (name, c)),
+            );
+        }
+        out
+    }
+
+    /// Arma el resultado de clave `key` con el proveedor que lo conozca.
+    fn resolve(&mut self, key: &str) -> Option<ResultItem> {
+        if self.off_keys.contains(key) {
+            return None;
+        }
+        let off = &self.off_providers;
+        self.providers.iter_mut().enumerate().find_map(|(i, p)| {
+            if off.contains(p.name()) {
+                return None;
+            }
+            p.resolve(key).map(|mut item| {
+                item.provider = i;
+                item
+            })
+        })
+    }
+
+    /// Busca `text` en todos los proveedores y devuelve los resultados ordenados.
+    pub fn search(&mut self, text: &str) -> &[ResultItem] {
+        let raw = text.trim_start();
+        let text = raw.trim_end();
+        self.results.clear();
+        self.sections.clear();
+        self.claimant = None;
+        if text.is_empty() {
+            self.home();
+            return &self.results;
+        }
+        self.fuzzy.set_query(text);
+
+        // Si un proveedor reclama la búsqueda (un prefijo como "cb "), solo él responde.
+        let off = &self.off_providers;
+        self.claimant = self
+            .providers
+            .iter()
+            .position(|p| !off.contains(p.name()) && p.claims(raw));
+        for (i, provider) in self.providers.iter_mut().enumerate() {
+            if self.claimant.is_some_and(|c| c != i) || off.contains(provider.name()) {
+                continue;
+            }
+            let start = self.results.len();
+            let mut query = Query {
+                text,
+                raw,
+                fuzzy: &mut self.fuzzy,
+            };
+            let before = crate::boottrace::doing(provider.name());
+            provider.query(&mut query, &mut self.results);
+            crate::boottrace::doing(before);
+            for item in &mut self.results[start..] {
+                item.provider = i;
+            }
+        }
+
+        // Ocultos en los ajustes (o desinstalados): fuera.
+        if !self.hidden.is_empty() || !self.off_keys.is_empty() {
+            let (hidden, off) = (&self.hidden, &self.off_keys);
+            self.results
+                .retain(|r| !hidden.contains(&r.key) && !off.contains(&r.key));
+        }
+        // Alias: si lo escrito es exactamente un alias, ese resultado va primero.
+        if let Some(key) = self.aliases.get(&text.to_lowercase()).cloned()
+            && !self.hidden.contains(&key)
+        {
+            match self.results.iter_mut().find(|r| r.key == key) {
+                Some(item) => item.score = score::TOP * 2,
+                None => {
+                    if let Some(mut item) = self.resolve(&key) {
+                        item.score = score::TOP * 2;
+                        self.results.push(item);
+                    }
+                }
+            }
+        }
+
+        // Primero cuenta cómo coincide el nombre con lo escrito ("spo" →
+        // lo que empieza con "spo" va antes que "Intel Driver & Support"):
+        // ver `match_bonus`. El uso solo ordena dentro de cada grupo.
+        let typed = fold(text.trim());
+        for item in self.results.iter_mut() {
+            if item.score >= score::FUZZY_BASE && item.score < score::TOP {
+                item.score += match_bonus(&fold(&item.title), &typed);
+            }
+        }
+        // Ranking por uso: lo que más abres (y más recientemente) sube.
+        for item in self.results.iter_mut().filter(|r| r.track_usage) {
+            item.score += self.usage.boost(&item.key);
+        }
+        // Orden descendente por puntaje. `sort_by_key` es estable: con empate
+        // se respeta el orden de los proveedores.
+        self.results.sort_by_key(|r| std::cmp::Reverse(r.score));
+        self.results.truncate(MAX_RESULTS);
+        &self.results
+    }
+
+    /// Pantalla inicial: "Sugerencias", "Comandos" y todas las
+    /// "Aplicaciones" de la A a la Z (como en Raycast, para recorrerlas con la
+    /// rueda del mouse).
+    fn home(&mut self) {
+        // Sugerencias: las claves más usadas que algún proveedor todavía sabe
+        // armar (una app desinstalada o un archivo borrado se saltan).
+        for key in self.usage.top(MAX_SUGGESTIONS * 3) {
+            if self.results.len() >= MAX_SUGGESTIONS {
+                break;
+            }
+            if self.is_hidden(&key) {
+                continue;
+            }
+            if let Some(item) = self.resolve(&key) {
+                self.results.push(item);
+            }
+        }
+        if !self.results.is_empty() {
+            self.sections.push((0, SUGGESTIONS));
+        }
+
+        // Comandos de todos los proveedores, sin repetir las sugerencias.
+        let start = self.results.len();
+        for (i, provider) in self.providers.iter_mut().enumerate() {
+            if self.off_providers.contains(provider.name()) || !provider.show_on_home() {
+                continue;
+            }
+            let mut commands = Vec::new();
+            provider.commands(&mut commands);
+            for mut item in commands {
+                if !self.hidden.contains(&item.key)
+                    && !self.off_keys.contains(&item.key)
+                    && !self.results[..start].iter().any(|r| r.key == item.key)
+                {
+                    item.provider = i;
+                    self.results.push(item);
+                }
+            }
+        }
+        if self.results.len() > start {
+            self.sections.push((start, COMMANDS));
+        }
+
+        // Todo lo que se puede abrir (las apps), sin repetir lo de arriba.
+        let start = self.results.len();
+        for (i, provider) in self.providers.iter_mut().enumerate() {
+            if self.off_providers.contains(provider.name()) {
+                continue;
+            }
+            let mut items = Vec::new();
+            let before = crate::boottrace::doing(provider.name());
+            provider.listing(&mut items);
+            crate::boottrace::doing(before);
+            for mut item in items {
+                if !self.hidden.contains(&item.key)
+                    && !self.off_keys.contains(&item.key)
+                    && !self.results[..start].iter().any(|r| r.key == item.key)
+                {
+                    item.provider = i;
+                    self.results.push(item);
+                }
+            }
+        }
+        if self.results.len() > start {
+            self.sections.push((start, APPS));
+        }
+    }
+
+    /// Resultados de la última búsqueda.
+    pub fn results(&self) -> &[ResultItem] {
+        &self.results
+    }
+
+    /// Secciones de la pantalla inicial: (índice donde empieza, título). Vacío
+    /// al buscar (los resultados van en una sola lista).
+    pub fn sections(&self) -> &[(usize, &'static str)] {
+        &self.sections
+    }
+
+    /// Nombre del proveedor que tiene la búsqueda (p. ej. "clipboard"), si hay un modo activo.
+    /// Nombre del proveedor que creó un resultado (`ResultItem::provider`).
+    pub fn provider_name(&self, index: usize) -> Option<&'static str> {
+        self.providers.get(index).map(|p| p.name())
+    }
+
+    pub fn mode(&self) -> Option<&'static str> {
+        self.claimant
+            .and_then(|i| self.providers.get(i))
+            .map(|p| p.name())
+    }
+
+    /// Etiquetas del panel Ctrl+K para el resultado `index`.
+    pub fn action_labels(&self, index: usize) -> Vec<String> {
+        let Some(item) = self.results.get(index) else {
+            return Vec::new();
+        };
+        let mut labels = vec![label_of(item).to_string()];
+        labels.extend(item.extra_actions.iter().map(|a| a.label.clone()));
+        labels
+    }
+
+    /// Los atajos de las acciones del resultado `index`, en el mismo orden
+    /// que [`action_labels`](Self::action_labels) ("" si no tiene).
+    pub fn action_shortcuts(&self, index: usize) -> Vec<&'static str> {
+        let Some(item) = self.results.get(index) else {
+            return Vec::new();
+        };
+        let mut keys = vec![""];
+        keys.extend(item.extra_actions.iter().map(|a| a.shortcut));
+        keys
+    }
+
+    /// Título del resultado `index` (encabezado del panel Ctrl+K).
+    pub fn title_of(&self, index: usize) -> Option<&str> {
+        self.results.get(index).map(|r| r.title.as_str())
+    }
+
+    /// Avisa a los proveedores que la ventana se va a mostrar.
+    pub fn on_show(&mut self) {
+        for p in &mut self.providers {
+            if !self.off_providers.contains(p.name()) {
+                let before = crate::boottrace::doing(p.name());
+                p.on_show();
+                crate::boottrace::doing(before);
+            }
+        }
+    }
+
+    /// Claves `emoji:…` más usadas para la sección de recientes de la cuadrícula.
+    pub fn recent_emoji_keys(&self, n: usize) -> Vec<String> {
+        self.usage.top_prefixed("emoji:", n)
+    }
+
+    /// Claves más usadas que empiezan con `prefix` (p. ej. `svgl:`).
+    pub fn recent_keys(&self, prefix: &str, n: usize) -> Vec<String> {
+        self.usage.top_prefixed(prefix, n)
+    }
+
+    /// Registra uso de una clave (usado por la cuadrícula de emojis al pegar/copiar).
+    pub fn record_usage(&mut self, key: &str) {
+        self.usage.record(key);
+    }
+
+    /// Ejecuta la acción `action` (0 = principal) del resultado `index`.
+    pub fn activate(&mut self, index: usize, action: usize) -> Result<Outcome, String> {
+        // Clonamos el resultado para soltar el préstamo de `self.results` antes
+        // de pedir `&mut` al proveedor (Rust no deja tener ambos a la vez).
+        let Some(item) = self.results.get(index).cloned() else {
+            return Ok(Outcome::Hide);
+        };
+        self.execute(item, action)
+    }
+
+    /// Ejecuta la acción principal del resultado de clave `key` (atajos por
+    /// resultado). Error si ya no existe (p. ej. una app desinstalada).
+    pub fn run_key(&mut self, key: &str) -> Result<Outcome, String> {
+        let item = self
+            .resolve(key)
+            .ok_or_else(|| format!("«{key}» ya no está disponible"))?;
+        self.execute(item, 0)
+    }
+
+    fn execute(&mut self, item: ResultItem, action: usize) -> Result<Outcome, String> {
+        let chosen = if action == 0 {
+            item.action.clone()
+        } else {
+            match item.extra_actions.get(action - 1) {
+                Some(a) => a.action.clone(),
+                None => return Ok(Outcome::Hide),
+            }
+        };
+
+        self.pending_confirm = None;
+        let outcome = match chosen {
+            Action::Open(target) => actions::open(&target).map(|_| Outcome::Hide),
+            Action::Copy(text) => vermar_clipboard::set_text(&text).map(|_| Outcome::Hide),
+            Action::Paste(text) => vermar_clipboard::set_text(&text).map(|_| Outcome::Paste),
+            Action::Custom(id) => match self.providers.get_mut(item.provider) {
+                Some(p) => {
+                    let outcome = p.run_custom(&item, id);
+                    if matches!(outcome, Ok(Outcome::Confirm(_))) {
+                        self.pending_confirm = Some((item.clone(), id));
+                    }
+                    outcome
+                }
+                None => Ok(Outcome::Hide),
+            },
+        }?;
+        self.record_if_done(&item, &outcome);
+        Ok(outcome)
+    }
+
+    /// El usuario aceptó el diálogo de confirmación: ahora sí se ejecuta.
+    pub fn confirm(&mut self) -> Result<Outcome, String> {
+        let Some((item, id)) = self.pending_confirm.take() else {
+            return Ok(Outcome::Hide);
+        };
+        let outcome = match self.providers.get_mut(item.provider) {
+            Some(p) => p.run_confirmed(&item, id)?,
+            None => Outcome::Hide,
+        };
+        self.record_if_done(&item, &outcome);
+        Ok(outcome)
+    }
+
+    /// El usuario canceló el diálogo de confirmación.
+    pub fn cancel_confirm(&mut self) {
+        self.pending_confirm = None;
+    }
+
+    /// Solo cuenta como "uso" si de verdad se ejecutó.
+    /// La calculadora depende de lo escrito: no sirve como sugerencia.
+    fn record_if_done(&mut self, item: &ResultItem, outcome: &Outcome) {
+        if item.track_usage
+            && item.key != "calc"
+            && matches!(outcome, Outcome::Hide | Outcome::Paste)
+        {
+            self.usage.record(&item.key);
+        }
+    }
+}
+
+/// Cuánto sube un grupo de coincidencia sobre el siguiente: más que lo que
+/// puede sumar el uso (30 usos × 15 = 450) más la coincidencia difusa.
+const MATCH_STEP: u32 = 2_000;
+
+/// Qué tan bien coincide el nombre (`title`) con lo escrito (`typed`), los
+/// dos en minúsculas y sin tildes:
+/// - 4: es igual ("notas" → Notas);
+/// - 3: empieza con lo escrito ("spo" → Spotify), o cada palabra escrita es
+///   el comienzo de una palabra del nombre y la primera coincide con la
+///   primera ("vis stu" → Visual Studio Code);
+/// - 2: cada palabra escrita es el comienzo de alguna palabra del nombre
+///   ("code" → Visual Studio Code);
+/// - 1: el nombre contiene lo escrito ("tify" → Spotify);
+/// - 0: solo coincide salteando letras o por sus palabras clave.
+fn match_tier(title: &str, typed: &str) -> u32 {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return 0;
+    }
+    if title == typed {
+        return 4;
+    }
+    if title.starts_with(typed) {
+        return 3;
+    }
+    let words: Vec<&str> = title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let tokens: Vec<&str> = typed.split_whitespace().collect();
+    let all_prefix = tokens
+        .iter()
+        .all(|t| words.iter().any(|w| w.starts_with(t)));
+    if all_prefix {
+        let first = words.first().is_some_and(|w| w.starts_with(tokens[0]));
+        return if first { 3 } else { 2 };
+    }
+    if title.contains(typed) {
+        return 1;
+    }
+    0
+}
+
+/// Lo que suma la coincidencia del nombre: el grupo (ver [`match_tier`]) y,
+/// dentro del grupo, un poco más a los nombres cortos ("Spotify" antes que
+/// "Spotify: reproducir o pausar").
+fn match_bonus(title: &str, typed: &str) -> u32 {
+    let tier = match_tier(title, typed);
+    if tier == 0 {
+        return 0;
+    }
+    let (t, n) = (
+        typed.chars().count() as u32,
+        title.chars().count().max(1) as u32,
+    );
+    tier * MATCH_STEP + 200 * t.min(n) / n
+}
+
+/// Minúsculas y sin tildes, para comparar títulos con lo escrito.
+fn fold(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' | 'Á' | 'À' | 'Ä' | 'Â' => 'a',
+            'é' | 'è' | 'ë' | 'ê' | 'É' | 'È' | 'Ë' | 'Ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' | 'Í' | 'Ì' | 'Ï' | 'Î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'Ó' | 'Ò' | 'Ö' | 'Ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' | 'Ú' | 'Ù' | 'Ü' | 'Û' => 'u',
+            c => c.to_lowercase().next().unwrap_or(c),
+        })
+        .collect()
+}
+
+/// Nombre de la acción principal ("Abrir", "Copiar"...).
+pub fn label_of(item: &ResultItem) -> &'static str {
+    item.primary_label.unwrap_or(match item.action {
+        Action::Open(_) => "Abrir",
+        Action::Copy(_) => "Copiar",
+        Action::Paste(_) => "Pegar",
+        Action::Custom(_) => "Ejecutar",
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grupos_de_coincidencia() {
+        assert_eq!(match_tier("notas", "notas"), 4);
+        assert_eq!(match_tier("spotify", "spo"), 3);
+        assert_eq!(match_tier("spotify: reproducir o pausar", "spo"), 3);
+        assert_eq!(match_tier("visual studio code", "vis stu"), 3);
+        assert_eq!(match_tier("visual studio code", "code"), 2);
+        assert_eq!(match_tier("spotify", "tify"), 1);
+        assert_eq!(match_tier("intel driver & support assistant", "spo"), 0);
+        assert_eq!(match_tier("elegir color", "spo"), 0);
+    }
+
+    #[test]
+    fn lo_que_empieza_va_primero_aunque_se_use_menos() {
+        let base = score::FUZZY_BASE;
+        // "Notas" muy usada (450 de uso) y coincidiendo salteado contra
+        // "Spotify" sin usar: Spotify va primero.
+        let notas = base + 60 + match_bonus("notas", "spo") + 450;
+        let spotify = base + 40 + match_bonus("spotify", "spo");
+        assert!(spotify > notas);
+        // Entre dos que empiezan igual, el nombre corto gana si se usan igual.
+        assert!(match_bonus("spotify", "spo") > match_bonus("spotify: reproducir o pausar", "spo"));
+    }
+}

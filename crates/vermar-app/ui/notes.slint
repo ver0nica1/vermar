@@ -1,0 +1,2589 @@
+// Ventana de notas (como Raycast Notes). Se crea al abrirla y se destruye al
+// cerrarla (ver notes.rs): mientras no se usa no gasta memoria.
+//
+// El editor es una lista de bloques (párrafos, títulos, listas, citas,
+// código, separadores e imágenes). El bloque donde está el cursor muestra su
+// Markdown para editarlo; los demás se ven con formato.
+
+import { Theme, Keycap, ActionIcon, ThemedScrollbar } from "common.slint";
+
+// Un pedazo resaltado o con color: dónde está en el texto que se edita
+// (start..end) y en el que se ve con formato (view-start..view-end).
+export struct MarkSpan {
+    start: int,
+    end: int,
+    view-start: int,
+    view-end: int,
+    tint: color,
+}
+
+// Un bloque de la nota. Lo arma Rust (notes.rs).
+export struct NoteBlock {
+    // p, h1, h2, h3, bullet, number, task, quote, code, divider, image
+    kind: string,
+    // El Markdown del bloque, sin la marca de bloque (lo que se edita).
+    text: string,
+    // El mismo texto con formato, para cuando no se edita.
+    rendered: styled-text,
+    indent: int,
+    // Número de un elemento de lista numerada.
+    number: int,
+    checked: bool,
+    image: image,
+    has-image: bool,
+    // "Bajando la imagen…" o "No se encontró…" mientras no hay imagen.
+    image-note: string,
+    // Lenguaje de un bloque de código ("Auto", "Rust"…).
+    lang-label: string,
+    // Lo que se ve sin formato (para ubicar el resaltador cuando no se edita).
+    view-text: string,
+    // Resaltador (detrás del texto) y color de letra (mientras se escribe en líneas con enlace).
+    highlights: [MarkSpan],
+    colors: [MarkSpan],
+    // Si tiene enlace Markdown `[texto](url)` se muestra crudo al editar para poder cambiar la URL.
+    has-link: bool,
+}
+
+
+// Un lenguaje del selector de los bloques de código.
+export struct LangRow {
+    id: string,
+    label: string,
+}
+
+// Una nota en el buscador (Ctrl+P).
+export struct NoteRow {
+    title: string,
+    subtitle: string,
+    pinned: bool,
+    current: bool,
+}
+
+// Una acción del panel Ctrl+K (estilo Raycast).
+export struct NoteAction {
+    label: string,
+    icon: string,
+    keys: [string],
+    separator-before: bool,
+    destructive: bool,
+}
+
+// La letra que aparece sobre un botón al apretar Alt (como en Word).
+component KeyTip inherits Rectangle {
+    in property <string> text;
+    width: max(16px, tip-label.preferred-width + 8px);
+    height: 16px;
+    border-radius: 4px;
+    background: Theme.text;
+    drop-shadow-blur: 4px;
+    drop-shadow-color: Theme.shadow-subtle;
+    tip-label := Text {
+        text: root.text;
+        font-size: 10.5px;
+        font-weight: 700;
+        color: Theme.background;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Botón de ícono de la barra de título y de la barra de formato.
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> bold;
+    in property <bool> italic;
+    in property <bool> strike;
+    in property <bool> underline;
+    in property <bool> on;
+    in property <length> size: 30px;
+    // Una ✕ fina (cerrar, como la de Raycast) en vez del ícono.
+    in property <bool> cross;
+    // Letra para Alt (como Word) y si se ve ahora.
+    in property <string> tip;
+    in property <bool> show-tip;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: 8px;
+    background: area.pressed ? Theme.text.with-alpha(0.12)
+        : on ? Theme.text.with-alpha(0.09)
+        : area.has-hover ? Theme.text.with-alpha(0.07) : transparent;
+    if root.label == "" && !root.cross: Image {
+        width: 17px;
+        height: 17px;
+        source: root.icon;
+        colorize: root.on ? Theme.text : Theme.dim;
+    }
+    if root.cross: Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M 1 1 L 11 11 M 11 1 L 1 11";
+        stroke: area.has-hover ? Theme.text : Theme.dim;
+        stroke-width: 1.6px;
+    }
+    if root.label != "": Text {
+        text: root.label;
+        font-size: 14px;
+        font-weight: root.bold ? 700 : 500;
+        font-italic: root.italic;
+        color: root.on ? Theme.accent : Theme.dim;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    // Tachado y subrayado dibujados (la fuente no los trae como estilo).
+    if root.strike: Rectangle {
+        width: 12px;
+        height: 1.5px;
+        background: root.on ? Theme.accent : Theme.dim;
+    }
+    if root.underline: Rectangle {
+        y: parent.height / 2 + 8px;
+        width: 10px;
+        height: 1.5px;
+        background: root.on ? Theme.accent : Theme.dim;
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+    if root.show-tip && root.tip != "": KeyTip {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height + 7px;
+        text: root.tip;
+    }
+}
+
+// La flechita de un botón con menú.
+component Chevron inherits Path {
+    in property <color> tint: Theme.faint;
+    width: 7px;
+    height: 4.5px;
+    viewbox-width: 8;
+    viewbox-height: 5;
+    commands: "M 0.8 0.8 L 4 4.1 L 7.2 0.8";
+    stroke: root.tint;
+    stroke-width: 1.35px;
+}
+
+// Un botón de la barra de formato: ícono o letra, con flechita si abre un menú.
+component ToolButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> bold;
+    in property <bool> italic;
+    in property <bool> chevron;
+    in property <bool> on;
+    in property <bool> open;
+    in property <string> tip;
+    in property <bool> show-tip;
+    // Una rayita de color debajo (el botón de color muestra el último usado).
+    in property <bool> has-bar;
+    in property <color> bar;
+    // El cursor de texto "I" (el botón de formato de Raycast).
+    in property <bool> ibeam;
+    callback clicked();
+    property <bool> lit: root.on || root.open || area.has-hover;
+    height: 28px;
+    width: root.chevron ? 36px : 28px;
+    border-radius: 7px;
+    background: area.pressed ? Theme.text.with-alpha(0.13)
+        : root.open ? Theme.selected
+        : root.on ? Theme.text.with-alpha(0.09)
+        : area.has-hover ? Theme.soft : transparent;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 4px;
+        VerticalLayout {
+            alignment: center;
+            if root.label == "" && !root.ibeam: Image {
+                width: 15.5px;
+                height: 15.5px;
+                source: root.icon;
+                colorize: root.lit ? Theme.text : Theme.dim;
+            }
+            if root.ibeam: Path {
+                width: 9px;
+                height: 14px;
+                viewbox-width: 10;
+                viewbox-height: 16;
+                commands: "M 1.5 1 Q 5 1 5 3.5 L 5 12.5 Q 5 15 1.5 15 M 8.5 1 Q 5 1 5 3.5 M 5 12.5 Q 5 15 8.5 15";
+                stroke: root.lit ? Theme.text : Theme.dim;
+                stroke-width: 1.45px;
+            }
+            if root.label != "" && !root.has-bar: Text {
+                text: root.label;
+                font-size: 14.5px;
+                font-weight: root.bold ? 600 : 500;
+                font-italic: root.italic;
+                color: root.lit ? Theme.text : Theme.dim;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if root.label != "" && root.has-bar: VerticalLayout {
+                alignment: center;
+                spacing: 1px;
+                Text {
+                    text: root.label;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    height: 13px;
+                    color: root.lit ? Theme.text : Theme.dim;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 12px;
+                        height: 2px;
+                        border-radius: 1px;
+                        background: root.bar;
+                    }
+                }
+            }
+        }
+        if root.chevron: VerticalLayout {
+            alignment: center;
+            Chevron {
+                tint: root.lit ? Theme.dim : Theme.faint;
+            }
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+    if root.show-tip && root.tip != "": KeyTip {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - self.height + 7px;
+        text: root.tip;
+    }
+}
+
+// Una opción de un menú de la barra (estilo Raycast: ícono/símbolo, nombre y atajo).
+component MenuItem inherits Rectangle {
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <string> label;
+    in property <length> label-size: 13px;
+    in property <int> label-weight: 400;
+    in property <[string]> keys;
+    in property <string> tip;
+    in property <bool> show-tip;
+    in property <bool> on;
+    // Símbolo a la izquierda (como en Raycast): "B" en negrita, "I" en
+    // cursiva, "S" tachada, "U" subrayada, "H1"…
+    in property <string> glyph;
+    in property <bool> glyph-bold;
+    in property <bool> glyph-italic;
+    in property <bool> glyph-strike;
+    in property <bool> glyph-underline;
+    callback clicked();
+    height: 34px;
+    border-radius: 7px;
+    background: area.has-hover ? Theme.selected : root.on ? Theme.text.with-alpha(0.06) : transparent;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        if root.show-tip: VerticalLayout {
+            alignment: center;
+            KeyTip {
+                text: root.tip;
+            }
+        }
+        if root.has-icon: VerticalLayout {
+            alignment: center;
+            Image {
+                width: 15px;
+                height: 15px;
+                source: root.icon;
+                colorize: area.has-hover || root.on ? Theme.text : Theme.dim;
+            }
+        }
+        if root.glyph != "": Rectangle {
+            width: 18px;
+            Text {
+                text: root.glyph;
+                font-size: root.glyph.character-count > 1 ? 11.5px : 14.5px;
+                font-weight: root.glyph-bold ? 700 : 500;
+                font-italic: root.glyph-italic;
+                color: area.has-hover || root.on ? Theme.text : Theme.dim;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if root.glyph-strike: Rectangle {
+                width: 11px;
+                height: 1.4px;
+                background: area.has-hover || root.on ? Theme.text : Theme.dim;
+            }
+            if root.glyph-underline: Rectangle {
+                y: parent.height / 2 + 7px;
+                width: 10px;
+                height: 1.4px;
+                background: area.has-hover || root.on ? Theme.text : Theme.dim;
+            }
+        }
+        Text {
+            text: root.label;
+            font-size: root.label-size;
+            font-weight: area.has-hover ? 500 : root.label-weight;
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            for key in root.keys: VerticalLayout {
+                alignment: center;
+                Keycap {
+                    text: key;
+                }
+            }
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// Ficha de color o resaltador (estilo Raycast: "A" teñida o recuadro marcador).
+component ColorChip inherits Rectangle {
+    in property <color> tint;
+    in property <bool> highlight-mode;
+    in property <bool> none;
+    in property <string> tip;
+    in property <bool> show-tip;
+    callback clicked();
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    background: root.none ? (area.has-hover ? Theme.selected : Theme.text.with-alpha(0.05))
+        : root.highlight-mode ? (area.has-hover ? root.tint.brighter(0.15) : root.tint)
+        : (area.has-hover ? root.tint.with-alpha(0.24) : root.tint.with-alpha(0.12));
+    border-width: 1px;
+    border-color: area.has-hover ? Theme.text.with-alpha(0.45)
+        : root.none ? Theme.text.with-alpha(0.14)
+        : root.highlight-mode ? Theme.text.with-alpha(0.12)
+        : root.tint.with-alpha(0.32);
+    if !root.none: Text {
+        text: "A";
+        font-size: 12.5px;
+        font-weight: 600;
+        color: root.highlight-mode ? Theme.text : root.tint;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.none && !root.highlight-mode: Text {
+        text: "A";
+        font-size: 12.5px;
+        font-weight: 500;
+        color: Theme.dim;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.none && root.highlight-mode: Path {
+        width: 11px;
+        height: 11px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M 1.5 10.5 L 10.5 1.5";
+        stroke: Theme.faint;
+        stroke-width: 1.5px;
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+    if root.show-tip && root.tip != "": KeyTip {
+        x: parent.width - self.width + 3px;
+        y: parent.height - self.height + 3px;
+        text: root.tip;
+    }
+}
+
+export component NotesWindow inherits Window {
+    // En la barra de tareas: "Compras — Notas".
+    title: root.note-title == "" ? "Notas" : root.note-title + " — Notas";
+    no-frame: true;
+    always-on-top: root.on-top;
+    // Como Raycast: se puede ensanchar, pero no angostar tanto que la barra
+    // de formato (y el ⊗) dejen de caber.
+    min-width: 400px;
+    min-height: 150px;
+    // Semitransparente y en degradado: detrás se ve el desenfoque de Windows,
+    // como en Raycast.
+    background: Theme.window-background;
+    default-font-size: 14px;
+    icon: @image-url("icons/vermar-app-64.png");
+
+    // --- Datos que pone Rust ---
+    in property <[NoteBlock]> blocks;
+    in property <string> note-title;
+    in property <string> chars;
+    in property <bool> on-top: true;
+    in property <bool> show-toolbar: false;
+    // Tipo del bloque donde está el cursor (marca el botón en la barra de formato).
+    in property <string> active-kind: "p";
+    in property <[NoteRow]> note-rows;
+    in property <string> browse-hint;
+    in property <[NoteAction]> actions;
+    // Aviso corto abajo (p. ej. "Copiado"). Lo borra Rust.
+    in property <string> toast;
+    // Lenguajes del selector de los bloques de código (filtrados por Rust).
+    in property <[LangRow]> lang-rows;
+
+    // --- Estado compartido con Rust ---
+    in-out property <int> active: 0;
+    // Pedidos de foco: Rust pone el bloque y la selección y suma 1 a la serie.
+    in-out property <int> focus-index: 0;
+    in-out property <int> focus-anchor: 0;
+    in-out property <int> focus-cursor: 0;
+    in-out property <int> focus-serial: 0;
+    in-out property <bool> focus-pending: false;
+    // Botones de la barra de formato: el bloque activo le pasa su selección a Rust.
+    in-out property <string> format-kind;
+    in-out property <int> format-serial: 0;
+    // Ctrl+A dos veces: toda la nota seleccionada.
+    in-out property <bool> all-selected: false;
+    in-out property <bool> browse-open: false;
+    in-out property <int> browse-selected: 0;
+    in-out property <bool> actions-open: false;
+    in-out property <int> action-selected: 0;
+    // Alt (como en Word): se ven las letras de los botones; una letra los usa.
+    in-out property <bool> keytips: false;
+    // Menú de la barra abierto: "heading", "format", "list", "color" o "".
+    in-out property <string> menu-open;
+    // El último color usado (la rayita del botón de color).
+    in-out property <string> last-color: "rojo";
+    // Selector de lenguaje de un bloque de código.
+    in-out property <bool> lang-open: false;
+    in-out property <int> lang-block: 0;
+    in-out property <int> lang-selected: 0;
+    property <length> lang-y;
+    // Alt apretada sola (sin otra tecla): al soltarla se muestran las letras.
+    property <bool> alt-tap: false;
+
+    // --- Eventos para Rust ---
+    callback edited(int, string, int);
+    callback focused(int);
+    // Devuelven true si Rust se encargó de la tecla.
+    callback enter(int, string, int, int) -> bool;
+    callback backspace(int, string, int, int) -> bool;
+    callback delete-forward(int, string, int, int) -> bool;
+    callback go-right(int, string, int) -> bool;
+    callback paste(int, string, int, int) -> bool;
+    callback select-all(int, string, int, int) -> bool;
+    callback indent(int, int, string, int, int);
+    callback go-up(int);
+    callback go-down(int);
+    callback go-left(int);
+    callback format(int, string, string, int, int);
+    callback undo(int, int, int);
+    callback redo(int, int, int);
+    callback toggle-task(int);
+    callback set-lang(int, string);
+    callback copy-code(int);
+    callback lang-filter-edited(string);
+    callback link-clicked(string);
+    callback click-empty();
+    callback start-drag();
+    callback start-resize(int);
+    callback close-window();
+    callback new-note();
+    callback toggle-toolbar();
+    callback copy-all();
+    callback cut-all();
+    callback clear-all();
+    callback browse-opened();
+    callback browse-filter-edited(string);
+    callback browse-activate(int);
+    callback browse-pin(int);
+    callback browse-delete(int);
+    callback actions-opened();
+    callback actions-filter-edited(string);
+    callback run-action(int);
+    callback pin-current();
+    callback wants-height(length);
+
+    // Alto que necesita la nota entera (Rust ajusta la ventana si está en
+    // "alto automático"). Con un panel abierto pide lugar para el panel.
+    property <length> header-h: 48px;
+    property <length> toolbar-h: root.show-toolbar || root.keytips ? 46px : 0px;
+    // Sin pie (como Raycast): el aviso corto flota sobre la barra de formato.
+    property <length> footer-h: 0px;
+    out property <length> desired-height: root.header-h + root.toolbar-h + root.footer-h
+        + max(root.browse-open || root.actions-open ? 380px : root.menu-open != "" ? 220px : 0px,
+            blocks-layout.preferred-height + 6px);
+    changed desired-height => {
+        root.wants-height(self.desired-height);
+    }
+
+    // Pone el foco en el bloque `index` con la selección dada (en bytes).
+    public function focus-block(index: int, anchor: int, cursor: int) {
+        root.focus-index = index;
+        root.focus-anchor = anchor;
+        root.focus-cursor = cursor;
+        root.focus-pending = true;
+        root.focus-serial += 1;
+    }
+
+    public function open-browse-panel() {
+        root.actions-open = false;
+        root.all-selected = false;
+        root.browse-selected = 0;
+        browse-filter.text = "";
+        root.browse-open = true;
+        root.browse-opened();
+        browse-filter.focus();
+    }
+
+    public function close-panels() {
+        root.menu-open = "";
+        root.keytips = false;
+        if (root.lang-open) {
+            root.close-lang();
+            return;
+        }
+        if (root.browse-open || root.actions-open) {
+            root.browse-open = false;
+            root.actions-open = false;
+            root.focus-block(root.active, -1, -1);
+        }
+    }
+
+    public function open-actions-panel() {
+        root.browse-open = false;
+        root.all-selected = false;
+        root.action-selected = 0;
+        actions-filter.text = "";
+        actions-flick.content-y = 0;
+        root.actions-open = true;
+        root.actions-opened();
+        actions-filter.focus();
+    }
+
+    // Mantiene a la vista la línea del cursor (en coordenadas del contenido).
+    function keep-visible(top: length, bottom: length) {
+        if (top + flick.content-y < 0) {
+            flick.content-y = -top;
+        } else if (bottom + flick.content-y > flick.height) {
+            flick.content-y = min(0px, flick.height - bottom);
+        }
+    }
+
+    function tool(kind: string) {
+        root.format-kind = kind;
+        root.format-serial += 1;
+    }
+
+    // Una opción de un menú (o su letra): se aplica y se cierra todo.
+    function pick(kind: string) {
+        root.menu-open = "";
+        root.keytips = false;
+        root.tool(kind);
+    }
+
+    function pick-text-color(id: string) {
+        if (id != "") {
+            root.last-color = id;
+        }
+        root.pick("color:" + id);
+    }
+
+    function pick-highlight(id: string) {
+        if (id != "") {
+            root.last-color = id;
+        }
+        root.pick("ucolor:" + id);
+    }
+
+    function toggle-menu(name: string) {
+        root.menu-open = root.menu-open == name ? "" : name;
+    }
+
+    // Una letra con Alt: arriba, los botones; con un menú abierto, sus opciones.
+    function keytip(k: string) {
+        if (root.menu-open == "") {
+            if (k == "t") {
+                root.menu-open = "heading";
+            } else if (k == "f") {
+                root.menu-open = "format";
+            } else if (k == "l") {
+                root.menu-open = "list";
+            } else if (k == "a") {
+                root.menu-open = "color";
+            } else if (k == "e") {
+                root.pick("link");
+            } else if (k == "i") {
+                root.pick("image");
+            } else if (k == "c") {
+                root.pick("code");
+            } else if (k == "b") {
+                root.pick("codeblock");
+            } else if (k == "q") {
+                root.pick("quote");
+            } else if (k == "k") {
+                root.keytips = false;
+                root.open-actions-panel();
+            } else if (k == "p") {
+                root.keytips = false;
+                root.open-browse-panel();
+            } else if (k == "n") {
+                root.keytips = false;
+                root.new-note();
+            }
+        } else if (root.menu-open == "heading") {
+            if (k == "1") {
+                root.pick("h1");
+            } else if (k == "2") {
+                root.pick("h2");
+            } else if (k == "3") {
+                root.pick("h3");
+            } else if (k == "0" || k == "n") {
+                root.pick("p");
+            }
+        } else if (root.menu-open == "format") {
+            if (k == "n") {
+                root.pick("bold");
+            } else if (k == "k") {
+                root.pick("italic");
+            } else if (k == "s") {
+                root.pick("underline");
+            } else if (k == "t") {
+                root.pick("strike");
+            } else if (k == "c") {
+                root.pick("code");
+            }
+        } else if (root.menu-open == "list") {
+            if (k == "n") {
+                root.pick("number");
+            } else if (k == "v") {
+                root.pick("bullet");
+            } else if (k == "t") {
+                root.pick("task");
+            }
+        } else if (root.menu-open == "color") {
+            // Letras: color de la letra. Números: resaltador.
+            if (k == "q") {
+                root.pick-text-color("");
+            } else if (k == "r") {
+                root.pick-text-color("rojo");
+            } else if (k == "o") {
+                root.pick-text-color("naranja");
+            } else if (k == "a") {
+                root.pick-text-color("amarillo");
+            } else if (k == "v") {
+                root.pick-text-color("verde");
+            } else if (k == "z") {
+                root.pick-text-color("azul");
+            } else if (k == "m") {
+                root.pick-text-color("morado");
+            } else if (k == "s") {
+                root.pick-text-color("rosa");
+            } else if (k == "g") {
+                root.pick-text-color("gris");
+            } else if (k == "0") {
+                root.pick-highlight("");
+            } else if (k == "1") {
+                root.pick-highlight("rojo");
+            } else if (k == "2") {
+                root.pick-highlight("naranja");
+            } else if (k == "3") {
+                root.pick-highlight("amarillo");
+            } else if (k == "4") {
+                root.pick-highlight("verde");
+            } else if (k == "5") {
+                root.pick-highlight("azul");
+            } else if (k == "6") {
+                root.pick-highlight("morado");
+            } else if (k == "7") {
+                root.pick-highlight("rosa");
+            } else if (k == "8") {
+                root.pick-highlight("gris");
+            }
+        }
+    }
+
+    // Tono de un color en el tema (el mismo que usa Rust al mostrar la nota).
+    // Tono del resaltador en el tema (el mismo que usa Rust).
+    function highlight-of(id: string) -> color {
+        if (Theme.is-dark) {
+            return id == "rojo" ? #ff6b6b50 : id == "naranja" ? #ffa94d5a : id == "verde" ? #69db7c50
+                : id == "azul" ? #4dabf755 : id == "morado" ? #b197fc5a : id == "rosa" ? #f783ac55
+                : id == "gris" ? #adb5bd4b : #ffd43b5f;
+        }
+        return id == "rojo" ? #ffc9c9 : id == "naranja" ? #ffd8a8 : id == "verde" ? #b2f2bb
+            : id == "azul" ? #a5d8ff : id == "morado" ? #d0bfff : id == "rosa" ? #fcc2d7
+            : id == "gris" ? #dee2e6 : #ffec99;
+    }
+
+    function color-of(id: string) -> color {
+        if (Theme.is-dark) {
+            return id == "rojo" ? #ff6b6b : id == "naranja" ? #ffa94d : id == "amarillo" ? #ffd43b
+                : id == "verde" ? #69db7c : id == "azul" ? #4dabf7 : id == "morado" ? #b197fc
+                : id == "rosa" ? #f783ac : #adb5bd;
+        }
+        return id == "rojo" ? #d62828 : id == "naranja" ? #d9480f : id == "amarillo" ? #a07800
+            : id == "verde" ? #2b8a3e : id == "azul" ? #1864ab : id == "morado" ? #6741d9
+            : id == "rosa" ? #c2255c : #6c757d;
+    }
+
+    // Selector de lenguaje de un bloque de código.
+    function open-lang(i: int, y: length) {
+        root.menu-open = "";
+        root.keytips = false;
+        root.lang-block = i;
+        root.lang-y = y;
+        root.lang-selected = 0;
+        lang-filter.text = "";
+        root.lang-filter-edited("");
+        root.lang-open = true;
+        lang-list.content-y = 0;
+        lang-filter.focus();
+    }
+
+    function close-lang() {
+        root.lang-open = false;
+        root.focus-block(root.lang-block, -1, -1);
+    }
+
+    function choose-lang(j: int) {
+        if (j >= 0 && j < root.lang-rows.length) {
+            root.set-lang(root.lang-block, root.lang-rows[j].id);
+        }
+        root.close-lang();
+    }
+
+    function move-list(delta: int, count: int) -> int {
+        return Math.clamp(delta, 0, Math.max(0, count - 1));
+    }
+
+    keys := FocusScope {
+        // Alt sola (apretar y soltar): se ven las letras de los botones.
+        capture-key-released(event) => {
+            if (event.text == Key.Alt && root.alt-tap) {
+                root.alt-tap = false;
+                if (!root.browse-open && !root.actions-open && !root.lang-open) {
+                    root.keytips = !root.keytips;
+                    root.menu-open = "";
+                }
+                return accept;
+            }
+            return reject;
+        }
+        // Teclas de toda la ventana; las del editor las ve cada bloque.
+        capture-key-pressed(event) => {
+            if (event.text == Key.Alt) {
+                root.alt-tap = !event.modifiers.control;
+                return accept;
+            }
+            root.alt-tap = false;
+            if (root.lang-open) {
+                if (event.text == Key.Escape) {
+                    root.close-lang();
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.lang-selected = root.move-list(root.lang-selected + 1, root.lang-rows.length);
+                    lang-list.content-y = min(0px, max(lang-list.content-y, lang-list.height - (root.lang-selected + 1) * 32px));
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.lang-selected = root.move-list(root.lang-selected - 1, root.lang-rows.length);
+                    lang-list.content-y = min(0px, max(lang-list.content-y, -root.lang-selected * 32px));
+                    lang-list.content-y = min(lang-list.content-y, -root.lang-selected * 32px + lang-list.height - 32px);
+                    lang-list.content-y = min(0px, lang-list.content-y);
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    root.choose-lang(root.lang-selected);
+                    return accept;
+                }
+                return reject;
+            }
+            // Alt + letra (sin soltar Alt): directo a esa letra.
+            if (event.modifiers.alt && !event.modifiers.control && !root.keytips
+                && !root.browse-open && !root.actions-open && event.text.character-count == 1) {
+                root.keytips = true;
+                root.menu-open = "";
+                root.keytip(event.text.to-lowercase());
+                return accept;
+            }
+            if (root.keytips) {
+                if (event.text == Key.Escape) {
+                    if (root.menu-open != "") {
+                        root.menu-open = "";
+                    } else {
+                        root.keytips = false;
+                    }
+                    return accept;
+                }
+                if (event.text == Key.Shift || event.text == Key.Control) {
+                    return accept;
+                }
+                root.keytip(event.text.to-lowercase());
+                return accept;
+            }
+            if (root.menu-open != "" && event.text == Key.Escape) {
+                root.menu-open = "";
+                return accept;
+            }
+            if (root.browse-open) {
+                if (event.text == Key.Escape) {
+                    root.close-panels();
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.browse-selected = root.move-list(root.browse-selected + 1, root.note-rows.length);
+                    browse-list.content-y = min(0px, max(browse-list.content-y, browse-list.height - (root.browse-selected + 1) * 50px));
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.browse-selected = root.move-list(root.browse-selected - 1, root.note-rows.length);
+                    browse-list.content-y = max(browse-list.content-y, -root.browse-selected * 50px);
+                    browse-list.content-y = min(browse-list.content-y, -root.browse-selected * 50px + browse-list.height - 50px);
+                    browse-list.content-y = min(0px, browse-list.content-y);
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    root.browse-activate(root.browse-selected);
+                    return accept;
+                }
+                if (event.modifiers.control && event.modifiers.shift && (event.text == "p" || event.text == "P")) {
+                    root.browse-pin(root.browse-selected);
+                    return accept;
+                }
+                if (event.modifiers.control && event.modifiers.shift && (event.text == "d" || event.text == "D")) {
+                    root.browse-delete(root.browse-selected);
+                    return accept;
+                }
+                if (event.modifiers.control && (event.text == "p" || event.text == "P")) {
+                    root.close-panels();
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.actions-open) {
+                if (event.text == Key.Escape || (event.modifiers.control && (event.text == "k" || event.text == "K"))) {
+                    root.close-panels();
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.action-selected = root.move-list(root.action-selected + 1, root.actions.length);
+                    actions-flick.content-y = min(0px, max(actions-flick.content-y, actions-flick.height - (root.action-selected + 1) * 38px - 12px));
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.action-selected = root.move-list(root.action-selected - 1, root.actions.length);
+                    actions-flick.content-y = min(0px, max(actions-flick.content-y, -root.action-selected * 34px));
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    root.run-action(root.action-selected);
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.all-selected) {
+                if (event.modifiers.control && (event.text == "c" || event.text == "C")) {
+                    root.copy-all();
+                    return accept;
+                }
+                if (event.modifiers.control && (event.text == "x" || event.text == "X")) {
+                    root.cut-all();
+                    return accept;
+                }
+                if (event.text == Key.Backspace || event.text == Key.Delete) {
+                    root.clear-all();
+                    return accept;
+                }
+                if (event.modifiers.control && (event.text == "a" || event.text == "A")) {
+                    return accept;
+                }
+                // Cualquier otra tecla quita la selección y sigue su curso.
+                if (event.text != Key.Control && event.text != Key.Shift) {
+                    root.all-selected = false;
+                }
+                if (event.text == Key.Escape) {
+                    return accept;
+                }
+            }
+            if (event.text == Key.Escape) {
+                root.close-window();
+                return accept;
+            }
+            if (event.modifiers.control) {
+                if (event.modifiers.shift && (event.text == "p" || event.text == "P")) {
+                    root.pin-current();
+                    return accept;
+                }
+                if (event.text == "p" || event.text == "P") {
+                    root.open-browse-panel();
+                    return accept;
+                }
+                if (event.text == "k" || event.text == "K") {
+                    root.open-actions-panel();
+                    return accept;
+                }
+                if (event.text == "n" || event.text == "N") {
+                    root.new-note();
+                    return accept;
+                }
+                if (event.text == "w" || event.text == "W") {
+                    root.close-window();
+                    return accept;
+                }
+                if (event.modifiers.shift && (event.text == "c" || event.text == "C")) {
+                    root.copy-all();
+                    return accept;
+                }
+                if (event.modifiers.shift && (event.text == "t" || event.text == "T")) {
+                    root.toggle-toolbar();
+                    return accept;
+                }
+                if (event.text == "z" || event.text == "Z") {
+                    if (event.modifiers.shift) {
+                        root.redo(root.active, 0, 0);
+                    } else {
+                        root.undo(root.active, 0, 0);
+                    }
+                    return accept;
+                }
+                if (!event.modifiers.shift && (event.text == "y" || event.text == "Y")) {
+                    root.redo(root.active, 0, 0);
+                    return accept;
+                }
+            }
+            return reject;
+        }
+
+        // --- Barra de título: se arrastra para mover la ventana ---
+        header := Rectangle {
+            y: 0px;
+            height: root.header-h;
+            TouchArea {
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                        root.start-drag();
+                    }
+                }
+                double-clicked => {
+                    root.close-panels();
+                }
+            }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 2px;
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: 2px;
+                    alignment: start;
+                    width: 96px;
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("icons/more.svg");
+                        tip: "K";
+                        show-tip: root.keytips && root.menu-open == "";
+                        on: root.actions-open;
+                        clicked => {
+                            if (root.actions-open) {
+                                root.close-panels();
+                            } else {
+                                root.open-actions-panel();
+                            }
+                        }
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("icons/notes-list.svg");
+                        tip: "P";
+                        show-tip: root.keytips && root.menu-open == "";
+                        on: root.browse-open;
+                        clicked => {
+                            if (root.browse-open) {
+                                root.close-panels();
+                            } else {
+                                root.open-browse-panel();
+                            }
+                        }
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("icons/plus.svg");
+                        tip: "N";
+                        show-tip: root.keytips && root.menu-open == "";
+                        clicked => {
+                            root.new-note();
+                        }
+                    }
+                }
+                Text {
+                    text: root.note-title == "" ? "Sin título" : root.note-title;
+                    font-size: 13.5px;
+                    font-weight: 500;
+                    color: Theme.faint;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                HorizontalLayout {
+                    width: 96px;
+                    alignment: end;
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        cross: true;
+                        clicked => {
+                            root.close-window();
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- La nota ---
+        flick := Flickable {
+            y: root.header-h;
+            height: root.height - root.header-h - root.toolbar-h - root.footer-h;
+            content-height: max(self.height, blocks-layout.preferred-height + 6px);
+            // Clic debajo del último bloque: seguir escribiendo al final.
+            TouchArea {
+                height: max(flick.height, blocks-layout.preferred-height + 6px);
+                mouse-cursor: text;
+                clicked => {
+                    root.click-empty();
+                }
+            }
+            blocks-layout := VerticalLayout {
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-top: 6px;
+                alignment: start;
+                for block[i] in root.blocks: blk := Rectangle {
+                    property <bool> is-active: root.active == i && ti.has-focus;
+                    property <bool> text-kind: block.kind != "divider" && block.kind != "image";
+                    // Sin etiquetas ni símbolos al editar: se ve el estilo real en vivo.
+                    property <bool> wysiwyg: self.text-kind && !block.has-link;
+                    property <bool> list: block.kind == "bullet" || block.kind == "number" || block.kind == "task";
+                    property <bool> code: block.kind == "code";
+                    property <length> font: block.kind == "h1" ? 24px
+                        : block.kind == "h2" ? 19.5px
+                        : block.kind == "h3" ? 16.5px
+                        : code ? 13.5px : 15px;
+                    property <length> line-h: font * 1.4;
+                    property <length> pad-top: block.kind == "h1" ? (i == 0 ? 2px : 12px)
+                        : block.kind == "h2" ? (i == 0 ? 2px : 9px)
+                        : block.kind == "h3" ? (i == 0 ? 2px : 6px)
+                        : code ? 36px : 3px;
+                    property <length> pad-bottom: code ? 9px : block.kind == "h1" ? 4px : 3px;
+                    property <length> pad-left: list ? block.indent * 24px + 26px
+                        : block.kind == "quote" ? 14px
+                        : code ? 12px : 0px;
+                    property <length> pad-right: code ? 12px : 0px;
+                    property <length> text-w: self.width - self.pad-left - self.pad-right;
+                    property <length> text-h: max(self.line-h,
+                        self.is-active || !self.text-kind ? max(ti.preferred-height, styled.preferred-height) : styled.preferred-height);
+                    property <length> image-w: block.has-image ? min(self.width, block.image.width * 1phx) : self.width;
+                    property <length> image-h: block.has-image && block.image.width > 0
+                        ? self.image-w * block.image.height / block.image.width : 64px;
+                    property <length> cursor-x: 0px;
+                    property <length> cursor-y: 0px;
+                    property <int> fserial: root.focus-serial;
+                    property <int> tserial: root.format-serial;
+                    height: block.kind == "divider" ? 22px
+                        : block.kind == "image" ? self.image-h + 10px
+                        : self.pad-top + self.text-h + self.pad-bottom;
+
+                    function take-focus() {
+                        if (root.focus-pending && root.focus-index == i) {
+                            root.focus-pending = false;
+                            if (ti.text != block.text) {
+                                ti.text = block.text;
+                            }
+                            ti.focus();
+                            if (root.focus-anchor >= 0) {
+                                ti.set-selection-offsets(root.focus-anchor, root.focus-cursor);
+                            }
+                        }
+                    }
+                    init => {
+                        self.take-focus();
+                    }
+                    // Rust cambió el texto (un formato, unir bloques…): el campo
+                    // lo toma (al escribir, Rust guarda el mismo texto y no pasa nada).
+                    property <string> src: block.text;
+                    changed src => {
+                        if (ti.text != block.text) {
+                            ti.text = block.text;
+                        }
+                    }
+                    changed fserial => {
+                        self.take-focus();
+                    }
+                    changed tserial => {
+                        if (self.is-active) {
+                            root.format(i, root.format-kind, ti.text, ti.anchor-position-byte-offset, ti.cursor-position-byte-offset);
+                        }
+                    }
+
+                    // Toda la nota seleccionada (Ctrl+A dos veces).
+                    if root.all-selected: Rectangle {
+                        x: -6px;
+                        width: parent.width + 12px;
+                        background: Theme.accent.with-alpha(0.16);
+                    }
+                    // Fondo del bloque de código.
+                    if code: Rectangle {
+                        y: 3px;
+                        height: parent.height - 6px;
+                        border-radius: 10px;
+                        background: Theme.text.with-alpha(0.045);
+                        border-width: 1px;
+                        border-color: Theme.line.with-alpha(0.35);
+                    }
+                    // Arriba a la derecha del código: el lenguaje (para los
+                    // colores) y copiar, como en Raycast.
+                    if code: Rectangle {
+                        property <length> pill-w: lang-txt.preferred-width + 30px;
+                        x: parent.width - self.width - 8px;
+                        y: 9px;
+                        width: self.pill-w + 30px;
+                        height: 24px;
+                        Rectangle {
+                            x: 0px;
+                            width: parent.pill-w;
+                            border-radius: 6px;
+                            background: lang-area.has-hover || (root.lang-open && root.lang-block == i)
+                                ? Theme.selected : Theme.text.with-alpha(0.05);
+                            lang-txt := Text {
+                                x: 9px;
+                                text: block.lang-label;
+                                font-size: 11.5px;
+                                color: Theme.dim;
+                                vertical-alignment: center;
+                            }
+                            Chevron {
+                                x: parent.width - self.width - 9px;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            lang-area := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.open-lang(i, blk.y + 36px);
+                                }
+                            }
+                        }
+                        IconButton {
+                            x: parent.pill-w + 4px;
+                            size: 24px;
+                            icon: @image-url("icons/clipboard.svg");
+                            clicked => {
+                                root.copy-code(i);
+                            }
+                        }
+                    }
+                    // Barra de la cita.
+                    if block.kind == "quote": Rectangle {
+                        x: 2px;
+                        y: blk.pad-top + 1px;
+                        width: 3px;
+                        height: blk.text-h - 2px;
+                        border-radius: 1.5px;
+                        background: Theme.accent.with-alpha(0.7);
+                    }
+                    // Viñeta: llena en los niveles pares, hueca en los impares.
+                    if block.kind == "bullet": Rectangle {
+                        x: block.indent * 24px + 9px;
+                        y: blk.pad-top + (blk.line-h - self.height) / 2;
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: Math.mod(block.indent, 2) == 0 ? Theme.dim : transparent;
+                        border-width: Math.mod(block.indent, 2) == 0 ? 0px : 1.3px;
+                        border-color: Theme.dim;
+                    }
+                    if block.kind == "number": Text {
+                        x: block.indent * 24px;
+                        y: blk.pad-top;
+                        width: 22px;
+                        height: blk.line-h;
+                        text: block.number + ".";
+                        font-size: 14px;
+                        color: Theme.dim;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                    if block.kind == "task": Rectangle {
+                        x: block.indent * 24px + 3px;
+                        y: blk.pad-top + (blk.line-h - self.height) / 2;
+                        width: 16px;
+                        height: 16px;
+                        border-radius: 4px;
+                        background: block.checked ? Theme.accent : check-area.has-hover ? Theme.selected : transparent;
+                        border-width: block.checked ? 0px : 1.5px;
+                        border-color: Theme.dim;
+                        if block.checked: Image {
+                            width: 12px;
+                            height: 12px;
+                            source: @image-url("icons/check.svg");
+                            colorize: white;
+                        }
+                        check-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.toggle-task(i);
+                            }
+                        }
+                    }
+                    if block.kind == "divider": Rectangle {
+                        y: 10px;
+                        height: 1.5px;
+                        background: blk.is-active ? Theme.accent : Theme.line;
+                    }
+                    if block.kind == "image": Rectangle {
+                        y: 5px;
+                        width: blk.image-w;
+                        height: blk.image-h;
+                        x: 0px;
+                        border-radius: 8px;
+                        clip: true;
+                        background: Theme.soft;
+                        if block.has-image: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: block.image;
+                            image-fit: contain;
+                        }
+                        if !block.has-image: Text {
+                            text: block.image-note;
+                            font-size: 12px;
+                            color: Theme.faint;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                ti.focus();
+                            }
+                        }
+                    }
+                    if block.kind == "image" && blk.is-active: Rectangle {
+                        y: 5px;
+                        width: blk.image-w;
+                        height: blk.image-h;
+                        border-radius: 8px;
+                        border-width: 2px;
+                        border-color: Theme.accent;
+                    }
+                    // Resaltador: un texto igual e invisible, con la parte
+                    // resaltada "seleccionada" y la selección del color del
+                    // resaltador; queda detrás de la letra, justo donde va.
+                    for h in block.highlights: TextInput {
+                        property <int> from: blk.is-active ? h.start : h.view-start;
+                        property <int> to: blk.is-active ? h.end : h.view-end;
+                        x: blk.pad-left;
+                        y: blk.pad-top;
+                        width: blk.text-w;
+                        height: blk.text-h;
+                        visible: blk.text-kind;
+                        text: blk.is-active ? ti.text : block.view-text;
+                        read-only: true;
+                        enabled: false;
+                        single-line: false;
+                        wrap: word-wrap;
+                        font-size: blk.font;
+                        font-weight: block.kind == "h1" || block.kind == "h2" || block.kind == "h3" ? 700 : 400;
+                        color: transparent;
+                        selection-background-color: h.tint;
+                        selection-foreground-color: transparent;
+                        text-cursor-width: 0px;
+                        init => {
+                            self.set-selection-offsets(self.from, self.to);
+                        }
+                        changed from => {
+                            self.set-selection-offsets(self.from, self.to);
+                        }
+                        changed to => {
+                            self.set-selection-offsets(self.from, self.to);
+                        }
+                        changed text => {
+                            self.set-selection-offsets(self.from, self.to);
+                        }
+                    }
+                    // El texto con formato: visible siempre en bloques sin enlace (WYSIWYG en vivo).
+                    styled := StyledText {
+                        x: blk.pad-left;
+                        y: blk.pad-top;
+                        width: blk.text-w;
+                        visible: blk.text-kind && (!blk.is-active || blk.wysiwyg);
+                        text: block.rendered;
+                        default-font-size: blk.font;
+                        default-font-family: blk.code ? "Consolas" : "";
+                        default-color: block.kind == "quote" ? Theme.dim
+                            : block.kind == "task" && block.checked ? Theme.faint : Theme.text;
+                        link-color: Theme.accent;
+                        link-clicked(link) => {
+                            root.link-clicked(link);
+                        }
+                    }
+                    // Texto de ayuda en una nota vacía o un título vacío.
+                    if blk.text-kind && block.text == ""
+                        && ((root.blocks.length == 1 && i == 0) || (blk.is-active && block.kind != "p")): Text {
+                        x: blk.pad-left;
+                        y: blk.pad-top;
+                        height: blk.line-h;
+                        text: root.blocks.length == 1 && block.kind == "p" ? "Empieza a escribir…"
+                            : block.kind == "h1" ? "Título 1"
+                            : block.kind == "h2" ? "Título 2"
+                            : block.kind == "h3" ? "Título 3"
+                            : block.kind == "code" ? "Código"
+                            : block.kind == "quote" ? "Cita"
+                            : "Lista";
+                        font-size: blk.font;
+                        font-weight: block.kind == "h1" || block.kind == "h2" || block.kind == "h3" ? 700 : 400;
+                        color: Theme.faint.with-alpha(0.75);
+                        vertical-alignment: center;
+                    }
+                    edit := FocusScope {
+                        x: blk.text-kind ? blk.pad-left : 0px;
+                        y: blk.text-kind ? blk.pad-top : 0px;
+                        width: blk.text-kind ? blk.text-w : 1px;
+                        height: blk.text-kind ? blk.text-h : 1px;
+                        capture-key-pressed(event) => {
+                            let a = ti.anchor-position-byte-offset;
+                            let c = ti.cursor-position-byte-offset;
+                            if (event.text == Key.Return && !event.modifiers.control) {
+                                if (root.enter(i, ti.text, a, c)) {
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            if (event.text == Key.Backspace && !event.modifiers.control) {
+                                if (root.backspace(i, ti.text, a, c)) {
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            if (event.text == Key.Delete && !event.modifiers.control) {
+                                if (root.delete-forward(i, ti.text, a, c)) {
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                            if (event.text == Key.Tab) {
+                                root.indent(i, event.modifiers.shift ? -1 : 1, ti.text, a, c);
+                                return accept;
+                            }
+                            if (!event.modifiers.shift && !event.modifiers.control) {
+                                if (event.text == Key.UpArrow && (!blk.text-kind || blk.cursor-y < blk.font * 0.6)) {
+                                    root.go-up(i);
+                                    return accept;
+                                }
+                                if (event.text == Key.DownArrow && (!blk.text-kind || blk.cursor-y + blk.font * 1.9 > ti.height)) {
+                                    root.go-down(i);
+                                    return accept;
+                                }
+                                if (event.text == Key.LeftArrow && a == c && c == 0) {
+                                    root.go-left(i);
+                                    return accept;
+                                }
+                                if (event.text == Key.RightArrow && a == c) {
+                                    if (root.go-right(i, ti.text, c)) {
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                            }
+                            if (event.modifiers.control && !event.modifiers.alt) {
+                                if (event.text == "z" || event.text == "Z") {
+                                    if (event.modifiers.shift) {
+                                        root.redo(i, a, c);
+                                    } else {
+                                        root.undo(i, a, c);
+                                    }
+                                    return accept;
+                                }
+                                if (!event.modifiers.shift && (event.text == "y" || event.text == "Y")) {
+                                    root.redo(i, a, c);
+                                    return accept;
+                                }
+                                if (event.text == "v" || event.text == "V") {
+                                    if (root.paste(i, ti.text, a, c)) {
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                                if (event.text == "a" || event.text == "A") {
+                                    if (root.select-all(i, ti.text, a, c)) {
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                                let kind = event.modifiers.shift
+                                    ? (event.text == "s" || event.text == "S" ? "strike"
+                                        : event.text == "e" || event.text == "E" ? "codeblock"
+                                        : event.text == "q" || event.text == "Q" ? "quote"
+                                        : event.text == "7" || event.text == "/" || event.text == "&" ? "number"
+                                        : event.text == "8" || event.text == "(" || event.text == "*" ? "bullet"
+                                        : event.text == "9" || event.text == ")" ? "task"
+                                        : "")
+                                    : (event.text == Key.Return ? "open-link"
+                                        : event.text == "b" || event.text == "B" ? "bold"
+                                        : event.text == "i" || event.text == "I" ? "italic"
+                                        : event.text == "u" || event.text == "U" ? "underline"
+                                        : event.text == "e" || event.text == "E" ? "code"
+                                        : event.text == "l" || event.text == "L" ? "link"
+                                        : event.text == "1" ? "h1"
+                                        : event.text == "2" ? "h2"
+                                        : event.text == "3" ? "h3"
+                                        : event.text == "0" ? "p"
+                                        : "");
+                                if (kind != "") {
+                                    root.format(i, kind, ti.text, a, c);
+                                    return accept;
+                                }
+                            }
+                            return reject;
+                        }
+                        ti := TextInput {
+                            text: block.text;
+                            read-only: !blk.text-kind;
+                            single-line: false;
+                            wrap: word-wrap;
+                            font-size: blk.font;
+                            font-weight: block.kind == "h1" || block.kind == "h2" || block.kind == "h3" ? 700 : 400;
+                            font-family: blk.code ? "Consolas" : "";
+                            color: (!blk.is-active || blk.wysiwyg) ? transparent
+                                : block.kind == "quote" ? Theme.dim
+                                : block.kind == "task" && block.checked ? Theme.faint : Theme.text;
+                            selection-background-color: blk.is-active ? Theme.accent.with-alpha(0.32) : transparent;
+                            selection-foreground-color: blk.wysiwyg ? transparent : self.color;
+                            text-cursor-width: blk.text-kind && !blk.wysiwyg ? 1.5px : 0px;
+                            edited => {
+                                root.edited(i, self.text, self.cursor-position-byte-offset);
+                            }
+                            cursor-position-changed(pos) => {
+                                blk.cursor-x = pos.x;
+                                blk.cursor-y = pos.y;
+                                if (self.has-focus) {
+                                    root.keep-visible(blk.y + edit.y + pos.y - 4px,
+                                        blk.y + edit.y + pos.y + blk.line-h + 8px);
+                                }
+                            }
+                            changed has-focus => {
+                                if (self.has-focus) {
+                                    root.active = i;
+                                    root.all-selected = false;
+                                    root.focused(i);
+                                }
+                            }
+                        }
+                        // Cursor nítido sobre el texto con formato en vivo (WYSIWYG).
+                        if blk.is-active && blk.wysiwyg && ti.anchor-position-byte-offset == ti.cursor-position-byte-offset: Rectangle {
+                            x: blk.cursor-x;
+                            y: blk.cursor-y + 1px;
+                            width: 1.5px;
+                            height: blk.font * 1.25;
+                            border-radius: 0.75px;
+                            background: Theme.text;
+                        }
+                        // Color de letra mientras se escribe en una línea con enlace Markdown.
+                        for m in block.colors: TextInput {
+                            property <int> from: m.start;
+                            property <int> to: m.end;
+                            width: ti.width;
+                            height: ti.height;
+                            visible: blk.is-active && !blk.wysiwyg;
+                            text: ti.text;
+                            read-only: true;
+                            enabled: false;
+                            single-line: false;
+                            wrap: word-wrap;
+                            font-size: ti.font-size;
+                            font-weight: ti.font-weight;
+                            color: transparent;
+                            selection-background-color: transparent;
+                            selection-foreground-color: m.tint;
+                            text-cursor-width: 0px;
+                            init => {
+                                self.set-selection-offsets(self.from, self.to);
+                            }
+                            changed from => {
+                                self.set-selection-offsets(self.from, self.to);
+                            }
+                            changed to => {
+                                self.set-selection-offsets(self.from, self.to);
+                            }
+                            changed text => {
+                                self.set-selection-offsets(self.from, self.to);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Barra de formato (botón "T" abajo, o Alt): centrada, con
+        // menús como la de Raycast. Siempre existe (los menús se ubican
+        // sobre sus botones); se ve con alto cuando está activa. ---
+        tool-bar := Rectangle {
+            y: root.height - root.footer-h - root.toolbar-h;
+            height: root.toolbar-h;
+            visible: root.toolbar-h > 0;
+            clip: true;
+            // Centrada matemáticamente en el espacio a la izquierda del divisor de ⊗ (estilo Raycast).
+            tool-row := HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: root.width - 44px;
+                height: parent.height;
+                alignment: center;
+                spacing: 3px;
+                padding-top: 9px;
+                padding-bottom: 9px;
+                h-btn := ToolButton {
+                    label: "H";
+                    chevron: true;
+                    on: root.active-kind == "h1" || root.active-kind == "h2" || root.active-kind == "h3";
+                    open: root.menu-open == "heading";
+                    tip: "T";
+                    show-tip: root.keytips && root.menu-open == "";
+                    clicked => {
+                        root.toggle-menu("heading");
+                    }
+                }
+                f-btn := ToolButton {
+                    ibeam: true;
+                    chevron: true;
+                    open: root.menu-open == "format";
+                    tip: "F";
+                    show-tip: root.keytips && root.menu-open == "";
+                    clicked => {
+                        root.toggle-menu("format");
+                    }
+                }
+                ToolButton {
+                    icon: @image-url("icons/link.svg");
+                    tip: "E";
+                    show-tip: root.keytips && root.menu-open == "";
+                    clicked => {
+                        root.pick("link");
+                    }
+                }
+                ToolButton {
+                    icon: @image-url("icons/image.svg");
+                    tip: "I";
+                    show-tip: root.keytips && root.menu-open == "";
+                    clicked => {
+                        root.pick("image");
+                    }
+                }
+                ToolButton {
+                    icon: @image-url("icons/code.svg");
+                    tip: "C";
+                    show-tip: root.keytips && root.menu-open == "";
+                    clicked => {
+                        root.pick("code");
+                    }
+                }
+                Rectangle {
+                    width: 10px;
+                    Rectangle {
+                        width: 1px;
+                        height: 15px;
+                        background: Theme.text.with-alpha(0.15);
+                    }
+                }
+                ToolButton {
+                    icon: @image-url("icons/code-block.svg");
+                    on: root.active-kind == "code";
+                    tip: "B";
+                    show-tip: root.keytips && root.menu-open == "";
+                    clicked => {
+                        root.pick("codeblock");
+                    }
+                }
+                ToolButton {
+                    icon: @image-url("icons/quote.svg");
+                    on: root.active-kind == "quote";
+                    tip: "Q";
+                    show-tip: root.keytips && root.menu-open == "";
+                    clicked => {
+                        root.pick("quote");
+                    }
+                }
+                Rectangle {
+                    width: 10px;
+                    Rectangle {
+                        width: 1px;
+                        height: 15px;
+                        background: Theme.text.with-alpha(0.15);
+                    }
+                }
+                l-btn := ToolButton {
+                    icon: root.active-kind == "number" ? @image-url("icons/list-number.svg")
+                        : root.active-kind == "task" ? @image-url("icons/list-task.svg")
+                        : @image-url("icons/list-bullet.svg");
+                    chevron: true;
+                    on: root.active-kind == "bullet" || root.active-kind == "number" || root.active-kind == "task";
+                    open: root.menu-open == "list";
+                    tip: "L";
+                    show-tip: root.keytips && root.menu-open == "";
+                    clicked => {
+                        root.toggle-menu("list");
+                    }
+                }
+                c-btn := ToolButton {
+                    label: "A";
+                    chevron: true;
+                    has-bar: true;
+                    bar: root.color-of(root.last-color);
+                    open: root.menu-open == "color";
+                    tip: "A";
+                    show-tip: root.keytips && root.menu-open == "";
+                    clicked => {
+                        root.toggle-menu("color");
+                    }
+                }
+            }
+        }
+
+        // --- Ocultar / mostrar la barra de formato (Ctrl+Shift+T) ---
+        // Divisor vertical fino + círculo relleno ⊗ estilo Raycast.
+        if root.toolbar-h > 0: Rectangle {
+            x: root.width - 44px;
+            y: root.height - root.toolbar-h + (root.toolbar-h - 15px) / 2;
+            width: 1px;
+            height: 15px;
+            background: Theme.text.with-alpha(0.15);
+        }
+        if root.toolbar-h > 0: Rectangle {
+            x: root.width - 36px;
+            y: root.height - root.toolbar-h + (root.toolbar-h - self.height) / 2;
+            width: 28px;
+            height: 28px;
+            border-radius: 7px;
+            background: hide-tb.pressed ? Theme.text.with-alpha(0.12)
+                : hide-tb.has-hover ? Theme.soft : transparent;
+            Image {
+                width: 16px;
+                height: 16px;
+                source: @image-url("icons/close-filled.svg");
+                colorize: hide-tb.has-hover ? Theme.text : Theme.dim;
+            }
+            hide-tb := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.toggle-toolbar();
+                }
+            }
+        }
+        if root.toolbar-h == 0: IconButton {
+            x: root.width - self.width - 12px;
+            y: root.height - self.height - 10px;
+            size: 28px;
+            label: "Aa";
+            clicked => {
+                root.toggle-toolbar();
+            }
+        }
+
+        // --- Aviso corto ("Copiado"…): una píldora que flota abajo ---
+        if root.toast != "": Rectangle {
+            width: toast-label.preferred-width + 28px;
+            height: 30px;
+            x: (root.width - self.width) / 2;
+            y: root.height - root.toolbar-h - self.height - 10px;
+            border-radius: 15px;
+            background: Theme.background.mix(Theme.text, 0.9);
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 14px;
+            drop-shadow-color: Theme.shadow-subtle;
+            toast-label := Text {
+                text: root.toast;
+                font-size: 12.5px;
+                color: Theme.text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        // --- Menús de la barra de formato ---
+        // Clic fuera de un menú: cerrarlo.
+        if root.menu-open != "": TouchArea {
+            clicked => {
+                root.menu-open = "";
+                root.keytips = false;
+            }
+        }
+        format-menu := Rectangle {
+            property <length> anchor: root.menu-open == "heading" ? tool-row.x + h-btn.x + h-btn.width / 2
+                : root.menu-open == "format" ? tool-row.x + f-btn.x + f-btn.width / 2
+                : root.menu-open == "list" ? tool-row.x + l-btn.x + l-btn.width / 2
+                : tool-row.x + c-btn.x + c-btn.width / 2;
+            visible: root.menu-open != "";
+            width: 272px;
+            height: root.menu-open == "heading" ? 156px
+                : root.menu-open == "format" ? 192px
+                : root.menu-open == "list" ? 120px : 126px;
+            x: Math.clamp(self.anchor - self.width / 2, 10px, root.width - self.width - 10px);
+            y: Math.max(4px, tool-bar.y - self.height - 6px);
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.text.with-alpha(0.14);
+            background: Theme.background.mix(Theme.text, 0.94);
+            drop-shadow-blur: 28px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.shadow-panel;
+            TouchArea { }
+            if root.menu-open == "heading": VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                MenuItem {
+                    glyph: "H1";
+                    label: "Título 1";
+                    keys: ["Ctrl", "1"];
+                    tip: "1";
+                    show-tip: root.keytips;
+                    on: root.active-kind == "h1";
+                    clicked => {
+                        root.pick("h1");
+                    }
+                }
+                MenuItem {
+                    glyph: "H2";
+                    label: "Título 2";
+                    keys: ["Ctrl", "2"];
+                    tip: "2";
+                    show-tip: root.keytips;
+                    on: root.active-kind == "h2";
+                    clicked => {
+                        root.pick("h2");
+                    }
+                }
+                MenuItem {
+                    glyph: "H3";
+                    label: "Título 3";
+                    keys: ["Ctrl", "3"];
+                    tip: "3";
+                    show-tip: root.keytips;
+                    on: root.active-kind == "h3";
+                    clicked => {
+                        root.pick("h3");
+                    }
+                }
+                MenuItem {
+                    glyph: "¶";
+                    label: "Texto normal";
+                    keys: ["Ctrl", "0"];
+                    tip: "N";
+                    show-tip: root.keytips;
+                    on: root.active-kind == "p";
+                    clicked => {
+                        root.pick("p");
+                    }
+                }
+            }
+            if root.menu-open == "format": VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                MenuItem {
+                    glyph: "B";
+                    glyph-bold: true;
+                    label: "Negrita";
+                    keys: ["Ctrl", "B"];
+                    tip: "N";
+                    show-tip: root.keytips;
+                    clicked => {
+                        root.pick("bold");
+                    }
+                }
+                MenuItem {
+                    glyph: "I";
+                    glyph-italic: true;
+                    label: "Cursiva";
+                    keys: ["Ctrl", "I"];
+                    tip: "K";
+                    show-tip: root.keytips;
+                    clicked => {
+                        root.pick("italic");
+                    }
+                }
+                MenuItem {
+                    glyph: "U";
+                    glyph-underline: true;
+                    label: "Subrayado";
+                    keys: ["Ctrl", "U"];
+                    tip: "S";
+                    show-tip: root.keytips;
+                    clicked => {
+                        root.pick("underline");
+                    }
+                }
+                MenuItem {
+                    glyph: "S";
+                    glyph-strike: true;
+                    label: "Tachado";
+                    keys: ["Ctrl", "Shift", "S"];
+                    tip: "T";
+                    show-tip: root.keytips;
+                    clicked => {
+                        root.pick("strike");
+                    }
+                }
+                MenuItem {
+                    has-icon: true;
+                    icon: @image-url("icons/code.svg");
+                    label: "Código";
+                    keys: ["Ctrl", "E"];
+                    tip: "C";
+                    show-tip: root.keytips;
+                    clicked => {
+                        root.pick("code");
+                    }
+                }
+            }
+            if root.menu-open == "list": VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                MenuItem {
+                    has-icon: true;
+                    icon: @image-url("icons/list-number.svg");
+                    label: "Lista numerada";
+                    keys: ["Ctrl", "Shift", "7"];
+                    tip: "N";
+                    show-tip: root.keytips;
+                    on: root.active-kind == "number";
+                    clicked => {
+                        root.pick("number");
+                    }
+                }
+                MenuItem {
+                    has-icon: true;
+                    icon: @image-url("icons/list-bullet.svg");
+                    label: "Lista con viñetas";
+                    keys: ["Ctrl", "Shift", "8"];
+                    tip: "V";
+                    show-tip: root.keytips;
+                    on: root.active-kind == "bullet";
+                    clicked => {
+                        root.pick("bullet");
+                    }
+                }
+                MenuItem {
+                    has-icon: true;
+                    icon: @image-url("icons/list-task.svg");
+                    label: "Lista de tareas";
+                    keys: ["Ctrl", "Shift", "9"];
+                    tip: "T";
+                    show-tip: root.keytips;
+                    on: root.active-kind == "task";
+                    clicked => {
+                        root.pick("task");
+                    }
+                }
+            }
+            if root.menu-open == "color": VerticalLayout {
+                padding: 6px;
+                spacing: 0px;
+
+                // Sección 1: Color de texto (1 clic directo, sin interruptor confuso).
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    Text {
+                        text: "Color de texto";
+                        font-size: 11px;
+                        font-weight: 500;
+                        color: Theme.faint;
+                        height: 18px;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    padding-top: 4px;
+                    padding-bottom: 6px;
+                    spacing: 4px;
+                    ColorChip {
+                        none: true;
+                        tip: "Q";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-text-color(""); }
+                    }
+                    ColorChip {
+                        tint: root.color-of("rojo");
+                        tip: "R";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-text-color("rojo"); }
+                    }
+                    ColorChip {
+                        tint: root.color-of("naranja");
+                        tip: "O";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-text-color("naranja"); }
+                    }
+                    ColorChip {
+                        tint: root.color-of("amarillo");
+                        tip: "A";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-text-color("amarillo"); }
+                    }
+                    ColorChip {
+                        tint: root.color-of("verde");
+                        tip: "V";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-text-color("verde"); }
+                    }
+                    ColorChip {
+                        tint: root.color-of("azul");
+                        tip: "Z";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-text-color("azul"); }
+                    }
+                    ColorChip {
+                        tint: root.color-of("morado");
+                        tip: "M";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-text-color("morado"); }
+                    }
+                    ColorChip {
+                        tint: root.color-of("rosa");
+                        tip: "S";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-text-color("rosa"); }
+                    }
+                    ColorChip {
+                        tint: root.color-of("gris");
+                        tip: "G";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-text-color("gris"); }
+                    }
+                }
+
+                Rectangle {
+                    height: 9px;
+                    Rectangle {
+                        y: 4px;
+                        height: 1px;
+                        background: Theme.line.with-alpha(0.65);
+                    }
+                }
+
+                // Sección 2: Resaltador / marcador de color (1 clic directo).
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    Text {
+                        text: "Resaltador";
+                        font-size: 11px;
+                        font-weight: 500;
+                        color: Theme.faint;
+                        height: 18px;
+                        vertical-alignment: center;
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    padding-top: 4px;
+                    padding-bottom: 6px;
+                    spacing: 4px;
+                    ColorChip {
+                        none: true;
+                        highlight-mode: true;
+                        tip: "0";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-highlight(""); }
+                    }
+                    ColorChip {
+                        highlight-mode: true;
+                        tint: root.highlight-of("rojo");
+                        tip: "1";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-highlight("rojo"); }
+                    }
+                    ColorChip {
+                        highlight-mode: true;
+                        tint: root.highlight-of("naranja");
+                        tip: "2";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-highlight("naranja"); }
+                    }
+                    ColorChip {
+                        highlight-mode: true;
+                        tint: root.highlight-of("amarillo");
+                        tip: "3";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-highlight("amarillo"); }
+                    }
+                    ColorChip {
+                        highlight-mode: true;
+                        tint: root.highlight-of("verde");
+                        tip: "4";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-highlight("verde"); }
+                    }
+                    ColorChip {
+                        highlight-mode: true;
+                        tint: root.highlight-of("azul");
+                        tip: "5";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-highlight("azul"); }
+                    }
+                    ColorChip {
+                        highlight-mode: true;
+                        tint: root.highlight-of("morado");
+                        tip: "6";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-highlight("morado"); }
+                    }
+                    ColorChip {
+                        highlight-mode: true;
+                        tint: root.highlight-of("rosa");
+                        tip: "7";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-highlight("rosa"); }
+                    }
+                    ColorChip {
+                        highlight-mode: true;
+                        tint: root.highlight-of("gris");
+                        tip: "8";
+                        show-tip: root.keytips;
+                        clicked => { root.pick-highlight("gris"); }
+                    }
+                }
+            }
+        }
+
+        // --- Selector de lenguaje de un bloque de código ---
+        if root.lang-open: TouchArea {
+            clicked => {
+                root.close-lang();
+            }
+        }
+        lang-panel := Rectangle {
+            visible: root.lang-open;
+            width: 210px;
+            height: Math.min(300px, 44px + Math.max(1, root.lang-rows.length) * 32px + 10px);
+            x: root.width - self.width - 24px;
+            y: Math.clamp(flick.y + flick.content-y + root.lang-y + 12px, root.header-h, root.height - self.height - 6px);
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.line;
+            background: Theme.background;
+            drop-shadow-blur: 22px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: Theme.shadow-panel;
+            TouchArea { }
+            Rectangle {
+                y: 0px;
+                height: 40px;
+                lang-filter := TextInput {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    vertical-alignment: center;
+                    font-size: 13px;
+                    color: Theme.text;
+                    selection-background-color: Theme.accent.with-alpha(0.35);
+                    single-line: true;
+                    edited => {
+                        root.lang-selected = 0;
+                        lang-list.content-y = 0;
+                        root.lang-filter-edited(self.text);
+                    }
+                }
+                if lang-filter.text == "": Text {
+                    x: 12px;
+                    vertical-alignment: center;
+                    text: "Buscar lenguaje…";
+                    font-size: 13px;
+                    color: Theme.faint;
+                }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.line;
+                }
+            }
+            lang-list := Flickable {
+                x: 5px;
+                y: 45px;
+                width: parent.width - 10px;
+                height: parent.height - 50px;
+                content-height: root.lang-rows.length * 32px;
+                for row[j] in root.lang-rows: Rectangle {
+                    y: j * 32px;
+                    height: 30px;
+                    border-radius: 7px;
+                    background: j == root.lang-selected ? Theme.selected : transparent;
+                    Text {
+                        x: 10px;
+                        text: row.label;
+                        font-size: 13px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.choose-lang(j);
+                        }
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                root.lang-selected = j;
+                            }
+                        }
+                    }
+                }
+            }
+            if root.lang-rows.length == 0: Text {
+                y: 44px;
+                height: 32px;
+                x: 14px;
+                text: "Ningún lenguaje coincide";
+                font-size: 13px;
+                color: Theme.faint;
+                vertical-alignment: center;
+            }
+        }
+
+        // --- Buscador de notas (Ctrl+P) ---
+        if root.browse-open: TouchArea {
+            // Clic fuera del panel: cerrarlo.
+            y: root.header-h;
+            height: root.height - root.header-h;
+            clicked => {
+                root.close-panels();
+            }
+        }
+        browse-panel := Rectangle {
+            property <length> list-h: Math.max(1, root.note-rows.length) * 54px;
+            visible: root.browse-open;
+            width: Math.min(root.width - 40px, 420px);
+            x: (root.width - self.width) / 2;
+            y: root.header-h + 4px;
+            height: Math.min(root.height - root.header-h - 16px,
+                46px + 30px + self.list-h + 8px + (root.browse-hint != "" ? 30px : 0px));
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.line.with-alpha(0.9);
+            background: Theme.background.mix(Theme.text, 0.94);
+            drop-shadow-blur: 30px;
+            drop-shadow-offset-y: 10px;
+            drop-shadow-color: Theme.shadow-panel;
+            TouchArea { }
+            Rectangle {
+                y: 0px;
+                height: 46px;
+                browse-filter := TextInput {
+                    x: 16px;
+                    width: parent.width - 32px;
+                    vertical-alignment: center;
+                    font-size: 14px;
+                    color: Theme.text;
+                    selection-background-color: Theme.accent.with-alpha(0.35);
+                    single-line: true;
+                    edited => {
+                        root.browse-selected = 0;
+                        browse-list.content-y = 0;
+                        root.browse-filter-edited(self.text);
+                    }
+                }
+                if browse-filter.text == "": Text {
+                    x: 16px;
+                    vertical-alignment: center;
+                    text: "Buscar notas…";
+                    font-size: 14px;
+                    color: Theme.faint;
+                }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.line.with-alpha(0.8);
+                }
+            }
+            Text {
+                x: 18px;
+                y: 52px;
+                text: "Notas";
+                font-size: 11.5px;
+                font-weight: 600;
+                color: Theme.faint;
+            }
+            browse-list := Flickable {
+                x: 8px;
+                y: 76px;
+                width: parent.width - 16px;
+                height: parent.height - 76px - 8px - (root.browse-hint != "" ? 30px : 0px);
+                content-height: root.note-rows.length * 54px;
+                for row[j] in root.note-rows: Rectangle {
+                    y: j * 54px;
+                    height: 52px;
+                    border-radius: 9px;
+                    background: j == root.browse-selected ? Theme.text.with-alpha(0.08) : transparent;
+                    row-area := TouchArea {
+                        clicked => {
+                            root.browse-selected = j;
+                            root.browse-activate(j);
+                        }
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                root.browse-selected = j;
+                            }
+                        }
+                    }
+                    Text {
+                        x: 12px;
+                        y: 8px;
+                        width: parent.width - 24px - (j == root.browse-selected ? 64px : 0px);
+                        text: row.title;
+                        font-size: 14px;
+                        font-weight: 500;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+                    // La actual lleva un puntito (como en Raycast).
+                    if row.current: Rectangle {
+                        x: 12px;
+                        y: 34px - self.height / 2;
+                        width: 6px;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: Theme.accent;
+                    }
+                    if row.pinned: Image {
+                        x: row.current ? 23px : 12px;
+                        y: 28px;
+                        width: 12px;
+                        height: 12px;
+                        source: @image-url("icons/pin.svg");
+                        colorize: Theme.faint;
+                    }
+                    Text {
+                        x: 12px + (row.current ? 11px : 0px) + (row.pinned ? 16px : 0px);
+                        y: 27px;
+                        width: parent.width - 24px;
+                        text: row.subtitle;
+                        font-size: 12px;
+                        color: Theme.faint;
+                        overflow: elide;
+                    }
+                    // Fijar y borrar, a la vista en la nota elegida (Ctrl+Shift+P / D).
+                    if j == root.browse-selected: IconButton {
+                        x: parent.width - 66px;
+                        y: (parent.height - self.height) / 2;
+                        size: 28px;
+                        icon: @image-url("icons/pin.svg");
+                        on: row.pinned;
+                        clicked => {
+                            root.browse-pin(j);
+                        }
+                    }
+                    if j == root.browse-selected: IconButton {
+                        x: parent.width - 36px;
+                        y: (parent.height - self.height) / 2;
+                        size: 28px;
+                        icon: @image-url("icons/trash.svg");
+                        clicked => {
+                            root.browse-delete(j);
+                        }
+                    }
+                }
+            }
+            if root.note-rows.length == 0: Text {
+                y: 76px;
+                height: 54px;
+                x: 20px;
+                text: "Ninguna nota coincide";
+                font-size: 13px;
+                color: Theme.faint;
+                vertical-alignment: center;
+            }
+            // Avisos del buscador (p. ej. "Ctrl+Shift+D otra vez para borrar").
+            if root.browse-hint != "": Rectangle {
+                y: parent.height - 30px;
+                height: 30px;
+                Text {
+                    x: 18px;
+                    width: parent.width - 36px;
+                    text: root.browse-hint;
+                    font-size: 11.5px;
+                    color: Theme.danger;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // --- Acciones (Ctrl+K), estilo flotante centrado de Raycast ---
+        if root.actions-open: TouchArea {
+            y: root.header-h;
+            height: root.height - root.header-h;
+            clicked => {
+                root.close-panels();
+            }
+        }
+        actions-panel := Rectangle {
+            property <length> max-h: max(180px, root.height - root.header-h - root.toolbar-h - 24px);
+            property <length> content-h: max(36px, actions-col.preferred-height);
+            visible: root.actions-open;
+            width: min(root.width - 44px, 326px);
+            height: min(self.max-h, 43px + self.content-h + 12px);
+            x: (root.width - self.width) / 2;
+            y: Math.clamp(
+                (root.height - self.height) / 2,
+                root.header-h + 6px,
+                max(root.header-h + 6px, root.height - self.height - root.toolbar-h - 8px)
+            );
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.text.with-alpha(0.14);
+            background: Theme.background.mix(Theme.text, 0.94);
+            drop-shadow-blur: 28px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.shadow-panel;
+            TouchArea { }
+
+            // Buscador arriba (estilo Raycast).
+            Rectangle {
+                y: 0px;
+                height: 42px;
+                actions-filter := TextInput {
+                    x: 14px;
+                    width: parent.width - 28px;
+                    vertical-alignment: center;
+                    font-size: 13.5px;
+                    color: Theme.text;
+                    selection-background-color: Theme.accent.with-alpha(0.35);
+                    single-line: true;
+                    edited => {
+                        root.action-selected = 0;
+                        actions-flick.content-y = 0;
+                        root.actions-filter-edited(self.text);
+                    }
+                }
+                if actions-filter.text == "": Text {
+                    x: 14px;
+                    vertical-alignment: center;
+                    text: "Buscar acciones…";
+                    font-size: 13.5px;
+                    color: Theme.faint;
+                }
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.line.with-alpha(0.85);
+                }
+            }
+
+            // Lista de acciones con íconos, divisores de grupo y atajos.
+            actions-flick := Flickable {
+                x: 0px;
+                y: 42px;
+                width: parent.width;
+                height: max(0px, parent.height - 42px);
+                content-height: actions-col.preferred-height + 12px;
+                actions-col := VerticalLayout {
+                    x: 6px;
+                    y: 6px;
+                    width: parent.width - 12px;
+                    spacing: 1px;
+                    for action[j] in root.actions: VerticalLayout {
+                        spacing: 0px;
+                        if action.separator-before && j > 0: Rectangle {
+                            height: 11px;
+                            Rectangle {
+                                x: 4px;
+                                y: 5px;
+                                width: parent.width - 8px;
+                                height: 1px;
+                                background: Theme.line.with-alpha(0.65);
+                            }
+                        }
+                        Rectangle {
+                            height: 34px;
+                            border-radius: 7px;
+                            background: j == root.action-selected ? Theme.selected : transparent;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.action-selected = j;
+                                    root.run-action(j);
+                                }
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        root.action-selected = j;
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 14px;
+                                spacing: 10px;
+                                ActionIcon {
+                                    y: (parent.height - self.height) / 2;
+                                    name: action.icon;
+                                    colorize: action.destructive ? Theme.danger
+                                        : j == root.action-selected ? Theme.text : Theme.dim;
+                                }
+                                Text {
+                                    text: action.label;
+                                    font-size: 13px;
+                                    font-weight: j == root.action-selected ? 500 : 400;
+                                    vertical-alignment: center;
+                                    color: action.destructive ? Theme.danger : Theme.text;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    for key in action.keys: Keycap {
+                                        y: (parent.height - self.height) / 2;
+                                        text: key;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.actions.length == 0: Rectangle {
+                        height: 36px;
+                        Text {
+                            x: 10px;
+                            text: "Ninguna acción coincide";
+                            font-size: 13px;
+                            color: Theme.faint;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            ThemedScrollbar {
+                x: parent.width - self.width - 1px;
+                y: 44px;
+                height: max(0px, parent.height - 46px);
+                content-height: actions-flick.content-height;
+                visible-height: actions-flick.height;
+                content-y <=> actions-flick.content-y;
+            }
+        }
+
+        // --- Bordes para cambiar el tamaño (la ventana no tiene marco) ---
+        // 1 izquierda, 2 derecha, 3 arriba, 4 arriba-izq., 5 arriba-der.,
+        // 6 abajo, 7 abajo-izq., 8 abajo-der. (Rust los traduce a Windows).
+        TouchArea {
+            x: 0px;
+            y: 8px;
+            width: 5px;
+            height: root.height - 16px;
+            mouse-cursor: ew-resize;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.start-resize(1);
+                }
+            }
+        }
+        TouchArea {
+            x: root.width - 5px;
+            y: 8px;
+            width: 5px;
+            height: root.height - 16px;
+            mouse-cursor: ew-resize;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.start-resize(2);
+                }
+            }
+        }
+        TouchArea {
+            x: 8px;
+            y: 0px;
+            width: root.width - 16px;
+            height: 4px;
+            mouse-cursor: ns-resize;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.start-resize(3);
+                }
+            }
+        }
+        TouchArea {
+            x: 8px;
+            y: root.height - 5px;
+            width: root.width - 16px;
+            height: 5px;
+            mouse-cursor: ns-resize;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.start-resize(6);
+                }
+            }
+        }
+        TouchArea {
+            x: 0px;
+            y: 0px;
+            width: 8px;
+            height: 8px;
+            mouse-cursor: nwse-resize;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.start-resize(4);
+                }
+            }
+        }
+        TouchArea {
+            x: root.width - 8px;
+            y: 0px;
+            width: 8px;
+            height: 8px;
+            mouse-cursor: nesw-resize;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.start-resize(5);
+                }
+            }
+        }
+        TouchArea {
+            x: 0px;
+            y: root.height - 8px;
+            width: 8px;
+            height: 8px;
+            mouse-cursor: nesw-resize;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.start-resize(7);
+                }
+            }
+        }
+        TouchArea {
+            x: root.width - 8px;
+            y: root.height - 8px;
+            width: 8px;
+            height: 8px;
+            mouse-cursor: nwse-resize;
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.start-resize(8);
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <clipPath id="sq"><path d="M 64 2 C 119.5 2 126 8.5 126 64 C 126 119.5 119.5 126 64 126 C 8.5 126 2 119.5 2 64 C 2 8.5 8.5 2 64 2 Z"/></clipPath>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e4e8f0"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.25"/>
+      <stop offset="52%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.14"/>
+    </linearGradient>
+    <linearGradient id="em_y" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fde047"/><stop offset="100%" stop-color="#f59e0b"/></linearGradient>
+    <linearGradient id="em_star" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fcd34d"/><stop offset="100%" stop-color="#f59e0b"/></linearGradient>
+  </defs>
+  <g clip-path="url(#sq)">
+    <rect width="128" height="128" fill="url(#bg)"/>
+    <rect width="128" height="68" fill="url(#gloss)"/>
+    <!-- Cuadrante 1: corazón rojo -->
+    <rect x="19" y="20" width="40" height="40" rx="11" fill="#fee2e2"/>
+    <path d="M39 51 C39 51 26 42.8 26 34.5 C26 30.2 29.3 27 33.4 27 C36 27 38 28.4 39 30.2 C40 28.4 42 27 44.6 27 C48.7 27 52 30.2 52 34.5 C52 42.8 39 51 39 51 Z" fill="#ef4444"/>
+    <!-- Cuadrante 2: carita feliz amarilla -->
+    <circle cx="89" cy="40" r="20" fill="url(#em_y)"/>
+    <circle cx="82.5" cy="36.5" r="2.8" fill="#713f12"/>
+    <circle cx="95.5" cy="36.5" r="2.8" fill="#713f12"/>
+    <path d="M81 44.5 C83.5 49.5 94.5 49.5 97 44.5" fill="none" stroke="#713f12" stroke-width="3.2" stroke-linecap="round"/>
+    <!-- Cuadrante 3: estrella dorada -->
+    <polygon points="39,70 44,82 57,83 47,91.5 50,104.5 39,97.5 28,104.5 31,91.5 21,83 34,82" fill="url(#em_star)"/>
+    <!-- Cuadrante 4: símbolo oscuro -->
+    <rect x="69" y="69" width="40" height="40" rx="11" fill="#1e293b"/>
+    <rect x="81" y="79" width="6" height="20" rx="3" fill="#f8fafc"/>
+    <rect x="91" y="79" width="6" height="20" rx="3" fill="#f8fafc"/>
+  </g>
+  <path d="M 64 3.5 C 118 3.5 124.5 10 124.5 64 C 124.5 118 118 124.5 64 124.5 C 10 124.5 3.5 118 3.5 64 C 3.5 10 10 3.5 64 3.5 Z" fill="none" stroke="url(#rim)" stroke-width="2.2"/>
+</svg>

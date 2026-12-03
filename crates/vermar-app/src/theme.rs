@@ -1,0 +1,537 @@
+//! Temas de color.
+//!
+//! Los temas son datos, no código: vienen en `themes.toml` (dentro del
+//! programa) y puedes agregar los tuyos como archivos `.toml` en
+//! `%APPDATA%\vermar\themes`, o como `.json` copiados de Raycast (Theme
+//! Studio → "Copy as JSON", o ray.so/themes).
+//!
+//! Funcionan como los de Raycast: pocos colores base (fondo, fondo de abajo,
+//! texto y selección) y el resto de los tonos sale del texto con
+//! transparencia (texto secundario al 60 %, bordes al 10 %, fila
+//! seleccionada = texto al 10 %…). Así todo se ve bien sobre el
+//! fondo translúcido y desenfocado de las ventanas, sin manchas opacas.
+//!
+//! En config.toml, `theme_dark` y `theme_light` dicen cuál usar en cada modo, y
+//! `theme` ("system", "light" o "dark") cuál de los dos va ahora.
+
+use serde::Deserialize;
+
+use crate::config::Config;
+
+const BUILTIN: &str = include_str!("../themes.toml");
+pub const DEFAULT_DARK: &str = "raycast-dark";
+pub const DEFAULT_LIGHT: &str = "raycast-light";
+/// Colores opcionales: los que usa un tema que no los nombra.
+const DEFAULT_SHADOW: &str = "#00000040";
+const DEFAULT_DANGER: &str = "#dc2626";
+/// Transparencias de Raycast para los tonos que salen de los colores base.
+const SECONDARY_ALPHA: f32 = 0.6;
+const BORDER_ALPHA: f32 = 0.1;
+const SELECTION_ALPHA: f32 = 0.1; // del texto, como "list-selection" de Raycast
+/// Raycast no pinta el fondo del tema sólido: lo pone al 40 % sobre el fondo
+/// neutro de la ventana de Windows. Por eso sus temas se ven suaves (Overmar
+/// es #d9f9ff, pero en pantalla queda #effbfe). Medido en capturas de Raycast
+/// para Windows.
+const BACKGROUND_ALPHA: f32 = 0.4;
+const BASE_LIGHT: Rgba = [
+    0xf3 as f32 / 255.0,
+    0xf3 as f32 / 255.0,
+    0xf5 as f32 / 255.0,
+    1.0,
+];
+const BASE_DARK: Rgba = [
+    0x1f as f32 / 255.0,
+    0x1f as f32 / 255.0,
+    0x1f as f32 / 255.0,
+    1.0,
+];
+
+/// Un color RGBA con componentes de 0 a 1 (para poder mezclarlos).
+pub type Rgba = [f32; 4];
+
+/// Los colores con nombre de un tema.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Colors {
+    pub background: Rgba,
+    /// Fondo de abajo: la ventana va en degradado de `background` (arriba) a
+    /// este (al 70 % de la altura), como en Raycast.
+    pub background_secondary: Rgba,
+    pub selection: Rgba,
+    pub text: Rgba,
+    pub text_secondary: Rgba,
+    pub accent: Rgba,
+    /// El color de selección del tema tal cual (opaco): Raycast tiñe con él
+    /// la tarjeta de la calculadora (lila en Dawn, azul pizarra en Sky).
+    pub tint: Rgba,
+    pub border: Rgba,
+    /// Sombra de paneles flotantes, avisos e interruptores.
+    pub shadow: Rgba,
+    /// Errores (avisos y mensajes en rojo).
+    pub danger: Rgba,
+}
+
+impl Colors {
+    /// Mezcla `self` con `other`: `t = 0` es `self`, `t = 1` es `other`.
+    pub fn lerp(&self, other: &Colors, t: f32) -> Colors {
+        let mix =
+            |a: Rgba, b: Rgba| -> Rgba { std::array::from_fn(|i| a[i] * (1.0 - t) + b[i] * t) };
+        Colors {
+            background: mix(self.background, other.background),
+            background_secondary: mix(self.background_secondary, other.background_secondary),
+            selection: mix(self.selection, other.selection),
+            text: mix(self.text, other.text),
+            text_secondary: mix(self.text_secondary, other.text_secondary),
+            accent: mix(self.accent, other.accent),
+            tint: mix(self.tint, other.tint),
+            border: mix(self.border, other.border),
+            shadow: mix(self.shadow, other.shadow),
+            danger: mix(self.danger, other.danger),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemeDef {
+    pub id: String,
+    pub name: String,
+    pub dark: bool,
+    pub colors: Colors,
+}
+
+/// Así se escribe un tema en el archivo. Solo `background`, `text` y
+/// `selection` son obligatorios (como en Raycast); los demás tonos salen de
+/// esos. Los temas propios del formato anterior (con `text_secondary` y
+/// `border`) siguen valiendo tal cual.
+#[derive(Deserialize, Default)]
+struct RawTheme {
+    id: String,
+    name: String,
+    dark: bool,
+    background: String,
+    background_secondary: Option<String>,
+    text: String,
+    selection: String,
+    accent: Option<String>,
+    text_secondary: Option<String>,
+    border: Option<String>,
+    shadow: Option<String>,
+    danger: Option<String>,
+    red: Option<String>,
+}
+
+/// Un tema de Raycast tal como lo copia Theme Studio o lo baja ray.so.
+#[derive(Deserialize)]
+struct RaycastTheme {
+    name: String,
+    appearance: String,
+    colors: RaycastColors,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RaycastColors {
+    background: String,
+    background_secondary: Option<String>,
+    text: String,
+    selection: String,
+    accent: Option<String>,
+    red: Option<String>,
+}
+
+fn with_alpha(c: Rgba, a: f32) -> Rgba {
+    [c[0], c[1], c[2], c[3] * a]
+}
+
+/// Los colores de un tema a partir de los que nombra (ver [`RawTheme`]).
+fn derive(t: &RawTheme, color: &mut dyn FnMut(&str, &str) -> Option<Rgba>) -> Option<Colors> {
+    let background = color("background", &t.background)?;
+    let text = color("text", &t.text)?;
+    let selection = color("selection", &t.selection)?;
+    let mut opt = |name: &str, v: &Option<String>| -> Option<Option<Rgba>> {
+        match v {
+            Some(v) => color(name, v).map(Some),
+            None => Some(None),
+        }
+    };
+    let background_secondary = opt("background_secondary", &t.background_secondary)?;
+    let accent = opt("accent", &t.accent)?;
+    let text_secondary = opt("text_secondary", &t.text_secondary)?;
+    let border = opt("border", &t.border)?;
+    let shadow = opt("shadow", &t.shadow)?;
+    let danger = opt("danger", &t.danger)?;
+    let red = opt("red", &t.red)?;
+    // Formato anterior: `selection` ya era el color de la fila, y el fondo
+    // va tal cual.
+    let legacy = t.text_secondary.is_some() || t.border.is_some();
+    let base = if t.dark { BASE_DARK } else { BASE_LIGHT };
+    let tone = |c: Rgba| -> Rgba {
+        if legacy {
+            c
+        } else {
+            let a = BACKGROUND_ALPHA * c[3];
+            std::array::from_fn(|i| {
+                if i == 3 {
+                    1.0
+                } else {
+                    base[i] * (1.0 - a) + c[i] * a
+                }
+            })
+        }
+    };
+    Some(Colors {
+        background: tone(background),
+        background_secondary: tone(background_secondary.unwrap_or(background)),
+        selection: if legacy {
+            selection
+        } else {
+            with_alpha(text, SELECTION_ALPHA)
+        },
+        text,
+        text_secondary: text_secondary.unwrap_or(with_alpha(text, SECONDARY_ALPHA)),
+        // Sin acento propio, el de selección.
+        accent: accent.unwrap_or(selection),
+        // En el formato anterior `selection` es el de la fila (casi
+        // transparente): ahí tiñe el acento.
+        tint: {
+            let c = if legacy {
+                accent.unwrap_or(selection)
+            } else {
+                selection
+            };
+            [c[0], c[1], c[2], 1.0]
+        },
+        border: border.unwrap_or(with_alpha(text, BORDER_ALPHA)),
+        shadow: shadow.unwrap_or(parse_color(DEFAULT_SHADOW).expect("válido")),
+        danger: danger
+            .or(red)
+            .unwrap_or(parse_color(DEFAULT_DANGER).expect("válido")),
+    })
+}
+
+/// Un tema de Raycast (`.json`); `id` sale del nombre del archivo.
+fn parse_raycast(id: &str, text: &str, errors: &mut Vec<String>) -> Option<ThemeDef> {
+    let rt: RaycastTheme = match serde_json::from_str(text) {
+        Ok(t) => t,
+        Err(e) => {
+            errors.push(e.to_string());
+            return None;
+        }
+    };
+    let c = rt.colors;
+    let raw = RawTheme {
+        id: id.to_string(),
+        name: rt.name.trim().to_string(),
+        dark: rt.appearance != "light",
+        background: c.background,
+        background_secondary: c.background_secondary,
+        text: c.text,
+        selection: c.selection,
+        accent: c.accent,
+        red: c.red,
+        ..Default::default()
+    };
+    let colors = derive(&raw, &mut |name, value| {
+        let c = parse_color(value);
+        if c.is_none() {
+            errors.push(format!("el color {name} = \"{value}\" no es válido"));
+        }
+        c
+    })?;
+    Some(ThemeDef {
+        id: raw.id,
+        name: raw.name,
+        dark: raw.dark,
+        colors,
+    })
+}
+
+#[derive(Deserialize)]
+struct RawFile {
+    #[serde(default)]
+    theme: Vec<RawTheme>,
+}
+
+/// Lee los temas de un texto TOML. Los temas con un color mal escrito se
+/// saltan (con el motivo en `errors`).
+fn parse(text: &str, errors: &mut Vec<String>) -> Vec<ThemeDef> {
+    let file: RawFile = match toml::from_str(text) {
+        Ok(f) => f,
+        Err(e) => {
+            errors.push(e.to_string());
+            return Vec::new();
+        }
+    };
+    file.theme
+        .into_iter()
+        .filter_map(|t| {
+            let mut color = |name: &str, value: &str| {
+                let c = parse_color(value);
+                if c.is_none() {
+                    errors.push(format!(
+                        "tema «{}»: el color {name} = \"{value}\" no es válido",
+                        t.id
+                    ));
+                }
+                c
+            };
+            let colors = derive(&t, &mut color)?;
+            Some(ThemeDef {
+                id: t.id.trim().to_string(),
+                name: t.name.trim().to_string(),
+                dark: t.dark,
+                colors,
+            })
+        })
+        .collect()
+}
+
+/// `"#RRGGBB"` o `"#RRGGBBAA"`.
+pub fn parse_color(text: &str) -> Option<Rgba> {
+    let hex = text.trim().strip_prefix('#')?;
+    if !matches!(hex.len(), 6 | 8) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    let alpha = if hex.len() == 8 { byte(6)? } else { 255 };
+    Some([
+        byte(0)? as f32 / 255.0,
+        byte(2)? as f32 / 255.0,
+        byte(4)? as f32 / 255.0,
+        alpha as f32 / 255.0,
+    ])
+}
+
+/// Todos los temas: los de fábrica y los de `%APPDATA%\vermar\themes` (un
+/// tema propio con el mismo `id` reemplaza al de fábrica). Devuelve también
+/// los errores de los archivos propios, para avisarlos.
+pub fn all() -> (Vec<ThemeDef>, Vec<String>) {
+    let mut errors = Vec::new();
+    let mut themes = parse(BUILTIN, &mut errors);
+    debug_assert!(errors.is_empty(), "themes.toml tiene errores: {errors:?}");
+    errors.clear();
+    if let Some(dir) = crate::config::config_dir().map(|d| d.join("themes"))
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
+        let mut files: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension().is_some_and(|e| {
+                    e.eq_ignore_ascii_case("toml") || e.eq_ignore_ascii_case("json")
+                })
+            })
+            .collect();
+        files.sort();
+        for path in files {
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let mut file_errors = Vec::new();
+            let is_json = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+            let found = if is_json {
+                let id = path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .replace(' ', "-");
+                parse_raycast(&id, &text, &mut file_errors)
+                    .into_iter()
+                    .collect()
+            } else {
+                parse(&text, &mut file_errors)
+            };
+            for theme in found {
+                match themes.iter_mut().find(|t| t.id == theme.id) {
+                    Some(existing) => *existing = theme,
+                    None => themes.push(theme),
+                }
+            }
+            errors.extend(file_errors.into_iter().map(|e| format!("{name}: {e}")));
+        }
+    }
+    (themes, errors)
+}
+
+/// El tema que va ahora según la configuración (y el modo de Windows si
+/// `theme = "system"`). Si el `id` no existe, el de fábrica de ese modo.
+pub fn active(config: &Config) -> ThemeDef {
+    let dark = crate::live::dark_mode(config.theme);
+    pick(&all().0, config, dark)
+}
+
+fn pick(themes: &[ThemeDef], config: &Config, dark: bool) -> ThemeDef {
+    let wanted = if dark {
+        &config.theme_dark
+    } else {
+        &config.theme_light
+    };
+    let fallback = if dark { DEFAULT_DARK } else { DEFAULT_LIGHT };
+    themes
+        .iter()
+        .find(|t| t.id == *wanted && t.dark == dark)
+        .or_else(|| themes.iter().find(|t| t.id == fallback))
+        .cloned()
+        .expect("los temas de fábrica existen")
+}
+
+/// Color de Slint a partir de un `Rgba`.
+pub fn slint_color(c: Rgba) -> slint::Color {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    slint::Color::from_argb_u8(byte(c[3]), byte(c[0]), byte(c[1]), byte(c[2]))
+}
+
+/// Pone los colores en el global `Theme` de una ventana (el launcher o los
+/// ajustes: cada ventana tiene su propia copia del global).
+macro_rules! set_colors {
+    ($component:expr, $colors:expr) => {{
+        use slint::ComponentHandle as _;
+        let c = $colors;
+        let g = $component.global::<crate::Theme>();
+        g.set_background(crate::theme::slint_color(c.background));
+        g.set_background_secondary(crate::theme::slint_color(c.background_secondary));
+        g.set_selection(crate::theme::slint_color(c.selection));
+        g.set_text(crate::theme::slint_color(c.text));
+        g.set_text_secondary(crate::theme::slint_color(c.text_secondary));
+        g.set_accent(crate::theme::slint_color(c.accent));
+        g.set_tint(crate::theme::slint_color(c.tint));
+        g.set_border(crate::theme::slint_color(c.border));
+        g.set_shadow(crate::theme::slint_color(c.shadow));
+        g.set_danger(crate::theme::slint_color(c.danger));
+    }};
+}
+pub(crate) use set_colors;
+
+/// Actualiza el logo de Vermar en el global `Theme` al tamaño físico exacto
+/// para la escala `scale`, evitando el reescalado borroso del renderizador por software.
+macro_rules! set_logos {
+    ($component:expr, $scale:expr) => {{
+        use slint::ComponentHandle as _;
+        let s = $scale;
+        let g = $component.global::<crate::Theme>();
+        g.on_tile_icon(|name, size, scale| crate::imgscale::tile_icon(&name, size, scale));
+        g.set_scale(s);
+        g.set_logo_16(crate::imgscale::vermar_logo(16.0, s, true));
+        g.set_logo_20(crate::imgscale::vermar_logo(20.0, s, true));
+        g.set_logo_26(crate::imgscale::vermar_logo(26.0, s, true));
+        g.set_logo_24(crate::imgscale::vermar_logo(24.0, s, true));
+        g.set_logo_30(crate::imgscale::vermar_logo(30.0, s, true));
+        g.set_logo_56(crate::imgscale::vermar_logo(56.0, s, false));
+        g.set_logo_84(crate::imgscale::vermar_logo(84.0, s, false));
+    }};
+}
+pub(crate) use set_logos;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn los_temas_de_fabrica_son_validos_y_hay_de_los_dos_modos() {
+        let mut errors = Vec::new();
+        let themes = parse(BUILTIN, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+        let dark = themes.iter().filter(|t| t.dark).count();
+        let light = themes.iter().filter(|t| !t.dark).count();
+        assert!(dark >= 4 && light >= 4, "oscuros {dark}, claros {light}");
+        assert!(themes.iter().any(|t| t.id == DEFAULT_DARK && t.dark));
+        assert!(themes.iter().any(|t| t.id == DEFAULT_LIGHT && !t.dark));
+        // Sin ids repetidos.
+        let mut ids: Vec<&str> = themes.iter().map(|t| t.id.as_str()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), themes.len());
+    }
+
+    #[test]
+    fn lee_colores_con_y_sin_transparencia() {
+        assert_eq!(parse_color("#ff0000"), Some([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(parse_color("#00000000"), Some([0.0, 0.0, 0.0, 0.0]));
+        assert_eq!(parse_color("ff0000"), None);
+        assert_eq!(parse_color("#ff00"), None);
+        assert_eq!(parse_color("#gg0000"), None);
+    }
+
+    #[test]
+    fn un_tema_con_un_color_mal_escrito_se_salta_y_se_avisa() {
+        let text = r##"
+[[theme]]
+id = "malo"
+name = "Malo"
+dark = true
+background = "rojo"
+selection = "#000000"
+text = "#ffffff"
+text_secondary = "#888888"
+accent = "#ff0000"
+border = "#222222"
+"##;
+        let mut errors = Vec::new();
+        assert!(parse(text, &mut errors).is_empty());
+        assert!(errors[0].contains("background"), "{errors:?}");
+    }
+
+    #[test]
+    fn elige_el_tema_del_modo_y_cae_al_de_fabrica_si_no_existe() {
+        let themes = parse(BUILTIN, &mut Vec::new());
+        let mut config = crate::config::parse("").unwrap();
+        config.theme_dark = "sunset".into();
+        config.theme_light = "no-existe".into();
+        assert_eq!(pick(&themes, &config, true).id, "sunset");
+        assert_eq!(pick(&themes, &config, false).id, DEFAULT_LIGHT);
+        // Un tema claro elegido como oscuro no vale: va el de fábrica.
+        config.theme_dark = "dawn".into();
+        assert_eq!(pick(&themes, &config, true).id, DEFAULT_DARK);
+    }
+
+    #[test]
+    fn sombra_y_error_son_opcionales() {
+        let base = r##"
+dark = true
+background = "#000000"
+selection = "#111111"
+text = "#ffffff"
+text_secondary = "#888888"
+accent = "#ff0000"
+border = "#222222"
+"##;
+        let text = format!(
+            "[[theme]]
+id = \"a\"
+name = \"A\"{base}
+             [[theme]]
+id = \"b\"
+name = \"B\"{base}shadow = \"#00000080\"
+danger = \"#ff5555\"
+"
+        );
+        let mut errors = Vec::new();
+        let themes = parse(&text, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            themes[0].colors.shadow,
+            parse_color(DEFAULT_SHADOW).unwrap()
+        );
+        assert_eq!(
+            themes[0].colors.danger,
+            parse_color(DEFAULT_DANGER).unwrap()
+        );
+        assert_eq!(themes[1].colors.shadow, parse_color("#00000080").unwrap());
+        assert_eq!(themes[1].colors.danger, parse_color("#ff5555").unwrap());
+    }
+
+    #[test]
+    fn la_mezcla_va_de_un_tema_al_otro() {
+        let themes = parse(BUILTIN, &mut Vec::new());
+        let (a, b) = (&themes[0].colors, &themes[1].colors);
+        assert_eq!(a.lerp(b, 0.0), *a);
+        assert_eq!(a.lerp(b, 1.0), *b);
+    }
+}

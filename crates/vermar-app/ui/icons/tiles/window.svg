@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <clipPath id="sq"><path d="M 64 2 C 119.5 2 126 8.5 126 64 C 126 119.5 119.5 126 64 126 C 8.5 126 2 119.5 2 64 C 2 8.5 8.5 2 64 2 Z"/></clipPath>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#4fb0ff"/>
+      <stop offset="100%" stop-color="#1560e8"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="52%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.40"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.10"/>
+    </linearGradient>
+    <radialGradient id="g_glow" cx="50%" cy="22%" r="68%">
+      <stop offset="0%" stop-color="#9fd4ff" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#9fd4ff" stop-opacity="0"/>
+    </radialGradient>
+    <!-- La ventana: lo de adentro se recorta a su forma. -->
+    <clipPath id="win"><rect x="25" y="29" width="78" height="70" rx="13"/></clipPath>
+  </defs>
+  <g clip-path="url(#sq)">
+    <rect width="128" height="128" fill="url(#bg)"/>
+    <rect width="128" height="128" fill="url(#g_glow)"/>
+    <rect width="128" height="68" fill="url(#gloss)"/>
+    <!-- Sombra de la ventana. -->
+    <rect x="25" y="32" width="78" height="70" rx="13" fill="#0a2f7a" fill-opacity="0.35"/>
+    <!-- La ventana: un vidrio claro con la mitad izquierda ocupada. -->
+    <g clip-path="url(#win)">
+      <rect x="25" y="29" width="78" height="70" fill="#ffffff" fill-opacity="0.22"/>
+      <rect x="25" y="51" width="37" height="48" fill="#ffffff"/>
+    </g>
+    <rect x="25" y="29" width="78" height="70" rx="13" fill="none" stroke="#ffffff" stroke-width="5.5"/>
+    <!-- Barra de título con sus tres puntos. -->
+    <path d="M 25 51 H 103" stroke="#ffffff" stroke-width="5"/>
+    <circle cx="38" cy="40" r="3.6" fill="#ffffff"/>
+    <circle cx="49" cy="40" r="3.6" fill="#ffffff"/>
+    <circle cx="60" cy="40" r="3.6" fill="#ffffff"/>
+  </g>
+  <path d="M 64 3.5 C 118 3.5 124.5 10 124.5 64 C 124.5 118 118 124.5 64 124.5 C 10 124.5 3.5 118 3.5 64 C 3.5 10 10 3.5 64 3.5 Z" fill="none" stroke="url(#rim)" stroke-width="2.2"/>
+</svg>

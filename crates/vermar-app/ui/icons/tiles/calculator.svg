@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <clipPath id="sq"><path d="M 64 2 C 119.5 2 126 8.5 126 64 C 126 119.5 119.5 126 64 126 C 8.5 126 2 119.5 2 64 C 2 8.5 8.5 2 64 2 Z"/></clipPath>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#544e47"/>
+      <stop offset="100%" stop-color="#262320"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="52%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="cb_light" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#f7f5f0"/><stop offset="100%" stop-color="#d6d0c7"/></linearGradient>
+    <linearGradient id="cb_orange" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffb340"/><stop offset="100%" stop-color="#ea6b00"/></linearGradient>
+  </defs>
+  <g clip-path="url(#sq)">
+    <rect width="128" height="128" fill="url(#bg)"/>
+    <rect width="128" height="68" fill="url(#gloss)"/>
+    <circle cx="40" cy="42" r="20" fill="#000000" fill-opacity="0.32"/>
+    <circle cx="88" cy="42" r="20" fill="#000000" fill-opacity="0.32"/>
+    <circle cx="40" cy="90" r="20" fill="#000000" fill-opacity="0.32"/>
+    <circle cx="88" cy="90" r="20" fill="#000000" fill-opacity="0.32"/>
+    <circle cx="40" cy="40" r="19" fill="url(#cb_light)"/>
+    <circle cx="88" cy="40" r="19" fill="url(#cb_light)"/>
+    <circle cx="40" cy="88" r="19" fill="url(#cb_light)"/>
+    <circle cx="88" cy="88" r="19" fill="url(#cb_orange)"/>
+    <!-- + -->
+    <path d="M40 31 V49 M31 40 H49" stroke="#2c2825" stroke-width="5.2" stroke-linecap="round"/>
+    <!-- - -->
+    <path d="M79 40 H97" stroke="#2c2825" stroke-width="5.2" stroke-linecap="round"/>
+    <!-- × -->
+    <path d="M33 81 L47 95 M47 81 L33 95" stroke="#2c2825" stroke-width="5" stroke-linecap="round"/>
+    <!-- = -->
+    <path d="M79 83.5 H97 M79 92.5 H97" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>
+  </g>
+  <path d="M 64 3.5 C 118 3.5 124.5 10 124.5 64 C 124.5 118 118 124.5 64 124.5 C 10 124.5 3.5 118 3.5 64 C 3.5 10 10 3.5 64 3.5 Z" fill="none" stroke="url(#rim)" stroke-width="2.2"/>
+</svg>
