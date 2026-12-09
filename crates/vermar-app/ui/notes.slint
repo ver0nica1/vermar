@@ -427,6 +427,8 @@ export component NotesWindow inherits Window {
     // Semitransparente y en degradado: detrás se ve el desenfoque de Windows,
     // como en Raycast.
     background: Theme.window-background;
+    // Inter (la misma de Raycast), incrustada en ui/fonts.
+    default-font-family: "Inter Variable";
     default-font-size: 14px;
     icon: @image-url("icons/vermar-app-64.png");
 
@@ -1334,7 +1336,7 @@ export component NotesWindow inherits Window {
                         visible: blk.text-kind && (!blk.is-active || blk.wysiwyg);
                         text: block.rendered;
                         default-font-size: blk.font;
-                        default-font-family: blk.code ? "Consolas" : "";
+                        default-font-family: blk.code ? "Consolas" : "Inter Variable";
                         default-color: block.kind == "quote" ? Theme.dim
                             : block.kind == "task" && block.checked ? Theme.faint : Theme.text;
                         link-color: Theme.accent;
@@ -1468,7 +1470,7 @@ export component NotesWindow inherits Window {
                             wrap: word-wrap;
                             font-size: blk.font;
                             font-weight: block.kind == "h1" || block.kind == "h2" || block.kind == "h3" ? 700 : 400;
-                            font-family: blk.code ? "Consolas" : "";
+                            font-family: blk.code ? "Consolas" : "Inter Variable";
                             color: (!blk.is-active || blk.wysiwyg) ? transparent
                                 : block.kind == "quote" ? Theme.dim
                                 : block.kind == "task" && block.checked ? Theme.faint : Theme.text;
