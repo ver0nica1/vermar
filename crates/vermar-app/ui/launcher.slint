@@ -1827,21 +1827,20 @@ export component Launcher inherits Window {
                             install-switch := Rectangle {
                                 property <bool> on: root.detail.installed || root.detail.core;
                                 y: (parent.height - self.height) / 2;
-                                width: 36px;
-                                height: 20px;
-                                border-radius: 10px;
-                                background: self.on ? Theme.accent : Theme.text.with-alpha(0.18);
-                                opacity: root.detail.core ? 0.5 : 1;
+                                // Mismo tamaño que el de Raycast (28 × 16, bolita de 10).
+                                width: 28px;
+                                height: 16px;
+                                border-radius: 8px;
+                                background: self.on ? Theme.accent : Theme.text.with-alpha(0.2);
+                                opacity: root.detail.core ? 0.4 : 1;
                                 animate background { duration: 140ms; }
                                 Rectangle {
-                                    y: 2px;
-                                    x: install-switch.on ? install-switch.width - self.width - 2px : 2px;
-                                    width: 16px;
-                                    height: 16px;
-                                    border-radius: 8px;
-                                    background: white;
-                                    drop-shadow-blur: 3px;
-                                    drop-shadow-color: Theme.shadow;
+                                    y: 3px;
+                                    x: install-switch.on ? install-switch.width - self.width - 3px : 3px;
+                                    width: 10px;
+                                    height: 10px;
+                                    border-radius: 5px;
+                                    background: install-switch.on ? #fffffff2 : #ffffffe6;
                                     animate x { duration: 140ms; easing: ease-out; }
                                 }
                                 TouchArea {

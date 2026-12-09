@@ -1880,7 +1880,7 @@ fn show_deepl(window: &Settings) {
         let text = if has_key {
             "Traduce con DeepL; si no tiene el idioma o falla, con Google."
         } else {
-            "Opcional. Con una clave gratis de DeepL (500.000 caracteres al mes) traduces con un servicio oficial; sin clave se usa Google."
+            "Opcional: con una clave gratis de DeepL; sin ella se usa Google."
         };
         (text.to_string(), false)
     });

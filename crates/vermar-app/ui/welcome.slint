@@ -11,20 +11,19 @@ import { ToolNav } from "settings.slint";
 component Switch inherits Rectangle {
     in-out property <bool> checked;
     callback toggled();
-    width: 40px;
-    height: 22px;
-    border-radius: 11px;
-    background: root.checked ? Theme.accent : Theme.text.with-alpha(0.18);
+    // Igual al de Raycast en Windows: 28 × 16, bolita de 10, sin sombra.
+    width: 28px;
+    height: 16px;
+    border-radius: 8px;
+    background: root.checked ? Theme.accent : Theme.text.with-alpha(0.2);
     animate background { duration: 140ms; }
     Rectangle {
         x: root.checked ? parent.width - self.width - 3px : 3px;
         y: (parent.height - self.height) / 2;
-        width: 16px;
-        height: 16px;
-        border-radius: 8px;
-        background: white;
-        drop-shadow-blur: 3px;
-        drop-shadow-color: Theme.shadow;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: root.checked ? #fffffff2 : #ffffffe6;
         animate x { duration: 140ms; easing: ease-out; }
     }
     TouchArea {
