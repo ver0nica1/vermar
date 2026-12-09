@@ -1,9 +1,6 @@
 /target
 *.pdb
 
-# Ajustes locales de Claude Code
-.claude/
-
 # Solo para desarrollo: se quedan en este equipo, no se suben
 ICONOS.md
 scripts/bench.ps1
