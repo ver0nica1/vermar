@@ -1,0 +1,515 @@
+# Vermar
+
+Launcher ligero tipo Raycast para Windows 11, escrito en Rust con [Slint](https://slint.dev).
+
+- Se queda en segundo plano y muestra u oculta la ventana con un atajo global (por defecto la **tecla Windows** sola, en lugar del menú Inicio; Inicio sigue en Ctrl+Esc).
+- Busca apps, calcula, convierte unidades y monedas, ejecuta comandos del sistema y busca en la web.
+- Historial del portapapeles, búsqueda de archivos, snippets (textos guardados) y selector de emoji.
+- Tus propios comandos con scripts (`.ps1`, `.bat`, `.cmd`, `.py`), sin recompilar.
+- Ícono en la bandeja, inicio con Windows e instalador por usuario (sin administrador).
+- Meta: menos de 50 MB de RAM en reposo y menos de 100 ms para aparecer.
+
+## Uso
+
+| Tecla | Acción |
+|---|---|
+| `Alt+\|` | Mostrar u ocultar |
+| `↑` `↓` / `RePág` `AvPág` | Moverse por la lista |
+| `Enter` | Acción principal (su nombre aparece abajo a la derecha) |
+| `Ctrl+Enter` | Segunda acción (la primera de `Ctrl+K`) |
+| `Ctrl+1` … `Ctrl+9` | Ejecutar el resultado de esa posición (el número se ve a la derecha de cada fila) |
+| `Ctrl+K` | Panel de acciones del resultado. Escribe para filtrarlas |
+| `Ctrl+,` | Ajustes de Vermar |
+| `Esc` | Cerrar el panel de acciones, el menú o la ventana |
+
+El resaltado sigue al mouse, igual que las flechas: si mueves el mouse, se selecciona la fila
+que está debajo; si usas el teclado con el mouse quieto, manda el teclado.
+
+El botón de tres líneas, abajo a la izquierda, abre el menú de Vermar hacia arriba: Ajustes
+(`Ctrl+,`), Acerca de Vermar, Abrir carpeta de configuración, Recargar Vermar y Salir. Tiene
+un buscador abajo; se maneja con flechas y Enter o con el mouse, y se cierra con `Esc` o con un
+clic fuera.
+
+Con la barra vacía, Vermar muestra dos secciones:
+
+- **Sugerencias**: las 6 apps, comandos o archivos que más usas, ordenados por frecuencia y
+  recencia (el conteo y la fecha del último uso están en `%APPDATA%\vermar\usage.toml`).
+- **Comandos**: todos los comandos disponibles (sistema, Vermar, modos, scripts), con su
+  categoría en gris al lado del nombre y el tipo a la derecha.
+
+Al escribir, todo se mezcla en una sola lista con el ranking de siempre. La calculadora y las
+conversiones aparecen en una tarjeta grande arriba de la lista, y los modos con prefijo
+(`cb `, `f `…) muestran su nombre a la derecha de la barra.
+
+Ejemplos de lo que puedes escribir:
+
+| Escribes | Resultado |
+|---|---|
+| `chrome` | Abre Google Chrome (búsqueda difusa: `gch` también sirve) |
+| `2,5 * (3 + 4)` | `17,5` (Enter lo copia) |
+| `200 * 15%` | `30` |
+| `10 km a mi` | `6,2137… mi` |
+| `100 usd` | El valor en COP (la moneda base de la configuración) |
+| `50 eur en usd` | Conversión entre cualquier par de monedas |
+| `yt lofi` | Busca "lofi" en YouTube |
+| `docs.rs` | Abre el sitio |
+| `apagar`, `bloquear`, `vaciar papelera` | Comandos del sistema (los peligrosos piden Enter dos veces) |
+
+### Modos con prefijo
+
+Si la búsqueda empieza con uno de estos prefijos **seguido de un espacio**, solo se ven los
+resultados de ese modo. Sin el espacio (`s` sola) se sigue buscando normal.
+
+| Escribes | Resultado |
+|---|---|
+| `cb ` | Historial del portapapeles, lo más reciente primero. `cb factura` lo filtra. **Enter pega** en la ventana donde estabas |
+| `f informe` | Archivos y carpetas cuyo nombre se parece a "informe". Con `\` o `/` busca en la ruta: `f tesis/final` |
+| `k ` (o `kill `) | Apps abiertas con su ícono, memoria y CPU, de la que más memoria usa a la que menos (los procesos de una app van juntos). `k brave` filtra. Enter cierra; `Ctrl+Enter` fuerza el cierre |
+| `tr hola mundo` (o `traducir …`) | La traducción aparece mientras escribes: del español al inglés y de otro idioma al español. `>fr` o `>francés` (o `fr:` adelante) elige el idioma. Enter copia; `Ctrl+Enter` pega |
+| `code ` (o `proyectos `) | Proyectos recientes de VS Code, Antigravity, Cursor, Windsurf, VSCodium o Trae (los que tengas instalados), del más reciente al más viejo. `code php` filtra. Enter lo abre en el editor donde lo usaste por última vez |
+| `color ` (o `colores `) | Colores que elegiste con **Elegir color**, con su muestra, RGB y HSL. `color #ff8800` (o `rgb(255 136 0)`) muestra los formatos de ese color. Enter copia el HEX |
+| `svgl ` (o `logo `) | Cuadrícula de logos de [svgl.app](https://svgl.app), como en Raycast: 6 por fila con su nombre, por categoría, con "Fijados" y "Usados recientemente" arriba y un filtro de categorías arriba a la derecha. `svgl git` busca. Enter copia el SVG; `Ctrl+K`: la otra variante (clara u oscura), el logo con nombre, guardarlo en Descargas, copiar la dirección, abrir el sitio o fijarlo |
+| `gf ` (o `fuentes `, `fonts `) | Cuadrícula de [Google Fonts](https://fonts.google.com), como en Raycast: 5 fichas grandes por fila, cada una con el nombre de la familia escrito con esa misma fuente, por categoría (Sans serif, Serif, Display, Manuscritas, Monoespaciadas) y de la más usada a la menos, con "Fijadas" y "Usadas recientemente" arriba y un filtro de categorías. `gf roboto` busca (también por diseñador). Enter copia el `<link>` para tu página; `Ctrl+K`: el `@import`, la regla `font-family`, el nombre, la dirección del CSS, guardar los `.ttf` en Descargas, verla en Google Fonts o fijarla |
+| `sp ` (o `spotify `) | **Ahora suena** en Spotify: carátula, canción, artista y una barra de progreso que avanza sola. Enter (o el botón verde) pausa o sigue; debajo, siguiente, anterior, aleatorio, repetir, copiar la canción y abrir Spotify. `sp bad bunny` abre esa búsqueda en la app de Spotify |
+| `e corazón` | Emoji por nombre en español (los más usados) o en inglés (todos). Enter lo pega |
+| `s ` | Todos tus snippets. También aparecen al escribir su palabra clave sin prefijo |
+
+Los archivos también salen **sin prefijo**: desde 3 letras, la búsqueda normal muestra hasta 6
+archivos cuyo nombre contiene todas las palabras que escribiste (sin importar tildes ni
+mayúsculas), debajo de apps y comandos. Se indexan Escritorio, Documentos, Descargas, Imágenes,
+Música y Videos (donde Windows los tenga, también dentro de OneDrive) y todas tus cuentas de
+OneDrive, más las carpetas que agregues en Ajustes.
+
+También puedes llegar a cada modo buscando su comando: "Historial del portapapeles", "Buscar
+archivos", "Buscar emoji", "Snippets" o "Cerrar procesos", "Traducir", "Proyectos recientes", "Elegir color", "Colores guardados", "SVG Logos" o "Buscar fuentes". Los proyectos también aparecen
+en la búsqueda normal al escribir su nombre (debajo de las apps).
+
+Con `Ctrl+K`:
+- **Portapapeles**: pegar, copiar, borrar la entrada o borrar todo el historial (pide elegirlo dos veces).
+- **Archivos**: abrir, mostrar en la carpeta o copiar la ruta.
+- **Procesos**: cerrar, forzar cierre, mostrar el `.exe` en la carpeta, copiar la ruta o los PID.
+- **Traducir**: copiar, pegar, copiar el original o abrir en Google Traductor.
+- **Proyectos**: abrir en otro de tus editores, en el Explorador o copiar la ruta.
+- **Colores**: copiar RGB o HSL, pegar el HEX, borrar uno o todo el historial (pide confirmar).
+
+**SVG Logos** usa la misma cuadrícula que los emojis (flechas, mouse y `Ctrl+K`). Baja el catálogo de svgl.app (unos 680 logos, ~130 KB) la primera vez
+y lo renueva cada 7 días; buscar es local, sin internet en cada tecla. Cada SVG se baja solo
+cuando su ficha se ve y queda en `%LOCALAPPDATA%\vermar\svgl`. Se muestra la variante que
+contrasta con tu tema. Necesita internet la primera vez (y para logos que todavía no se vieron).
+
+**Google Fonts** usa la misma cuadrícula. Baja el catálogo de `fonts.google.com/metadata/fonts`
+(unas 1.900 familias, sin clave de API) la primera vez, guarda un resumen (~250 KB) en
+`%LOCALAPPDATA%\vermar\google-fonts.json` y lo renueva cada 7 días. La vista previa de cada
+ficha se pide cuando su fila se ve: Google da una fuente recortada con solo las letras del nombre (~5 KB), sus
+contornos se pasan a SVG con el color de tu tema y quedan en `%LOCALAPPDATA%\vermar\google-fonts`.
+El `<link>` y el `@import` llevan todos los estilos de la familia, igual que el código para
+insertar de Google Fonts (`Roboto:ital,wght@0,100..900;1,100..900`). "Guardar en Descargas" baja
+cada estilo como `.ttf` en `Descargas\<Familia>` y abre la carpeta.
+
+**Elegir color** (como "Color Picker" de Raycast) cubre la pantalla con una lupa: 11 × 11
+píxeles ampliados con el del centro marcado y su código abajo. Clic o Enter elige ese píxel,
+copia su HEX (`#A1B2C3`) y lo guarda en el historial (`%LOCALAPPDATA%\vermar\colors.txt`,
+hasta 50); un aviso abajo lo confirma. Esc o clic derecho cancela; las flechas mueven el cursor
+de a un píxel (con Shift, de a 10). Mientras eliges, la pantalla queda "congelada" en una
+captura (unos 8 MB a 1080p, que se liberan al terminar). Para tenerlo a mano, dale un atajo en
+Ajustes → Comandos y scripts.
+
+**Traducir** usa el traductor gratuito de Google, el mismo que usa la extensión de Raycast: no
+pide clave, pero no es un servicio oficial y podría dejar de funcionar si Google lo cambia. El
+texto se envía a Google (necesita internet; sin conexión, lo avisa). Consulta cuando dejas de
+escribir 0,3 s, en un hilo aparte, así no se traba el launcher.
+
+**Con DeepL** (opcional, recomendado): crea una cuenta gratuita en
+[deepl.com/pro-api](https://www.deepl.com/pro-api) (la "API Free" da 500.000 caracteres al
+mes), copia tu clave y pégala en Ajustes → Comandos y scripts → "Traducir con DeepL". Vermar
+la comprueba con DeepL antes de guardarla y te muestra cuánto llevas usado del mes.
+- Desde ahí se traduce con DeepL, un servicio oficial. Debajo de cada traducción dice quién
+  tradujo ("Español → Inglés · DeepL").
+- Si DeepL no tiene el idioma (DeepL tiene unos 30; Google, más de 100), se le acaba el cupo
+  del mes o falla, esa traducción se hace con Google, y lo verás en el subtítulo.
+- La clave se guarda **cifrada** con la protección de datos de Windows en
+  `%APPDATA%\vermar\deepl.key`: solo tu usuario, en este equipo, puede leerla. No va en
+  config.toml. "Quitar clave" la borra.
+
+**Cerrar procesos** en detalle:
+- **Cerrar** (Enter) es como la ✕ de la ventana: la app puede preguntar si guardar. Si no tiene
+  ventanas, avisa y sugiere forzar el cierre.
+- **Forzar cierre** (`Ctrl+Enter`) pide repetirlo para confirmar, porque lo que no se guardó se
+  pierde.
+- La lista se actualiza sola cada 1,5 s mientras está abierta, sin perder la fila seleccionada.
+  La memoria es la del Administrador de tareas (privada) y la CPU, la del último intervalo.
+- Solo muestra los procesos de tu sesión, sin los de Windows que no se deben cerrar (`csrss`,
+  `dwm`, `svchost`…). Las apps que corren como administrador no se pueden forzar sin serlo:
+  Vermar lo avisa.
+- **Snippets y emoji**: pegar o solo copiar.
+
+**Pegar** copia el texto, devuelve el foco a la ventana que tenías activa antes de abrir
+Vermar y simula `Ctrl+V`. Si esa ventana ya no existe, el texto queda en el portapapeles.
+
+### Herramientas y Tienda
+
+Como en Raycast, hay dos cosas distintas:
+
+- **Herramientas**: lo que trae Vermar (Calculadora, Portapapeles, Colores, Spotify…). Vienen
+  dentro del programa y no se instalan ni se desinstalan: cada una se **prende o se apaga** con
+  el interruptor de su página en Ajustes (o en la bienvenida). Apagarla la detiene al instante:
+  sus resultados y comandos desaparecen y deja de trabajar en segundo plano (el portapapeles
+  deja de guardar lo que copias, el índice de archivos se suelta de la memoria). Se guarda en
+  `config.toml`: `disabled_tools = ["spotify", "svgl"]`. Las aplicaciones no se pueden apagar.
+- **Tienda**: las extensiones que se instalan aparte. Todavía no hay ninguna, así que la Tienda
+  (`store ` o `tienda `) no aparece hasta que Vermar pueda correr extensiones.
+
+### Spotify
+
+Como "Spotify Player" de Raycast, pero sin cuenta de desarrollador ni clave: usa el control
+multimedia de Windows (el de la ventanita del volumen) **dirigido solo a la sesión de
+Spotify**, así no pausa un video del navegador. Funciona con la app de escritorio (la del
+sitio de Spotify o la de la Tienda) y no necesita internet.
+
+- `sp ` muestra la tarjeta **Ahora suena** y los controles. Mientras se ve, se vuelve a leer
+  Spotify cada medio segundo: si cambia la canción o la pausas desde otro lado, se actualiza.
+- Los comandos **Spotify: reproducir o pausar**, **Spotify: siguiente canción**, **Spotify:
+  canción anterior** y **Spotify: ahora suena** salen en la búsqueda normal; dales un atajo en
+  Ajustes → Comandos y scripts. Con Spotify cerrado, reproducir lo abre.
+- Aleatorio y repetir aparecen solo si Spotify los informa a Windows.
+- Las carátulas quedan en `%LOCALAPPDATA%\vermar\spotify` (las 8 últimas).
+
+Lo que necesitaría la API web de Spotify (con una cuenta de desarrollador y conectar tu
+cuenta): ver los resultados de búsqueda dentro del launcher, "me gusta", agregar a una lista,
+tu biblioteca o elegir el dispositivo. Por eso `sp texto` abre la búsqueda en la app.
+
+### Notas
+
+Como Raycast Notes: una ventana flotante (siempre encima, se puede cambiar) para apuntar cosas
+rápido. Ábrela con los comandos **Notas** (la última nota; si ya está al frente, la cierra),
+**Nueva nota** o **Buscar notas**. Dales un atajo en Ajustes → Comandos y scripts para
+tenerlas a un atajo de distancia.
+
+- **Formato mientras escribes**: `# `, `## `, `### ` títulos; `- ` lista; `1. ` lista numerada;
+  `[] ` tarea; `> ` cita; ```` ``` ```` bloque de código; `---` separador. El renglón donde está el
+  cursor muestra su Markdown (`**negrita**`); los demás se ven con formato.
+- **Atajos**: `Ctrl+B` negrita, `Ctrl+I` cursiva, `Ctrl+U` subrayado, `Ctrl+Shift+S` tachado,
+  `Ctrl+E` código, `Ctrl+L` enlace (usa la URL copiada si hay), `Ctrl+Enter` abre el enlace del
+  renglón, `Ctrl+1/2/3` títulos, `Ctrl+0` texto normal, `Ctrl+Shift+7/8/9` listas, `Ctrl+Shift+Q`
+  cita, `Ctrl+Shift+E` bloque de código, `Tab`/`Shift+Tab` sangría de listas. `Ctrl+A` dos veces
+  selecciona toda la nota (para copiarla o borrarla).
+- **Barra de formato**: el botón `T` abajo a la derecha (o `Ctrl+Shift+T`) muestra los botones de
+  títulos, estilos, enlace, imagen, código, cita y listas.
+- **Imágenes**: pega una captura o una imagen copiada con `Ctrl+V`, o archivos de imagen copiados
+  en el Explorador, o elige una con el botón de imagen. Se guardan en `notes\assets\`. Las de
+  internet (`![](https://…)`) se bajan una vez a `%LOCALAPPDATA%\vermar\notes-images`.
+- **`Ctrl+P`**: buscar y abrir notas (fijadas primero, luego las más recientes). `Ctrl+Shift+P`
+  fija y `Ctrl+Shift+D` borra (pide repetirlo).
+- **`Ctrl+K`**: copiar la nota (Markdown o texto), nueva, duplicar, fijar, abrir enlace, barra de
+  formato, siempre encima, ajustar el alto, abrir la carpeta y borrar.
+- `Ctrl+N` nota nueva, `Esc` cierra (el foco vuelve a donde estabas).
+- La ventana crece con la nota hasta el 80 % de la pantalla; si cambias el alto a mano, se queda
+  así (Ctrl+K → "Ajustar el alto a la nota" lo devuelve). Se arrastra por la barra de arriba y
+  recuerda dónde la dejaste.
+
+Las notas son archivos Markdown en `%APPDATA%\vermar\notes\` (puedes abrirlas con cualquier
+editor); se guardan solas un momento después de cada cambio. Borrar una nota la mueve a
+`notes\papelera\`. Una nota vacía no se guarda.
+
+### Scripts propios
+
+Cada archivo `.ps1`, `.bat`, `.cmd` o `.py` de `%APPDATA%\vermar\scripts` aparece como un
+comando (búscalo por su título). La carpeta se lee cada vez que abres Vermar: los scripts
+nuevos o editados aparecen sin reiniciar. Ábrela con el comando **Carpeta de scripts** o desde
+el ícono de la bandeja. La primera vez trae tres ejemplos:
+
+| Script | Qué hace |
+|---|---|
+| `copiar-fecha.ps1` | Copia la fecha y hora (`2026-11-16 14:05`) |
+| `agregar-nota.ps1` | `nota comprar pan` agrega esa línea a `Documentos\notas.txt` |
+| `ver-mi-ip.bat` | Abre una consola con `ipconfig` |
+
+Los datos del script van en comentarios al inicio (todos opcionales):
+
+```powershell
+# @vermar.title Agregar nota                  (si falta: el nombre del archivo)
+# @vermar.description Guarda una línea en notas.txt
+# @vermar.keyword nota                        (para llamarlo con argumento: "nota texto")
+# @vermar.keywords apuntes recordatorio       (palabras extra para buscarlo)
+# @vermar.argument Texto de la nota           (si lo pide; llega como primer argumento)
+# @vermar.mode silent                         (silent, terminal o copy)
+```
+
+En `.bat`/`.cmd` usa `:: @vermar.title ...`; en `.py`, `# @vermar.title ...`.
+
+| Modo | Qué pasa |
+|---|---|
+| `silent` (por defecto) | Corre sin ventana. Si termina con error, avisa con una notificación |
+| `terminal` | Abre una consola. En `.ps1` queda abierta; en `.bat` termina con `pause`, en `.py` con `input()` |
+| `copy` | Corre sin ventana y copia al portapapeles lo que imprime (avisa con una notificación) |
+
+Si un script pide argumento y presionas Enter sin escribirlo, Vermar deja escrita su palabra
+clave para que lo agregues. Con `Ctrl+K`: editar el script (Bloc de notas) o mostrarlo en la carpeta.
+
+## Compilar
+
+Requisitos: Windows 10/11, [Rust](https://rustup.rs) (toolchain MSVC estable) y las
+*Visual Studio Build Tools* con la carga de trabajo "Desarrollo para el escritorio con C++".
+
+```bash
+cargo build --release
+```
+
+El ejecutable queda en `target\release\vermar.exe`. Para correr las pruebas:
+
+```bash
+cargo test --workspace
+```
+
+## Instalar
+
+Desde la raíz del repositorio (compila primero si hace falta):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+Instala solo para tu usuario, sin permisos de administrador:
+
+- copia `vermar.exe` a `%LOCALAPPDATA%\Programs\Vermar`;
+- crea el acceso directo en el menú Inicio;
+- lo registra en **Configuración → Aplicaciones → Aplicaciones instaladas** (desde ahí se desinstala);
+- lo pone a arrancar al iniciar sesión (con `-NoAutostart`, no);
+- lo abre y avisa con una notificación.
+
+Para actualizar, vuelve a correr el instalador: cierra la copia instalada y la reemplaza.
+Para desinstalar, usa "Aplicaciones instaladas" o
+`%LOCALAPPDATA%\Programs\Vermar\uninstall.ps1`. Tu configuración, scripts e historial se
+conservan; con `-RemoveData` se borran también.
+
+### Bandeja del sistema
+
+Vermar pone un ícono junto al reloj. En Windows 11 los íconos nuevos quedan ocultos detrás
+de la flecha `^`; arrástralo a la barra si quieres verlo siempre.
+
+- **Clic**: abre Vermar.
+- **Clic derecho**: Ajustes…, Carpeta de scripts, Iniciar con Windows (marca/desmarca) y Salir.
+
+Los mismos comandos existen en la barra: escribe `ajustes`, `inicio con windows` o `salir`.
+
+## Configuración inicial
+
+La primera vez que abres Vermar aparece una bienvenida de cinco pasos: el atajo para abrirlo,
+la apariencia (como Windows, clara u oscura), qué herramientas quieres, tus cuentas (Spotify y
+la clave de DeepL, las dos opcionales) y unos atajos para empezar. Todo se aplica al momento.
+Para verla de nuevo: menú de Vermar (las tres líneas, abajo a la izquierda) → **Configuración
+inicial**.
+
+## Ajustes
+
+Presiona `Ctrl+,` en el launcher (o usa su menú de tres líneas), escribe `ajustes`, elige
+**Ajustes…** en el ícono de la bandeja o ejecuta `vermar.exe --settings` (abre la ventana de
+la copia que ya está corriendo). La ventana se crea al abrirla y se destruye al cerrarla:
+mientras no la usas no ocupa memoria. La primera vez se abre centrada (880 × 560 px lógicos,
+unos 1100 × 700 px a 125 %); después, donde y del tamaño que la dejaste.
+
+Como en Raycast, el menú lateral tiene **arriba lo de Vermar** (General, Atajos y comandos,
+Acerca de) y **abajo todas las herramientas**. Cada herramienta tiene su página: el ícono, el
+nombre y qué hace; un interruptor para prenderla o apagarla; sus ajustes
+propios (las carpetas de apps y de archivos, el portapapeles, los snippets, la carpeta de
+scripts, la clave de DeepL, la cuenta de Spotify); qué usa, y sus comandos, con alias y atajo.
+
+Los cambios se guardan en silencio y se ven al instante, también en el launcher si lo tienes
+abierto (hacer clic en Ajustes no lo cierra): el tema cambia con un fundido corto y el tamaño
+de la interfaz crece o se achica de a poco, siempre centrado. Solo aparece un aviso si algo no
+se pudo guardar.
+
+| Sección | Qué se ajusta |
+|---|---|
+| **General** | Abrir al iniciar sesión, ícono en la bandeja, atajo global (haz clic en el campo y presiona la combinación; **Restaurar** vuelve a `Alt+\|`), apariencia (seguir al sistema, modo claro u oscuro y un tema de color para cada modo, con vista previa) y tamaño de la interfaz (pequeño, mediano, grande) |
+| **Aplicaciones** | Cada app con su ícono: alias, atajo propio y si aparece en la búsqueda. Carpetas de apps portables (.exe) y **Reescanear** |
+| **Búsqueda de archivos** | Activarla, carpetas extra, nombres de carpetas a ignorar, **Reconstruir el índice** y su estado |
+| **Comandos y scripts** | Cada comando y script: activo o no, alias y atajo. Carpeta de scripts |
+| **Portapapeles y snippets** | Guardar historial, cuántos elementos, apps a ignorar; crear, editar y borrar snippets |
+| **Acerca de** | Versión, memoria en uso y la carpeta de configuración |
+
+Arriba a la izquierda hay un buscador de ajustes. Cada cambio se valida antes de guardarse:
+el atajo necesita Ctrl, Alt o Win (salvo F1–F24), no puede chocar con el principal ni con el de
+otro resultado y debe estar libre (si otra app lo usa, se avisa). Los alias no se repiten.
+
+- **Alias**: escribir exactamente el alias pone ese resultado primero (`code` → Visual Studio Code).
+- **Atajo por resultado**: abre la app o ejecuta el comando desde cualquier lado, sin abrir el
+  launcher. Para quitarlo, la ✕ junto al campo (o Retroceso mientras se graba).
+- **Ocultar / desactivar**: el resultado no aparece en la búsqueda ni en la pantalla inicial.
+
+### Temas
+
+Vienen 23 temas, 13 oscuros y 10 claros: Vermar Oscuro y Claro, Grafito, Medianoche, Bosque,
+Papel, Niebla, Catppuccin (Mocha y Latte), Dracula, Nord (y Nord Claro), Tokyo Night (y Day),
+Gruvbox, Rosé Pine (y Dawn), Solarized, One Dark y GitHub. En config.toml, `theme_dark` y
+`theme_light` dicen cuál usar en cada modo, y `theme` (`"system"`, `"light"` o `"dark"`) cuál
+de los dos va ahora.
+
+Los temas son datos: están en [`crates/vermar-app/themes.toml`](crates/vermar-app/themes.toml).
+Para agregar uno, crea un `.toml` con el mismo formato en `%APPDATA%\vermar\themes` (Ajustes →
+General → Temas propios → **Abrir carpeta**) y vuelve a abrir Ajustes:
+
+```toml
+[[theme]]
+id = "mi-tema"
+name = "Mi tema"
+dark = true
+background = "#1e1e2e"       # fondo
+selection = "#313244"        # fila seleccionada
+text = "#cdd6f4"             # texto
+text_secondary = "#9399b2"   # texto secundario
+accent = "#cba6f7"           # acento (interruptores, foco)
+border = "#313244"           # líneas y bordes
+shadow = "#00000040"         # sombra (opcional)
+danger = "#dc2626"           # errores (opcional)
+```
+
+Los colores van como `#RRGGBB` o `#RRGGBBAA`. Un tema con el `id` de uno de fábrica lo
+reemplaza; si un color está mal escrito, el tema se salta y Ajustes lo avisa.
+
+## Configuración
+
+Al primer arranque se crea `%APPDATA%\vermar\config.toml`. Es la única fuente de verdad: la
+ventana de ajustes lo lee y lo escribe (sin borrar tus comentarios), y si lo editas a mano los
+cambios se aplican solos al guardar, sin reiniciar. Si el archivo queda con un error, Vermar
+sigue con la configuración anterior y lo avisa.
+
+Los ajustes por resultado (ocultos, alias, atajos) se guardan en la tabla `[items]`, con la
+clave de cada resultado:
+
+```toml
+[items]
+"apps:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App" = { alias = "calc", hotkey = "Ctrl+Alt+C" }
+"system:5" = { hidden = true }   # Vaciar papelera, desactivado
+```
+
+```toml
+# Atajo global. "Win" = la tecla Windows sola. Otros: "Alt+|", "Alt+Space", "Ctrl+Shift+Space"
+hotkey = "Win"
+
+# Moneda destino cuando escribes "100 usd" sin indicar a cuál convertir
+base_currency = "COP"
+
+# Opacidad de la ventana: 1.0 = opaca, 0.98 = ligeramente transparente (por defecto)
+opacity = 0.98
+
+# Buscadores web: escribe "<prefijo> <texto>"
+[web_search]
+g = { name = "Google", url = "https://www.google.com/search?q={q}" }
+yt = { name = "YouTube", url = "https://www.youtube.com/results?search_query={q}" }
+```
+
+Secciones de las funciones nuevas (si faltan en tu `config.toml`, se usan estos valores):
+
+```toml
+[clipboard]
+enabled = true        # false: no se escucha ni se guarda nada
+max_items = 200
+
+[files]
+enabled = true
+folders = ['D:\Proyectos']   # además de Escritorio, Documentos, Descargas, Imágenes, Música, Videos y OneDrive
+max_files = 300000            # tope del índice (cuida la RAM)
+
+[snippets]
+gracias = "¡Muchas gracias por tu ayuda!"
+hoy = "{fecha}"                 # {fecha} → 16/11/2026, {hora} → 14:05
+firma = "Saludos,\nAna"         # \n = salto de renglón
+```
+
+**El atajo**: los símbolos (como `|`) se traducen a la tecla física según tu distribución de
+teclado, así que `Alt+|` funciona en teclado latinoamericano. Si otra app ya usa el atajo,
+Vermar se abre mostrando el error abajo a la izquierda; cambia `hotkey` y reinícialo.
+Con `hotkey = "Win"` cuenta solo presionar y soltar la tecla Windows sin otra tecla: Win+E,
+Win+D, etc. siguen siendo de Windows. (Con una app abierta como administrador en primer plano,
+Windows no le pasa el teclado a Vermar y se abre el menú Inicio.)
+
+Otros archivos:
+
+| Archivo | Contenido |
+|---|---|
+| `%APPDATA%\vermar\usage.toml` | Usos y fecha del último uso de cada resultado: ranking y "Sugerencias" (se puede borrar) |
+| `%LOCALAPPDATA%\vermar\rates.json` | Caché de tasas de cambio (se renueva cada 12 h) |
+| `%LOCALAPPDATA%\vermar\clipboard\` | Historial del portapapeles: `history.json` (textos) y un `.dib` por imagen (máx. 10) |
+| `%APPDATA%\vermar\scripts\` | Tus scripts |
+| `%LOCALAPPDATA%\vermar\icons\` | Caché de íconos ya procesados, en PNG, uno por tamaño de pantalla (~1 KB cada uno; se puede borrar) |
+
+## Interfaz
+
+- **Íconos de apps y archivos**, nítidos a cualquier escala de pantalla:
+  - Se dibujan a 22 px lógicos, que a 125 % son 28 px reales. Cada ícono se prepara a ese
+    tamaño exacto, así se copia píxel a píxel sin estirarse.
+  - Se le piden a Windows grandes (64 px × la escala, con `IShellItemImageFactory`) y se
+    reducen con un filtro de promedio de área, con alfa premultiplicado (sin halos).
+  - Las apps de la Tienda (UWP/MSIX) usan el logo de su paquete: se lee `AppxManifest.xml` y se
+    elige la variante sin placa (`altform-unplated`, o `lightunplated` con tema claro) del
+    tamaño más cercano. Si no hay, se usa el ícono del shell.
+  - Ya procesados se guardan en la caché como PNG. Un hilo aparte los extrae; la lista solo
+    crea las filas visibles, así que solo se cargan los íconos que se ven.
+  - Si no se puede extraer, la fila muestra un ícono genérico vectorial (nítido).
+  - Los archivos comunes comparten el ícono de su tipo (todos los `.pdf` usan uno).
+- **Íconos propios** (calculadora, comandos, web…): SVG en `crates/vermar-app/ui/icons`.
+  Van dentro del `.exe`.
+- **Logo**: la V azul en su cuadro redondeado azul noche, con su `.ico` para el programa y
+  la bandeja (16 a 256 px; en los chicos la V va más grande para que se lea).
+- **Animación y transparencia**: la ventana es "en capas" (`WS_EX_LAYERED`); la opacidad la
+  aplica Windows al componer, sin redibujar. La sombra la pone el DWM. Al abrir, aparece ya
+  al 45 % y llega a su opacidad en 60 ms; al cerrar, se desvanece en 50 ms.
+- **Apertura rápida**: al cerrar, la ventana no se oculta de verdad sino que queda "guardada":
+  creada y dibujada, invisible y dejando pasar los clics, y el foco vuelve a la ventana donde
+  estabas. Abrirla otra vez es solo hacerla visible (mediana de 14 ms desde el atajo, contra
+  ~28 ms ocultándola y mostrándola con Windows, que además la redibuja entera). Si alguna vez
+  Windows no le da el foco, se muestra de la forma normal.
+- No hay desenfoque del fondo (el efecto acrílico de Raycast): con el renderizador por
+  software que usamos para gastar poca RAM, Windows trataría toda la ventana como
+  transparente. Por eso la transparencia es uniforme y muy leve.
+
+## Permisos
+
+Vermar no necesita permisos de administrador. Notas:
+
+- **Atajo global** (`RegisterHotKey`): disponible para cualquier app de usuario.
+- **Comandos del sistema**: bloquear, suspender, apagar y reiniciar usan privilegios que tu
+  usuario ya tiene. Vaciar la papelera muestra la confirmación de Windows.
+- **Ejecutar como administrador** (Ctrl+K sobre una app): muestra el aviso UAC normal de Windows.
+- **Monedas**: es la única función que usa internet (descarga tasas de `open.er-api.com`).
+- **Portapapeles**: Vermar guarda en disco, sin cifrar, lo que copias (como el historial
+  Win+V de Windows). No guarda lo que los gestores de contraseñas (KeePass, Bitwarden,
+  1Password…) marcan como privado, ni textos de más de ~256 000 caracteres ni imágenes de
+  más de 40 MB. Para desactivarlo: `[clipboard] enabled = false`.
+- **Pegar** usa `SendInput` para simular `Ctrl+V`. Windows no deja enviar teclas a apps que
+  corren como administrador desde una app normal: en esas, el texto queda copiado y lo pegas tú.
+- **Scripts**: Vermar solo ejecuta un script cuando lo eliges. Los `.ps1` corren con
+  `-ExecutionPolicy Bypass` (son tus archivos, en tu carpeta); revisa lo que pongas ahí.
+- **Inicio con Windows**: es un valor en `HKCU\...\CurrentVersion\Run`, el mismo que muestra
+  el Administrador de tareas en "Aplicaciones de arranque".
+- **Archivos**: el índice vive solo en memoria y no sale de tu equipo. Se salta carpetas ocultas
+  y de sistema, `node_modules`, `target`, `venv` y similares.
+
+## Estructura
+
+```
+crates/
+  vermar-core/    trait Provider, tipos de resultado, búsqueda difusa
+  vermar-app/     el ejecutable: ventana Slint, atajo, motor y ranking por uso
+  vermar-apps/    apps del menú Inicio (clásicas y de la Store)
+  vermar-calc/    calculadora, unidades y monedas
+  vermar-system/  bloquear, suspender, apagar, reiniciar, cerrar sesión, papelera
+  vermar-web/     búsqueda web con prefijos y apertura de URLs
+  vermar-clipboard/  historial del portapapeles (texto e imágenes)
+  vermar-files/   índice y búsqueda de archivos
+  vermar-processes/ lista de procesos (memoria, CPU) y cerrarlos
+  vermar-translate/ traducir con Google mientras escribes
+  vermar-editors/ proyectos recientes de VS Code y parecidos
+  vermar-colors/  elegir colores de la pantalla e historial
+  vermar-svgl/    logos de svgl.app
+  vermar-fonts/   fuentes de Google Fonts con vista previa
+  vermar-notes/   notas: guardado, bloques de Markdown e imágenes
+  vermar-media/   Spotify: lo que suena, controles y búsqueda
+  vermar-snippets/   snippets y selector de emoji
+  vermar-scripts/ comandos propios con scripts
+```
+
+Cada función es un *proveedor* que implementa `vermar_core::Provider`. Para agregar una
+función nueva: crea una crate en `crates/`, implementa el trait y agrégala en
+`crates/vermar-app/src/main.rs`.

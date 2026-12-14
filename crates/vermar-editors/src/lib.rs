@@ -16,6 +16,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 use vermar_core::{
@@ -254,30 +255,88 @@ fn display_parent(path: &str, home: Option<&str>) -> String {
 pub struct EditorsProvider {
     editors: Vec<Editor>,
     projects: Vec<Project>,
+    /// Cuándo llegó la lista que tenemos (`None`: todavía ninguna).
     scanned: Option<Instant>,
+    /// Hay que releerla aunque sea reciente (se abrió el launcher o un proyecto).
+    stale: bool,
+    /// Lectura en curso en otro hilo.
+    pending: Option<Receiver<Vec<Project>>>,
     home: Option<String>,
     fuzzy: Fuzzy,
 }
 
 impl Default for EditorsProvider {
     fn default() -> Self {
-        Self {
+        let mut provider = Self {
             editors: installed(),
             projects: Vec::new(),
             scanned: None,
+            stale: false,
+            pending: None,
             home: std::env::var("USERPROFILE").ok(),
             fuzzy: Fuzzy::new(),
+        };
+        // Se lee desde ya, en otro hilo: así está lista para la primera búsqueda.
+        if !provider.editors.is_empty() {
+            provider.start_scan();
         }
+        provider
     }
 }
 
 impl EditorsProvider {
+    /// Deja la lista al día sin trabar la interfaz: leer cientos de carpetas
+    /// de `workspaceStorage` puede tardar (al encender el PC, casi medio
+    /// segundo), así que se relee en otro hilo y mientras tanto se usa la que
+    /// había. Solo si todavía no hay ninguna lista se espera a que llegue.
     fn refresh(&mut self) {
-        if self.scanned.is_some_and(|t| t.elapsed() < FRESH_FOR) {
-            return;
+        self.receive(false);
+        let old = self.stale || self.scanned.is_none_or(|t| t.elapsed() >= FRESH_FOR);
+        if old && self.pending.is_none() {
+            self.start_scan();
         }
-        self.projects = scan(&self.editors);
-        self.scanned = Some(Instant::now());
+        if self.scanned.is_none() {
+            self.receive(true);
+        }
+    }
+
+    fn start_scan(&mut self) {
+        self.stale = false;
+        let editors = self.editors.clone();
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("projects".into())
+            .spawn(move || {
+                let _ = tx.send(scan(&editors));
+            });
+        match spawned {
+            Ok(_) => self.pending = Some(rx),
+            // Sin hilo (rarísimo): se lee aquí mismo, como antes.
+            Err(_) => {
+                self.projects = scan(&self.editors);
+                self.scanned = Some(Instant::now());
+            }
+        }
+    }
+
+    /// Toma la lista leída en otro hilo, si ya llegó (con `wait`, la espera).
+    fn receive(&mut self, wait: bool) {
+        let Some(rx) = &self.pending else {
+            return;
+        };
+        let projects = if wait {
+            rx.recv().ok()
+        } else {
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                result => result.ok(),
+            }
+        };
+        self.pending = None;
+        if let Some(projects) = projects {
+            self.projects = projects;
+            self.scanned = Some(Instant::now());
+        }
     }
 
     fn editor(&self, id: usize) -> Option<&Editor> {
@@ -459,17 +518,21 @@ impl Provider for EditorsProvider {
             .spawn()
             .map_err(|e| format!("no se pudo abrir {}: {e}", editor.name))?;
         // La próxima vez, este editor es el más reciente para el proyecto.
-        self.scanned = None;
+        self.stale = true;
         Ok(Outcome::Hide)
     }
 
     fn on_show(&mut self) {
         // Al abrir el launcher, que se relea (pudiste abrir proyectos nuevos).
+        // Empieza ya, en otro hilo: para cuando escribas, suele estar lista.
         if self
             .scanned
             .is_some_and(|t| t.elapsed() > Duration::from_secs(2))
         {
-            self.scanned = None;
+            self.stale = true;
+        }
+        if self.stale && self.pending.is_none() && !self.editors.is_empty() {
+            self.start_scan();
         }
     }
 }

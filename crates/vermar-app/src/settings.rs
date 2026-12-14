@@ -38,7 +38,7 @@ thread_local! {
     static COMMANDS: RefCell<Option<Rc<ItemsModel>>> = const { RefCell::new(None) };
     /// Comandos de la herramienta abierta (su página).
     static TOOL_COMMANDS: RefCell<Option<Rc<ItemsModel>>> = const { RefCell::new(None) };
-    /// La herramienta abierta (índice en `store::TOOLS`).
+    /// La herramienta abierta (índice en `tools::TOOLS`).
     static CURRENT_TOOL: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Revisa cuándo termina de indexar y actualiza la memoria en "Acerca de".
     static TICK: slint::Timer = slint::Timer::default();
@@ -149,8 +149,8 @@ fn page_of_key(key: &str) -> (i32, String) {
         "shortcuts" => (1, "Atajos y comandos".into()),
         "about" => (ABOUT_PAGE, "Acerca de".into()),
         id => (
-            crate::store::page_of(id),
-            crate::store::TOOLS
+            crate::tools::page_of(id),
+            crate::tools::TOOLS
                 .iter()
                 .find(|t| t.id == id)
                 .map_or("", |t| t.name)
@@ -282,7 +282,7 @@ pub const ABOUT_PAGE: i32 = 2;
 
 /// La página de la herramienta Spotify.
 pub fn spotify_page() -> i32 {
-    crate::store::page_of("spotify")
+    crate::tools::page_of("spotify")
 }
 
 /// Abre la ventana en una página (o la trae al frente en esa página).
@@ -757,7 +757,7 @@ fn refresh_commands(app: &crate::App, cfg: &config::Config) {
     let mut mine: Vec<vermar_core::ResultItem> = Vec::new();
     let mut commands = Vec::with_capacity(tagged.len());
     for (provider, item) in tagged {
-        if current.is_some() && crate::store::tool_of(provider, &item.key) == current {
+        if current.is_some() && crate::tools::tool_of(provider, &item.key) == current {
             mine.push(item.clone());
         }
         commands.push(item);
@@ -1421,34 +1421,9 @@ fn wire(window: &Settings) {
     });
     window.on_tool_set_active(|on| {
         if let Some(i) = CURRENT_TOOL.with(|c| c.get())
-            && let Err(e) = crate::store::set_active(i, on)
+            && let Err(e) = crate::tools::set_active(i, on)
         {
             show_status(&format!("No se pudo guardar: {e}"), true);
-        }
-    });
-    let weak = window.as_weak();
-    window.on_tool_uninstall(move || {
-        let Some(i) = CURRENT_TOOL.with(|c| c.get()) else {
-            return;
-        };
-        crate::store::set_installed(i, false);
-        // Ya no está en el menú: se vuelve a General.
-        if let Some(window) = weak.upgrade() {
-            window.invoke_go(0);
-        }
-        if let Some(tool) = crate::store::TOOLS.get(i) {
-            show_status(
-                &format!(
-                    "{} se desinstaló. Puedes volver a instalarla desde la Tienda.",
-                    tool.name
-                ),
-                false,
-            );
-        }
-    });
-    window.on_tool_open_store(|| {
-        if let Some(i) = CURRENT_TOOL.with(|c| c.get()) {
-            crate::open_store_page(i);
         }
     });
     window.on_deepl_save(|key| deepl_save(key.to_string()));
@@ -1803,15 +1778,14 @@ fn wm_gap_index(px: u32) -> i32 {
 
 /// La lista de herramientas del menú y la página de la abierta.
 fn refresh_tools(window: &Settings, cfg: &config::Config) {
-    use crate::store::{TOOLS, is_active, is_installed};
+    use crate::tools::{TOOLS, is_active};
     let nav: Vec<crate::ToolNav> = TOOLS
         .iter()
         .map(|t| crate::ToolNav {
             id: t.id.into(),
             name: t.name.into(),
             glyph: t.glyph.into(),
-            installed: t.core || is_installed(cfg, t.id),
-            active: t.core || is_active(cfg, t.id),
+            active: is_active(cfg, t.id),
         })
         .collect();
     window.set_tools(ModelRc::new(VecModel::from(nav)));
@@ -1822,8 +1796,7 @@ fn refresh_tools(window: &Settings, cfg: &config::Config) {
         name: tool.name.into(),
         description: tool.description.into(),
         glyph: tool.glyph.into(),
-        installed: tool.core || is_installed(cfg, tool.id),
-        active: tool.core || is_active(cfg, tool.id),
+        active: is_active(cfg, tool.id),
         core: tool.core,
     });
 }
@@ -1876,14 +1849,16 @@ fn set_deepl_status(text: &str, error: bool) {
 fn show_deepl(window: &Settings) {
     let has_key = crate::secret::load(DEEPL).is_some();
     window.set_deepl_has_key(has_key);
-    let (text, error) = DEEPL_STATUS.with(|s| s.borrow().clone()).unwrap_or_else(|| {
-        let text = if has_key {
-            "Traduce con DeepL; si no tiene el idioma o falla, con Google."
-        } else {
-            "Opcional: con una clave gratis de DeepL; sin ella se usa Google."
-        };
-        (text.to_string(), false)
-    });
+    let (text, error) = DEEPL_STATUS
+        .with(|s| s.borrow().clone())
+        .unwrap_or_else(|| {
+            let text = if has_key {
+                "Traduce con DeepL; si no tiene el idioma o falla, con Google."
+            } else {
+                "Opcional: con una clave gratis de DeepL; sin ella se usa Google."
+            };
+            (text.to_string(), false)
+        });
     window.set_deepl_status(text.into());
     window.set_deepl_error(error);
 }

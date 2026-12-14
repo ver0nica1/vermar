@@ -649,7 +649,7 @@ export component WelcomeWindow inherits Window {
                                         }
                                         Switch {
                                             y: (parent.height - self.height) / 2;
-                                            checked: tool.installed;
+                                            checked: tool.active;
                                             toggled => {
                                                 root.set-tool(tool.id, self.checked);
                                             }

@@ -39,9 +39,9 @@ pub struct Engine {
     hidden: HashSet<String>,
     /// Alias en minúsculas → clave del resultado.
     aliases: HashMap<String, String>,
-    /// Proveedores de herramientas desinstaladas en la Tienda (no responden).
+    /// Proveedores de herramientas apagadas en Ajustes (no responden).
     off_providers: HashSet<&'static str>,
-    /// Comandos sueltos de herramientas desinstaladas (p. ej. las notas, que
+    /// Comandos sueltos de herramientas apagadas (p. ej. las notas, que
     /// viven en el proveedor de Vermar).
     off_keys: HashSet<String>,
     /// Resultado y acción que esperan respuesta en el diálogo de
@@ -66,14 +66,14 @@ impl Engine {
         }
     }
 
-    /// Lo que se desinstaló en la Tienda: nombres de proveedores y claves de
+    /// Lo que se apagó en Ajustes: nombres de proveedores y claves de
     /// comandos que no deben aparecer.
     pub fn set_disabled(&mut self, providers: HashSet<&'static str>, keys: HashSet<String>) {
         self.off_providers = providers;
         self.off_keys = keys;
     }
 
-    /// ¿Hay que esconder este resultado (oculto en Ajustes o desinstalado)?
+    /// ¿Hay que esconder este resultado (oculto en Ajustes o apagado)?
     fn is_hidden(&self, key: &str) -> bool {
         self.hidden.contains(key) || self.off_keys.contains(key)
     }
@@ -180,7 +180,7 @@ impl Engine {
             }
         }
 
-        // Ocultos en los ajustes (o desinstalados): fuera.
+        // Ocultos en los ajustes (o apagados): fuera.
         if !self.hidden.is_empty() || !self.off_keys.is_empty() {
             let (hidden, off) = (&self.hidden, &self.off_keys);
             self.results

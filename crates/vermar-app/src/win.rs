@@ -401,17 +401,27 @@ pub fn set_alpha(hwnd: HWND, alpha: u8) {
 /// Dice si quedó al frente.
 pub fn focus(hwnd: HWND) -> bool {
     // Windows solo deja robar el foco al proceso que recibió la última
-    // entrada del usuario; como el atajo lo recibimos nosotros, casi siempre
-    // se permite. A veces igual lo niega (otra app tiene el foco "asegurado"):
-    // entonces nos unimos un instante a la cola de entrada de la ventana que
-    // está al frente, y así Windows sí nos lo da.
+    // entrada del usuario. Con la tecla Windows (que se queda el gancho) eso
+    // no siempre cuenta, sobre todo la primera vez que se abre la ventana.
+    // Entonces se manda la tecla muda de Vermar y se vuelve a pedir: con eso
+    // Windows lo permite. Como último recurso nos unimos un instante a la
+    // cola de entrada de la ventana que está al frente; ojo, eso hacía que
+    // se perdieran las teclas escritas justo después de abrir.
     // SAFETY: llamadas Win32 sobre nuestra ventana y la que está al frente;
     // la unión de colas se deshace siempre.
     unsafe {
         let _ = SetForegroundWindow(hwnd);
         if GetForegroundWindow() == hwnd {
+            crate::boottrace::mark("foco: directo");
             return true;
         }
+        crate::hotkey::send_silent_key();
+        let _ = SetForegroundWindow(hwnd);
+        if GetForegroundWindow() == hwnd {
+            crate::boottrace::mark("foco: con tecla muda");
+            return true;
+        }
+        crate::boottrace::mark("foco: con AttachThreadInput");
         let current = GetForegroundWindow();
         let theirs = GetWindowThreadProcessId(current, None);
         let ours = GetCurrentThreadId();

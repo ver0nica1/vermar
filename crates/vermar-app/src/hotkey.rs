@@ -17,15 +17,17 @@ use std::time::Instant;
 
 use windows::Win32::Foundation::LRESULT;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
     UnregisterHotKey, VkKeyScanW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, EVENT_SYSTEM_FOREGROUND, GetMessageW, HHOOK, MSG, PostThreadMessageW,
-    SetWindowsHookExW, WH_KEYBOARD, WINEVENT_OUTOFCONTEXT, WM_APP, WM_HOTKEY,
+    CallNextHookEx, EVENT_SYSTEM_FOREGROUND, GetMessageW, HHOOK, MSG, PostThreadMessageW, SetTimer,
+    SetWindowsHookExW, WH_KEYBOARD, WINEVENT_OUTOFCONTEXT, WM_APP, WM_HOTKEY, WM_TIMER,
 };
 
 /// Lo que este hilo le avisa al resto de la app.
@@ -58,6 +60,11 @@ const WM_COMMANDS: u32 = WM_APP + 7;
 /// El gancho de la tecla Windows avisa con este mensaje (el aviso se hace
 /// fuera del gancho, que tiene que contestar rápido).
 const WM_WIN_ALONE: u32 = WM_APP + 8;
+/// El gancho anota en el registro de arranque qué hizo con la tecla Windows
+/// (se escribe fuera del gancho, por lo mismo).
+const WM_TRACE: u32 = WM_APP + 9;
+/// Cada cuánto se reinstala el gancho de la tecla Windows (ver `refresh_hook`).
+const HOOK_REFRESH_MS: u32 = 30_000;
 const VK_LWIN: u32 = 0x5B;
 const VK_RWIN: u32 = 0x5C;
 
@@ -217,6 +224,23 @@ fn register_main(id: i32, h: Hotkey) -> windows::core::Result<()> {
     }
 }
 
+/// Vuelve a instalar el gancho de la tecla Windows (cada `HOOK_REFRESH_MS`).
+/// Si Windows lo quitó porque una vez no contestó a tiempo (al encender el
+/// PC), así vuelve a funcionar solo; no hay forma de saber si lo quitó.
+fn refresh_hook() {
+    let Some(old) = WIN_HOOK.with(|w| w.get()) else {
+        return;
+    };
+    // Nunca con la tecla Windows presionada (se perdería a medias).
+    if !win_hook::idle() {
+        return;
+    }
+    if let Ok(new) = win_hook::install() {
+        WIN_HOOK.with(|w| w.set(Some(new)));
+        win_hook::uninstall(old);
+    }
+}
+
 /// Suelta el atajo principal que registró [`register_main`].
 fn unregister_main(id: i32, h: Hotkey) {
     if h.is_win_alone() {
@@ -277,6 +301,14 @@ pub fn spawn(hotkey: Hotkey, sink: impl Fn(Event) + Send + 'static) -> Result<()
                 }
                 MAIN.with(|m| *m.borrow_mut() = Some((MAIN_IDS[0], hotkey)));
                 THREAD_ID.store(GetCurrentThreadId(), Ordering::Relaxed);
+                // Windows espera al gancho de teclado en cada tecla que se
+                // presiona en el PC, con un tiempo límite: si no contesta a
+                // tiempo, la tecla sigue de largo (la tecla Windows abre
+                // Inicio) y hasta puede quitar el gancho sin avisar. Al
+                // encender el PC todo anda lento, así que este hilo (que solo
+                // hace cosas cortas) va con la prioridad más alta.
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+                SetTimer(None, 0, HOOK_REFRESH_MS, None);
                 SINK.with(|s| *s.borrow_mut() = Some(Box::new(sink)));
                 SetWinEventHook(
                     EVENT_SYSTEM_FOREGROUND,
@@ -288,6 +320,10 @@ pub fn spawn(hotkey: Hotkey, sink: impl Fn(Event) + Send + 'static) -> Result<()
                     WINEVENT_OUTOFCONTEXT,
                 );
                 let _ = tx.send(Ok(()));
+                // Lo que se pidió antes de que existiera este hilo (los
+                // atajos de cada resultado: el hilo arranca recién cuando
+                // Vermar está listo, ver `ready`).
+                run_commands();
 
                 let mut msg = MSG::default();
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -304,6 +340,14 @@ pub fn spawn(hotkey: Hotkey, sink: impl Fn(Event) + Send + 'static) -> Result<()
                         }
                         WM_COMMANDS => run_commands(),
                         WM_WIN_ALONE => emit(Event::Hotkey(Instant::now())),
+                        WM_TRACE => crate::boottrace::mark(match msg.wParam.0 {
+                            win_hook::TRACE_HELD => "tecla Windows: presionada (para Vermar)",
+                            win_hook::TRACE_MODIFIER => {
+                                "tecla Windows: con Ctrl/Alt/Shift presionado (para Windows)"
+                            }
+                            _ => "tecla Windows: soltada sola (abrir)",
+                        }),
+                        WM_TIMER => refresh_hook(),
                         _ => {}
                     }
                 }
@@ -383,6 +427,12 @@ unsafe extern "system" fn on_foreground(
     emit(Event::ForegroundChanged(hwnd.0 as isize));
 }
 
+/// Manda la tecla muda de Vermar (sin uso en ninguna app). Sirve para que
+/// Windows deje a Vermar tomar el foco (ver `win::focus`).
+pub fn send_silent_key() {
+    win_hook::mask_start_menu();
+}
+
 /// Respaldo para las ventanas de Vermar (el launcher, Ajustes, Notas, la
 /// bienvenida): llamar una vez desde el hilo de la interfaz, que es el dueño
 /// de todas.
@@ -408,6 +458,9 @@ thread_local! {
 
 unsafe extern "system" fn window_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // HC_ACTION (0): el mensaje se está sacando de la cola.
+    if code == 0 && (lparam.0 as u32) & 0x8000_0000 == 0 {
+        crate::boottrace::mark("tecla: llegó a la ventana");
+    }
     if code == 0 && WIN_IS_HOTKEY.load(Ordering::Relaxed) {
         let vk = wparam.0 as u32;
         let flags = lparam.0 as u32;
@@ -475,7 +528,23 @@ mod win_hook {
         WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
-    use super::{THREAD_ID, VK_LWIN, VK_RWIN, WM_WIN_ALONE};
+    use super::{THREAD_ID, VK_LWIN, VK_RWIN, WM_TRACE, WM_WIN_ALONE};
+
+    /// Lo que el gancho anota en el registro de arranque (ver `WM_TRACE`).
+    pub const TRACE_HELD: usize = 1;
+    pub const TRACE_MODIFIER: usize = 2;
+    pub const TRACE_OPEN: usize = 3;
+
+    fn trace(what: usize) {
+        let thread = THREAD_ID.load(Ordering::Relaxed);
+        // SAFETY: solo deja un mensaje en la cola del hilo de atajos.
+        let _ = unsafe { PostThreadMessageW(thread, WM_TRACE, WPARAM(what), LPARAM(0)) };
+    }
+
+    /// ¿La tecla Windows está suelta? (Así se puede reinstalar el gancho.)
+    pub fn idle() -> bool {
+        STATE.with(|s| s.get()) == State::Idle
+    }
 
     /// Marca de las teclas que manda Vermar (para no verlas como del usuario).
     const MARK: usize = 0x5645_524D; // "VERM"
@@ -598,12 +667,14 @@ mod win_hook {
                         if held(VK_CONTROL) || held(VK_MENU) || held(VK_SHIFT) {
                             // Ctrl+Win, Alt+Win…: no es nuestra.
                             set(State::Passed);
+                            trace(TRACE_MODIFIER);
                             pass()
                         } else {
                             set(State::Held {
                                 vk: info.vkCode,
                                 scan: info.scanCode,
                             });
+                            trace(TRACE_HELD);
                             LRESULT(1)
                         }
                     }
@@ -614,6 +685,7 @@ mod win_hook {
                 return match state {
                     State::Held { .. } => {
                         // Sola: se abre Vermar y Windows no ve nada.
+                        trace(TRACE_OPEN);
                         let thread = THREAD_ID.load(Ordering::Relaxed);
                         let _ = PostThreadMessageW(thread, WM_WIN_ALONE, WPARAM(0), LPARAM(0));
                         LRESULT(1)

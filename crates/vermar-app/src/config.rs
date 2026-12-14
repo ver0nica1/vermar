@@ -44,7 +44,7 @@ base_currency = "COP"
 # Opacidad de la ventana: 1.0 = opaca, 0.98 = ligeramente transparente.
 opacity = 1.0
 
-# Herramientas desinstaladas desde la Tienda (escribe "store" en Vermar).
+# Herramientas apagadas (el interruptor «Activa» de cada una en Ajustes).
 # Ejemplo: disabled_tools = ["spotify", "svgl"]
 disabled_tools = []
 
@@ -194,11 +194,8 @@ pub struct Config {
     pub snippets: Vec<(String, String)>,
     /// Ajustes por resultado, por su clave (`apps:…`, `system:0`…).
     pub items: BTreeMap<String, ItemConfig>,
-    /// Herramientas desinstaladas en la Tienda (ids de `store.rs`).
+    /// Herramientas apagadas (ids de `tools.rs`).
     pub disabled_tools: Vec<String>,
-    /// Instaladas pero desactivadas (el interruptor «Activa» de Ajustes):
-    /// siguen en Ajustes, sin trabajar.
-    pub paused_tools: Vec<String>,
     /// Conexión opcional a la API web de Spotify (para detectar la playlist activa).
     pub spotify: SpotifyConfig,
     /// Ventanas: espacios y "cambiar al repetir".
@@ -510,6 +507,8 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
         items: BTreeMap<String, ItemConfig>,
         #[serde(default)]
         disabled_tools: Vec<String>,
+        /// La lista vieja de desactivadas (antes se podían desinstalar o
+        /// solo desactivar): se junta con `disabled_tools`.
         #[serde(default)]
         paused_tools: Vec<String>,
         #[serde(default)]
@@ -540,8 +539,7 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
         files: raw.files,
         snippets: raw.snippets.into_iter().collect(),
         items: raw.items,
-        disabled_tools: tool_ids(&raw.disabled_tools),
-        paused_tools: tool_ids(&raw.paused_tools),
+        disabled_tools: tool_ids(&[raw.disabled_tools, raw.paused_tools].concat()),
         spotify: SpotifyConfig {
             client_id: raw.spotify.client_id.trim().to_string(),
         },

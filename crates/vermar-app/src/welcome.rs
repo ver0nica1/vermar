@@ -14,7 +14,7 @@ use std::time::Duration;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::config::{self, Theme};
-use crate::{APP, ToolNav, WelcomeWindow, live, settings, store, theme, win};
+use crate::{APP, ToolNav, WelcomeWindow, live, settings, theme, tools, win};
 
 thread_local! {
     static WINDOW: RefCell<Option<WelcomeWindow>> = const { RefCell::new(None) };
@@ -246,18 +246,17 @@ fn refresh(window: &WelcomeWindow) {
 
     let cfg = app.config.borrow().clone();
     // Las que vienen con Vermar (Aplicaciones) no se pueden apagar.
-    let tools: Vec<ToolNav> = store::TOOLS
+    let list: Vec<ToolNav> = tools::TOOLS
         .iter()
         .filter(|t| !t.core)
         .map(|t| ToolNav {
             id: t.id.into(),
             name: t.name.into(),
             glyph: t.glyph.into(),
-            installed: store::is_installed(&cfg, t.id),
-            active: store::is_active(&cfg, t.id),
+            active: tools::is_active(&cfg, t.id),
         })
         .collect();
-    window.set_tools(ModelRc::new(VecModel::from(tools)));
+    window.set_tools(ModelRc::new(VecModel::from(list)));
     set_account_tools(window, &cfg);
 
     let (spotify, spotify_done) = match app.spotify.auth_status() {
@@ -279,11 +278,11 @@ fn refresh(window: &WelcomeWindow) {
     window.set_deepl_done(deepl_done);
 }
 
-/// Qué cuentas tiene sentido ofrecer: solo las de herramientas instaladas
+/// Qué cuentas tiene sentido ofrecer: solo las de herramientas prendidas
 /// (Spotify, y DeepL para el Traductor).
 fn set_account_tools(window: &WelcomeWindow, cfg: &config::Config) {
-    window.set_spotify_on(store::is_installed(cfg, "spotify"));
-    window.set_deepl_on(store::is_installed(cfg, "translate"));
+    window.set_spotify_on(tools::is_active(cfg, "spotify"));
+    window.set_deepl_on(tools::is_active(cfg, "translate"));
 }
 
 fn wire(window: &WelcomeWindow) {
@@ -298,8 +297,10 @@ fn wire(window: &WelcomeWindow) {
         }
     });
     window.on_set_tool(|id, on| {
-        if let Some(i) = store::TOOLS.iter().position(|t| t.id == id.as_str()) {
-            store::set_installed(i, on);
+        if let Some(i) = tools::TOOLS.iter().position(|t| t.id == id.as_str())
+            && let Err(e) = tools::set_active(i, on)
+        {
+            settings::show_status(&format!("No se pudo guardar: {e}"), true);
         }
         // Al momento (sin esperar al refresco de cada segundo), para que el
         // paso de Cuentas ya muestre solo lo elegido.
@@ -314,7 +315,7 @@ fn wire(window: &WelcomeWindow) {
     // Las cuentas se conectan en su página de Ajustes (la bienvenida queda
     // abierta detrás y se entera sola cuando quedan conectadas).
     window.on_connect_spotify(|| settings::open_page(settings::spotify_page()));
-    window.on_connect_deepl(|| settings::open_page(store::page_of("translate")));
+    window.on_connect_deepl(|| settings::open_page(tools::page_of("translate")));
     window.on_finish(|| {
         close();
         if let Some(app) = APP.with(|a| a.borrow().clone()) {

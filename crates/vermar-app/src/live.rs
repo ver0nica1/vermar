@@ -96,7 +96,7 @@ pub fn apply_all(app: &App) {
     }
     tray::set_visible(config.tray_icon);
     crate::apply_theme(app, false);
-    crate::store::apply(app);
+    crate::tools::apply(app);
     app.engine.borrow_mut().set_item_settings(&config.items);
     hotkey::send(hotkey::Command::SetItems(item_hotkeys(&config.items)));
     apply_windows(&config.windows);
@@ -186,12 +186,11 @@ pub fn apply(app: &App, new: Config) {
         || new.files != old.files
         || new.clipboard != old.clipboard
         || new.disabled_tools != old.disabled_tools
-        || new.paused_tools != old.paused_tools
     {
         crate::rebuild_providers(app, &new);
     }
-    if new.disabled_tools != old.disabled_tools || new.paused_tools != old.paused_tools {
-        crate::store::apply(app);
+    if new.disabled_tools != old.disabled_tools {
+        crate::tools::apply(app);
     }
     settings::refresh();
     // Lo que se ve en el launcher (ocultos, alias, comandos) se actualiza.

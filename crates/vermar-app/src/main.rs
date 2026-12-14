@@ -13,10 +13,12 @@ mod icons;
 mod imgscale;
 mod live;
 mod notes;
+mod ready;
 mod secret;
 mod settings;
 mod store;
 mod theme;
+mod tools;
 mod tray;
 mod usage;
 mod watch;
@@ -134,6 +136,156 @@ thread_local! {
     // multi-hilo). Le pide al hilo principal que ejecute código con
     // `invoke_from_event_loop`, y ese código encuentra la app aquí.
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+    /// Mientras se crea la ventana del launcher (ver `select_backend`).
+    static CREATING_LAUNCHER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Elige el backend de Slint a mano para que la ventana del launcher se cree
+/// "sin activarse": la primera vez que se muestra (al prepararla en
+/// [`prewarm`]) Windows no le da el foco ni la pone al frente; las siguientes
+/// veces se activa normal. Las demás ventanas (ajustes, notas…) no cambian.
+fn select_backend() {
+    let selected = slint::BackendSelector::new()
+        .with_winit_window_attributes_hook(|attributes| {
+            if CREATING_LAUNCHER.get() {
+                attributes.with_active(false)
+            } else {
+                attributes
+            }
+        })
+        .select();
+    if let Err(e) = selected {
+        boottrace::mark(&format!("backend: {e}"));
+    }
+}
+
+/// Crea y dibuja la ventana del launcher apenas arranca Vermar, invisible y
+/// sin quitarle el foco a nadie, y la deja "guardada" (ver [`park`]), igual
+/// que después de cerrarla. Así la primera apertura es tan rápida como las
+/// demás. Antes la ventana se creaba al abrirla por primera vez: al encender
+/// el PC, crearla y dibujarla (cargar fuentes, íconos…) tardaba un par de
+/// segundos, y lo que escribías en ese rato no llegaba.
+fn prewarm(app: &App) {
+    if *app.visible.borrow() || app.hwnd.borrow().is_some() {
+        return; // ya existe (p. ej. se mostró por un error del atajo)
+    }
+    boottrace::doing("preparar la ventana");
+    let factor = app.config.borrow().ui_size.factor();
+    let scale = place(app, factor, true);
+    app.model.set_scale(scale);
+    app.emoji_model.set_scale(scale);
+    theme::set_logos!(app.ui, scale);
+    // Fuera de la pantalla hasta que sea transparente: así no se alcanza a
+    // ver ni un instante.
+    app.ui
+        .window()
+        .set_position(slint::PhysicalPosition::new(-32000, -32000));
+    if let Err(e) = app.ui.show() {
+        boottrace::mark(&format!("preparar la ventana: {e}"));
+        return;
+    }
+    let Some(h) = win::hwnd_of(app.ui.window()) else {
+        // Slint la creará más tarde: se oculta y se crea al abrir, como antes.
+        boottrace::mark("preparar la ventana: todavía sin HWND");
+        let _ = app.ui.hide();
+        return;
+    };
+    win::style_as_popup(h); // en capas y con opacidad 0
+    win::set_click_through(h, true);
+    win::drop_taskbar_button(h);
+    *app.hwnd.borrow_mut() = Some(h);
+    // A su lugar (invisible): winit pudo cambiar la escala al crearla.
+    let scale = place(app, factor, true);
+    app.model.set_scale(scale);
+    app.emoji_model.set_scale(scale);
+    theme::set_logos!(app.ui, scale);
+    app.parked.set(true);
+    boottrace::mark("ventana preparada");
+}
+
+/// Con la ventana ya preparada (invisible), busca "a" para que la primera
+/// búsqueda de verdad no pague lo que solo cuesta la primera vez: cada
+/// herramienta carga lo suyo, se leen los íconos y se dibujan la lista y
+/// las letras. Antes eso pasaba con la primera letra que escribías, y se
+/// trababa. [`go_live`] vuelve a dejar la búsqueda vacía.
+fn warm_up(app: &App) {
+    if !app.parked.get() || *app.visible.borrow() {
+        return;
+    }
+    boottrace::doing("calentar: buscar");
+    app.ui.invoke_set_query_text("a".into(), 1);
+    refresh_results(app, "a");
+    // En modo compacto la ventana crece al escribir: también eso.
+    place(app, app.factor.get(), false);
+    boottrace::mark("calentar: búsqueda de prueba");
+}
+
+/// Vermar está listo: vacía la búsqueda de prueba, toma el atajo (la tecla
+/// Windows) y muestra el ícono de la bandeja. Ver [`ready`].
+fn go_live(restarting: bool, welcome: bool) {
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    // Si se abrió mientras tanto (p. ej. desde la bienvenida), la búsqueda
+    // ya es la del usuario.
+    if !*app.visible.borrow() && app.ui.get_query() == "a" {
+        app.ui.invoke_set_query_text("".into(), 0);
+        refresh_results(&app, "");
+        if app.hwnd.borrow().is_some() {
+            place(&app, app.factor.get(), false);
+        }
+        app.model.clear();
+        app.emoji_model.clear();
+    }
+
+    // VERMAR_HOTKEY permite probar con otro atajo sin tocar config.toml.
+    let hotkey_text = app.main_hotkey.borrow().clone();
+    let hotkey = match hotkey::Hotkey::parse(&hotkey_text) {
+        Ok(h) => h,
+        Err(e) => {
+            app.ui
+                .set_hint(format!("Atajo inválido ({e}); usando Alt+Space").into());
+            hotkey::Hotkey::parse("Alt+Space").expect("atajo de respaldo válido")
+        }
+    };
+    // Al recargar, la copia vieja puede tardar un instante en soltar el atajo.
+    let attempts = if restarting { 25 } else { 1 };
+    let mut registered = Err(String::new());
+    for attempt in 0..attempts {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        registered = hotkey::spawn(hotkey, |event| {
+            // Este closure corre en el hilo del atajo: delegamos al hilo de la UI.
+            let _ = slint::invoke_from_event_loop(move || on_hotkey_event(event));
+        });
+        if registered.is_ok() {
+            break;
+        }
+    }
+    boottrace::mark(&format!("atajo {hotkey_text}: {registered:?}"));
+    if let Err(e) = registered {
+        // Sin atajo la app es inútil: la mostramos con el error para que se vea.
+        app.ui.set_hint(e.into());
+        show(&app, None);
+    }
+
+    let tray_icon = app.config.borrow().tray_icon;
+    tray::spawn(tray_icon, |event| {
+        // Este closure corre en el hilo de la bandeja: delegamos al hilo de la UI.
+        let _ = slint::invoke_from_event_loop(move || on_tray_event(event));
+    });
+    boottrace::mark("listo: ícono de la bandeja");
+    if welcome {
+        // Un momento después, cuando el ícono ya existe.
+        slint::Timer::single_shot(Duration::from_millis(1500), move || {
+            tray::notify(
+                "Vermar está listo",
+                &format!("Ábrelo con {hotkey_text}. Clic derecho en este ícono para más opciones."),
+            );
+        });
+    }
+    boottrace::doing("esperando");
 }
 
 fn main() {
@@ -152,6 +304,7 @@ fn main() {
         Duration::ZERO
     };
     boottrace::init();
+    ready::no_power_throttling();
     if !win::acquire_single_instance(wait) {
         boottrace::mark("ya hay otra copia: se cierra");
         // Ya hay una copia corriendo. Con --settings, le pide abrir los ajustes.
@@ -174,6 +327,7 @@ fn main() {
         let _ = std::fs::remove_file(old);
     }
     let usage = usage::Usage::load(config::config_dir().map(|d| d.join("usage.toml")));
+    boottrace::mark("historial de uso cargado");
 
     // El orden importa solo para desempatar resultados con el mismo puntaje.
     let config_file = config::path()
@@ -204,6 +358,7 @@ fn main() {
     );
     let clipboard_control = clipboard_provider.control();
     providers.push(Box::new(clipboard_provider));
+    boottrace::mark("proveedores: portapapeles");
     let files_provider = vermar_files::FilesProvider::start(files_settings(&config));
     let files_control = files_provider.control();
     providers.push(Box::new(files_provider));
@@ -213,6 +368,7 @@ fn main() {
     // Con una clave de DeepL guardada (Ajustes), se traduce con DeepL.
     translate_control.set_deepl_key(secret::load(settings::DEEPL));
     providers.push(Box::new(translate_provider));
+    boottrace::mark("proveedores: traductor");
     providers.push(Box::new(vermar_editors::EditorsProvider::default()));
     let svgl_provider = vermar_svgl::SvglProvider::new(config::cache_dir());
     let svgl_control = svgl_provider.control();
@@ -238,7 +394,10 @@ fn main() {
     )));
 
     boottrace::mark("proveedores creados");
+    select_backend();
+    CREATING_LAUNCHER.set(true);
     let ui = Launcher::new().expect("no se pudo crear la ventana");
+    CREATING_LAUNCHER.set(false);
     boottrace::mark("launcher creado");
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     // Escala de la pantalla donde está el mouse (se ajusta en cada apertura).
@@ -315,15 +474,24 @@ fn main() {
 
     wire_callbacks(&app);
     boottrace::doing("primera búsqueda");
-    // No "precalentamos" la ventana al arrancar: Slint la crea en la primera
-    // apertura (~35 ms, muy por debajo de la meta) y así no robamos el foco
-    // al iniciar Windows.
     refresh_results(&app, "");
     boottrace::mark("primera búsqueda lista");
 
-    tray::spawn(config.tray_icon, |event| {
-        // Este closure corre en el hilo de la bandeja: delegamos al hilo de la UI.
-        let _ = slint::invoke_from_event_loop(move || on_tray_event(event));
+    // Apenas arranca el bucle de eventos se prepara la ventana (ver
+    // `prewarm`) y se hace una búsqueda de prueba (ver `warm_up`), todo
+    // invisible. Vermar se anuncia (tecla Windows, ícono de la bandeja)
+    // recién cuando el PC está tranquilo (ver `ready`): así, si ya ves el
+    // ícono, Vermar abre al instante y no se traba al escribir.
+    // Con `invoke_from_event_loop` (no con un Timer): desde ahí Slint crea la
+    // ventana de Windows en el acto; desde un Timer la deja para más tarde.
+    let _ = slint::invoke_from_event_loop(move || {
+        let Some(app) = APP.with(|a| a.borrow().clone()) else {
+            return;
+        };
+        prewarm(&app);
+        warm_up(&app);
+        boottrace::doing("esperando");
+        ready::when_calm(move || go_live(restarting, welcome));
     });
     if args.iter().any(|a| a == "--settings") {
         slint::Timer::single_shot(Duration::from_millis(300), settings::open);
@@ -332,49 +500,9 @@ fn main() {
     if welcome::pending() {
         slint::Timer::single_shot(Duration::from_millis(800), welcome::open);
     }
-    if welcome {
-        // Un momento después, cuando el ícono ya existe.
-        let hotkey = config.hotkey.clone();
-        slint::Timer::single_shot(Duration::from_millis(1500), move || {
-            tray::notify(
-                "Vermar está listo",
-                &format!("Ábrelo con {hotkey}. Clic derecho en este ícono para más opciones."),
-            );
-        });
-    }
 
-    // VERMAR_HOTKEY permite probar con otro atajo sin tocar config.toml.
-    let hotkey_text = std::env::var("VERMAR_HOTKEY").unwrap_or(config.hotkey.clone());
-    let hotkey = match hotkey::Hotkey::parse(&hotkey_text) {
-        Ok(h) => h,
-        Err(e) => {
-            ui.set_hint(format!("Atajo inválido ({e}); usando Alt+Space").into());
-            hotkey::Hotkey::parse("Alt+Space").expect("atajo de respaldo válido")
-        }
-    };
-    // Al recargar, la copia vieja puede tardar un instante en soltar el atajo.
-    let attempts = if restarting { 25 } else { 1 };
-    let mut registered = Err(String::new());
-    for attempt in 0..attempts {
-        if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        registered = hotkey::spawn(hotkey, |event| {
-            // Este closure corre en el hilo del atajo: delegamos al hilo de la UI.
-            let _ = slint::invoke_from_event_loop(move || on_hotkey_event(event));
-        });
-        if registered.is_ok() {
-            break;
-        }
-    }
-    boottrace::mark(&format!("atajo {hotkey_text}: {registered:?}"));
     // La tecla Windows que llega a una ventana de Vermar en vez de al gancho.
     hotkey::install_window_fallback();
-    if let Err(e) = registered {
-        // Sin atajo la app es inútil: la mostramos con el error para que se vea.
-        ui.set_hint(e.into());
-        show(&app, None);
-    }
 
     // Lo que no depende de los proveedores: tema, bandeja, inicio con
     // Windows, ocultos/alias y atajos por resultado.
@@ -443,8 +571,8 @@ fn rebuild_providers(app: &App, config: &config::Config) {
 
 fn files_settings(config: &config::Config) -> vermar_files::FilesSettings {
     vermar_files::FilesSettings {
-        // Desinstalada en la Tienda: el índice se suelta.
-        enabled: config.files.enabled && store::is_active(config, "files"),
+        // Apagada en Ajustes: el índice se suelta.
+        enabled: config.files.enabled && tools::is_active(config, "files"),
         extra: config.files.folders.clone(),
         ignore: config.files.ignore.clone(),
         max_files: config.files.max_files,
@@ -453,8 +581,8 @@ fn files_settings(config: &config::Config) -> vermar_files::FilesSettings {
 
 fn clipboard_settings(config: &config::Config) -> vermar_clipboard::ClipboardSettings {
     vermar_clipboard::ClipboardSettings {
-        // Desinstalado en la Tienda: deja de guardar lo que copias.
-        enabled: config.clipboard.enabled && store::is_active(config, "clipboard"),
+        // Apagado en Ajustes: deja de guardar lo que copias.
+        enabled: config.clipboard.enabled && tools::is_active(config, "clipboard"),
         max_items: config.clipboard.max_items,
         ignore_apps: config.clipboard.ignore_apps.clone(),
     }
@@ -791,10 +919,7 @@ fn show(app: &App, pressed_at: Option<Instant>) {
 
 fn hide(app: &App) {
     *app.visible.borrow_mut() = false;
-    if app.ui.get_detail_open() {
-        app.ui.set_detail_open(false);
-        store::detail_closed();
-    }
+    app.ui.set_detail_open(false);
     debug_log("hide");
     if app.hwnd.borrow().is_some() {
         fade(app, false); // desaparece y se guarda
@@ -876,15 +1001,9 @@ fn wire_callbacks(app: &Rc<App>) {
         boottrace::mark(&format!("escribir ({} letras)", text.chars().count()));
         boottrace::doing("escribir");
         // Escribir vuelve de la página de detalle a la lista.
-        if a.ui.get_detail_open() {
-            a.ui.set_detail_open(false);
-            store::detail_closed();
-        }
+        a.ui.set_detail_open(false);
         refresh_results(&a, &text);
     });
-
-    app.ui.on_detail_activate(store::detail_activate);
-    app.ui.on_detail_closed(store::detail_closed);
 
     let a = app.clone();
     app.ui.on_activate(move |index| run(&a, index, 0));
@@ -1232,16 +1351,6 @@ fn run(app: &App, index: i32, action: i32) {
         .borrow_mut()
         .activate(index as usize, action as usize);
     handle_outcome(app, result);
-}
-
-/// Abre el launcher en la Tienda, en la página de la herramienta `index`
-/// («Ver en la Tienda» del menú ⋯ de Ajustes).
-pub fn open_store_page(index: usize) {
-    let Some(app) = APP.with(|a| a.borrow().clone()) else {
-        return;
-    };
-    handle_outcome(&app, Ok(Outcome::SetQuery("tienda ".into())));
-    store::show_details(index);
 }
 
 /// Qué hacer después de ejecutar un resultado (desde la lista o un atajo).
@@ -1781,9 +1890,9 @@ fn refresh_results_inner(app: &App, text: &str) {
     let (svgl_on, emoji_on, fonts_on) = {
         let config = app.config.borrow();
         (
-            store::is_active(&config, "svgl"),
-            store::is_active(&config, "emoji"),
-            store::is_active(&config, "google-fonts"),
+            tools::is_active(&config, "svgl"),
+            tools::is_active(&config, "emoji"),
+            tools::is_active(&config, "google-fonts"),
         )
     };
     if let Some(filter) = vermar_svgl::filter_of(text.trim_start()).filter(|_| svgl_on) {
@@ -1945,7 +2054,7 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
             if r.kind == "Comando"
                 && let Some(tool) = engine
                     .provider_name(r.provider)
-                    .and_then(|p| store::tool_name_of(p, &r.key))
+                    .and_then(|p| tools::tool_name_of(p, &r.key))
             {
                 (title, subtitle) = command_labels(&title, &subtitle, tool);
             }

@@ -19,9 +19,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use vermar_core::{
-    Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix,
-};
+use vermar_core::{Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix};
 
 use index::{Index, display_parent, split_name};
 
@@ -171,6 +169,15 @@ fn rebuild(state: &Arc<Mutex<State>>) {
     let _ = std::thread::Builder::new()
         .name("files-index".into())
         .spawn(move || {
+            // En "modo segundo plano": Windows le da poca CPU y poco disco,
+            // así no compite con lo demás (sobre todo al encender el PC).
+            // SAFETY: solo cambia la prioridad de este mismo hilo.
+            unsafe {
+                use windows::Win32::System::Threading::{
+                    GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+                };
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+            }
             let index = Index::build(&roots, &ignore, max);
             let again = {
                 let mut s = lock(&shared);
