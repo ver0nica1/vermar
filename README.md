@@ -67,7 +67,7 @@ resultados de ese modo. Sin el espacio (`s` sola) se sigue buscando normal.
 | `k ` (o `kill `) | Apps abiertas con su ícono, memoria y CPU, de la que más memoria usa a la que menos (los procesos de una app van juntos). `k brave` filtra. Enter cierra; `Ctrl+Enter` fuerza el cierre |
 | `tr hola mundo` (o `traducir …`) | La traducción aparece mientras escribes: del español al inglés y de otro idioma al español. `>fr` o `>francés` (o `fr:` adelante) elige el idioma. Enter copia; `Ctrl+Enter` pega |
 | `code ` (o `proyectos `) | Proyectos recientes de VS Code, Antigravity, Cursor, Windsurf, VSCodium o Trae (los que tengas instalados), del más reciente al más viejo. `code php` filtra. Enter lo abre en el editor donde lo usaste por última vez |
-| `color ` (o `colores `) | Colores que elegiste con **Elegir color**, con su muestra, RGB y HSL. `color #ff8800` (o `rgb(255 136 0)`) muestra los formatos de ese color. Enter copia el HEX |
+| `color ` (o `colores `) | Colores que elegiste con **Elegir color**, con su muestra y su nombre ("Coral", "Azul acero"). Enter copia en el formato elegido en Ajustes; `Ctrl+K`: pegarlo, copiarlo en cualquier otro formato o con su nombre. `color #ff8800` (o `rgb(255 136 0)`, `hsl(32 100% 50%)`, `coral`, `azul acero`) lo convierte: una fila por formato |
 | `svgl ` (o `logo `) | Cuadrícula de logos de [svgl.app](https://svgl.app), como en Raycast: 6 por fila con su nombre, por categoría, con "Fijados" y "Usados recientemente" arriba y un filtro de categorías arriba a la derecha. `svgl git` busca. Enter copia el SVG; `Ctrl+K`: la otra variante (clara u oscura), el logo con nombre, guardarlo en Descargas, copiar la dirección, abrir el sitio o fijarlo |
 | `gf ` (o `fuentes `, `fonts `) | Cuadrícula de [Google Fonts](https://fonts.google.com), como en Raycast: 5 fichas grandes por fila, cada una con el nombre de la familia escrito con esa misma fuente, por categoría (Sans serif, Serif, Display, Manuscritas, Monoespaciadas) y de la más usada a la menos, con "Fijadas" y "Usadas recientemente" arriba y un filtro de categorías. `gf roboto` busca (también por diseñador). Enter copia el `<link>` para tu página; `Ctrl+K`: el `@import`, la regla `font-family`, el nombre, la dirección del CSS, guardar los `.ttf` en Descargas, verla en Google Fonts o fijarla |
 | `sp ` (o `spotify `) | **Ahora suena** en Spotify: carátula, canción, artista y una barra de progreso que avanza sola. Enter (o el botón verde) pausa o sigue; debajo, siguiente, anterior, aleatorio, repetir, copiar la canción y abrir Spotify. `sp bad bunny` abre esa búsqueda en la app de Spotify |
@@ -82,7 +82,7 @@ Música y Videos (donde Windows los tenga, también dentro de OneDrive) y todas 
 OneDrive, más las carpetas que agregues en Ajustes.
 
 También puedes llegar a cada modo buscando su comando: "Historial del portapapeles", "Buscar
-archivos", "Buscar emoji", "Snippets" o "Cerrar procesos", "Traducir", "Proyectos recientes", "Elegir color", "Colores guardados", "SVG Logos" o "Buscar fuentes". Los proyectos también aparecen
+archivos", "Buscar emoji", "Snippets" o "Cerrar procesos", "Traducir", "Proyectos recientes", "Elegir color" (Ctrl+K → "Colores guardados"), "SVG Logos" o "Buscar fuentes". Los proyectos también aparecen
 en la búsqueda normal al escribir su nombre (debajo de las apps).
 
 Con `Ctrl+K`:
@@ -109,8 +109,14 @@ cada estilo como `.ttf` en `Descargas\<Familia>` y abre la carpeta.
 
 **Elegir color** (como "Color Picker" de Raycast) cubre la pantalla con una lupa: 11 × 11
 píxeles ampliados con el del centro marcado y su código abajo. Clic o Enter elige ese píxel,
-copia su HEX (`#A1B2C3`) y lo guarda en el historial (`%LOCALAPPDATA%\vermar\colors.txt`,
-hasta 50); un aviso abajo lo confirma. Esc o clic derecho cancela; las flechas mueven el cursor
+lo copia en el formato elegido y lo guarda en el historial (`%LOCALAPPDATA%\vermar\colors.txt`,
+hasta 50); un aviso abajo lo confirma.
+
+Los formatos son HEX (`#FF8800`, en minúsculas o sin `#`), RGB y RGBA (con números o en %),
+HSL, HSLA, HSVA, OKLCH, LCH y Display P3. El que copian Enter y Elegir color se elige en
+Ajustes → Elegir color → "Formato al copiar" (`[colors] format = "oklch"` en `config.toml`);
+HEX si no eligiste otro. El nombre de cada color es el del color con nombre de CSS más
+parecido, en español. Esc o clic derecho cancela; las flechas mueven el cursor
 de a un píxel (con Shift, de a 10). Mientras eliges, la pantalla queda "congelada" en una
 captura (unos 8 MB a 1080p, que se liberan al terminar). Para tenerlo a mano, dale un atajo en
 Ajustes → Comandos y scripts.

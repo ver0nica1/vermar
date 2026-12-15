@@ -200,6 +200,15 @@ pub struct Config {
     pub spotify: SpotifyConfig,
     /// Ventanas: espacios y "cambiar al repetir".
     pub windows: WindowsConfig,
+    /// Colores: el formato en que se copian.
+    pub colors: ColorsConfig,
+}
+
+/// `[colors]` de config.toml.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ColorsConfig {
+    /// En qué formato copian Enter y «Elegir color» (`format = "oklch"`).
+    pub format: vermar_colors::Format,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -515,6 +524,14 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
         spotify: SpotifyConfig,
         #[serde(default)]
         windows: WindowsConfig,
+        #[serde(default)]
+        colors: RawColors,
+    }
+    /// `[colors]` tal como está escrito (un formato desconocido es HEX).
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct RawColors {
+        format: String,
     }
     let raw: Raw = toml::from_str(text)?;
     let web_search = match raw.web_search {
@@ -548,6 +565,9 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
             screen_gap: raw.windows.screen_gap.min(64),
             cycle: raw.windows.cycle,
         },
+        colors: ColorsConfig {
+            format: vermar_colors::Format::from_id(&raw.colors.format).unwrap_or_default(),
+        },
     })
 }
 
@@ -577,6 +597,16 @@ mod tests {
         assert_eq!(cfg.files.folders, [PathBuf::from(r"D:\P")]);
         assert!(cfg.web_search.iter().any(|(k, _)| k == "g"));
         assert!(cfg.items.is_empty());
+        assert_eq!(cfg.colors.format, vermar_colors::Format::Hex);
+    }
+
+    #[test]
+    fn formato_de_colores() {
+        let cfg = parse("[colors]\nformat = \"oklch\"").unwrap();
+        assert_eq!(cfg.colors.format, vermar_colors::Format::Oklch);
+        // Uno que no existe: HEX.
+        let cfg = parse("[colors]\nformat = \"cmyk\"").unwrap();
+        assert_eq!(cfg.colors.format, vermar_colors::Format::Hex);
     }
 
     /// El atajo guardado desde los ajustes se lee igual al volver a abrir

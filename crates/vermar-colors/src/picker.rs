@@ -16,7 +16,9 @@
 
 use std::cell::RefCell;
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use crate::Format;
+
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmSetWindowAttribute,
@@ -25,6 +27,7 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE,
     DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint, GdiFlush, GetDC, GetMonitorInfoW,
+    GetTextExtentPoint32W,
     GetPixel, HBITMAP, HDC, HFONT, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
     MonitorFromPoint, PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject, SetBkMode, SetTextColor,
     TRANSPARENT,
@@ -88,6 +91,8 @@ struct State {
     size: POINT,
     scale: f32,
     font: HFONT,
+    /// En qué formato se copia (lo dice el aviso).
+    format: Format,
     /// `Some(color)` al elegir; `None` si se canceló.
     result: Option<u32>,
 }
@@ -112,7 +117,8 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 /// Muestra la capa y espera. Devuelve el color elegido (`0xRRGGBB`) o `None`.
-pub fn pick() -> Option<u32> {
+/// El aviso del final lo muestra en `format` (el formato en que se copia).
+pub fn pick(format: Format) -> Option<u32> {
     // SAFETY: todo el GDI se crea y se libera en este hilo; la ventana se
     // destruye antes de salir.
     unsafe {
@@ -169,6 +175,7 @@ pub fn pick() -> Option<u32> {
                 size,
                 scale: 1.0,
                 font: HFONT::default(),
+                format,
                 result: None,
             })
         });
@@ -583,7 +590,7 @@ unsafe fn paint_toast(dc: HDC, st: &State, rgb: u32, client: &RECT) {
         let old_font = SelectObject(mem, st.font.into());
         SetBkMode(mem, TRANSPARENT);
         SetTextColor(mem, to_colorref(0xF5F5F7));
-        let mut text = wide(&format!("#{rgb:06X}  copiado"));
+        let mut text = wide(&toast_text(st.format, rgb));
         let mut tr = RECT {
             left: (dot_cx + dot_r + 12.0 * scale).round() as i32,
             top: 0,
@@ -635,14 +642,19 @@ unsafe fn finish(hwnd: HWND, result: Option<u32>) {
     }
 }
 
+/// El texto del aviso: el color como se copió.
+fn toast_text(format: Format, rgb: u32) -> String {
+    format!("{}  copiado", format.apply(rgb))
+}
+
 /// Se eligió `rgb`: suelta la captura y muestra el aviso abajo en la pantalla.
 unsafe fn show_toast(hwnd: HWND, rgb: u32) {
-    let (scale, origin) = STATE.with(|s| {
+    let (scale, origin, font, format) = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let st = s.as_mut().expect("estado de la capa");
         st.mode = Mode::Toast(rgb); // la captura se libera aquí
         st.result = Some(rgb);
-        (st.scale, st.origin)
+        (st.scale, st.origin, st.font, st.format)
     });
     // SAFETY: consultas y cambios sobre nuestra ventana.
     unsafe {
@@ -654,7 +666,18 @@ unsafe fn show_toast(hwnd: HWND, rgb: u32) {
         };
         let _ = GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut info);
         let work = info.rcWork;
-        let (w, h) = ((250.0 * scale) as i32, (52.0 * scale) as i32);
+        // Ancho: el del texto (los formatos largos, como OKLCH o P3, no
+        // caben en el de siempre), con la muestra de color a la izquierda.
+        let text = wide(&toast_text(format, rgb));
+        let mut size = SIZE::default();
+        let dc = GetDC(Some(hwnd));
+        let old_font = SelectObject(dc, font.into());
+        let _ = GetTextExtentPoint32W(dc, &text, &mut size);
+        SelectObject(dc, old_font);
+        ReleaseDC(Some(hwnd), dc);
+        let dot_r = (13.0 * scale).max(10.0);
+        let needed = 14.0 * scale + 2.0 * dot_r + 12.0 * scale + size.cx as f32 + 16.0 * scale;
+        let (w, h) = ((250.0 * scale).max(needed) as i32, (52.0 * scale) as i32);
         let x = work.left + (work.right - work.left - w) / 2;
         let y = work.bottom - h - (70.0 * scale) as i32;
         let _ = origin;

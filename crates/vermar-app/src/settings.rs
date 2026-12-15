@@ -582,6 +582,7 @@ pub fn refresh() {
     window.set_wm_gap(wm_gap_index(cfg.windows.gap));
     window.set_wm_screen_gap(wm_gap_index(cfg.windows.screen_gap));
     window.set_wm_cycle(cfg.windows.cycle);
+    set_colors_format(&window, cfg.colors.format);
     set_dark(theme::active(&cfg).dark);
     window.set_apps_folders(ModelRc::new(VecModel::from(
         cfg.apps
@@ -1692,6 +1693,15 @@ fn wire(window: &Settings) {
         save(|doc| config::set(doc, Some("windows"), "screen_gap", px));
     });
     window.on_wm_set_cycle(|on| save(|doc| config::set(doc, Some("windows"), "cycle", on)));
+    let weak = window.as_weak();
+    window.on_colors_set_format(move |i| {
+        let format = vermar_colors::Format::ALL[(i.max(0) as usize).min(vermar_colors::Format::ALL.len() - 1)];
+        // Al momento (sin esperar a que se relea config.toml).
+        if let Some(window) = weak.upgrade() {
+            set_colors_format(&window, format);
+        }
+        save(|doc| config::set(doc, Some("colors"), "format", format.id()));
+    });
     window.on_set_window_compact(|compact| {
         let mode = if compact {
             config::WindowMode::Compact
@@ -1789,6 +1799,16 @@ fn wire(window: &Settings) {
 const WM_GAPS: [u32; 4] = [0, 4, 8, 16];
 
 /// La opción más cercana a `px` (config.toml puede tener otro número).
+/// La lista de formatos de Colores, el elegido y cómo se ve.
+fn set_colors_format(window: &Settings, format: vermar_colors::Format) {
+    use vermar_colors::Format;
+    let labels: Vec<SharedString> = Format::ALL.iter().map(|f| f.label().into()).collect();
+    window.set_colors_formats(ModelRc::new(VecModel::from(labels)));
+    window.set_colors_format(Format::ALL.iter().position(|f| *f == format).unwrap_or(0) as i32);
+    // Un naranja de ejemplo, para ver la forma del formato.
+    window.set_colors_example(format.apply(0xFF8800).into());
+}
+
 fn wm_gap_index(px: u32) -> i32 {
     WM_GAPS
         .iter()

@@ -1,6 +1,6 @@
 [package]
 name = "vermar-colors"
-description = "Elegir un color de la pantalla (con lupa) y el historial de colores, con el prefijo `color`."
+description = "Elegir un color de la pantalla (con lupa), el historial y convertir colores entre formatos (HEX, RGB, HSL, OKLCH, LCH, P3), con el prefijo `color`."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

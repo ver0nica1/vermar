@@ -96,6 +96,8 @@ struct App {
     fonts: vermar_fonts::FontsControl,
     /// Lo que suena en Spotify (tarjeta de `sp `).
     spotify: vermar_media::SpotifyControl,
+    /// El formato en que Colores copia.
+    color_format: vermar_colors::ColorsControl,
     /// Carátula ya cargada: (ruta, imagen), para no leerla en cada tic.
     media_art: RefCell<Option<(std::path::PathBuf, slint::Image)>>,
     /// Opacidad final (0–255), de `opacity` en config.toml.
@@ -386,9 +388,11 @@ fn main() {
     let spotify_control = spotify_provider.control();
     providers.push(Box::new(spotify_provider));
     providers.push(Box::new(store::StoreProvider));
-    providers.push(Box::new(vermar_colors::ColorsProvider::new(
-        config::cache_dir().map(|d| d.join("colors.txt")),
-    )));
+    let colors_provider =
+        vermar_colors::ColorsProvider::new(config::cache_dir().map(|d| d.join("colors.txt")));
+    let colors_control = colors_provider.control();
+    colors_control.set_format(config.colors.format);
+    providers.push(Box::new(colors_provider));
     providers.push(Box::new(vermar_wm::WindowsProvider::new(
         config::cache_dir().map(|d| d.join("ventanas")),
     )));
@@ -452,6 +456,7 @@ fn main() {
         svgl: svgl_control,
         fonts: fonts_control,
         spotify: spotify_control,
+        color_format: colors_control,
         media_art: RefCell::new(None),
         opacity: Cell::new((config.opacity * 255.0).round() as u8),
         config: RefCell::new(config.clone()),

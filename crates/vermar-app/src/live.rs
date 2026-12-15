@@ -116,6 +116,9 @@ pub fn apply(app: &App, new: Config) {
     if new.windows != old.windows {
         apply_windows(&new.windows);
     }
+    if new.colors != old.colors {
+        app.color_format.set_format(new.colors.format);
+    }
     // Atajo principal: si cambió en config.toml, se registra el nuevo (el
     // hilo de atajos suelta el viejo solo si el nuevo funcionó).
     if new.hotkey != old.hotkey && new.hotkey != *app.main_hotkey.borrow() {

@@ -208,15 +208,19 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "colors",
         name: "Elegir color",
-        description: "Elige un color de cualquier parte de la pantalla y copia su código HEX, RGB o HSL.",
+        description: "Elige un color de cualquier parte de la pantalla y cópialo en HEX, RGB, HSL, OKLCH, LCH, Display P3 y más. También convierte un color escrito a todos esos formatos.",
         glyph: "eyedropper",
         providers: &["colors"],
         keys: &[],
         store: Some(StoreInfo {
             summary: "Toma un color de la pantalla",
             category: store::DESIGN,
-            commands: &[("Elegir color", "Comando"), ("Colores guardados", "color")],
-            keywords: "color colores picker gotero hex rgb diseño",
+            commands: &[
+                ("Elegir color", "Comando"),
+                ("Colores guardados", "color"),
+                ("Convertir un color", "color #ff8800"),
+            ],
+            keywords: "color colores picker gotero hex rgb hsl oklch lch p3 convertir nombre diseño",
         }),
         core: false,
     },
