@@ -71,7 +71,11 @@ const NAMES: &[(u32, &str, &str)] = &[
     (0xADD8E6, "Azul claro", "lightblue"),
     (0xF08080, "Coral claro", "lightcoral"),
     (0xE0FFFF, "Cian claro", "lightcyan"),
-    (0xFAFAD2, "Amarillo vara de oro claro", "lightgoldenrodyellow"),
+    (
+        0xFAFAD2,
+        "Amarillo vara de oro claro",
+        "lightgoldenrodyellow",
+    ),
     (0xD3D3D3, "Gris claro", "lightgray"),
     (0x90EE90, "Verde claro", "lightgreen"),
     (0xFFB6C1, "Rosa claro", "lightpink"),
@@ -197,18 +201,43 @@ pub(crate) fn search(text: &str) -> Vec<Named> {
     found
 }
 
-/// Los `n` colores con nombre más parecidos a `rgb`, del más parecido al menos.
-pub(crate) fn nearest(rgb: u32, n: usize) -> Vec<Named> {
+/// Todos los colores con nombre (el grupo "HTML" de Raycast).
+pub(crate) fn all() -> Vec<Named> {
+    NAMES.to_vec()
+}
+
+/// Los 16 colores básicos de HTML (el grupo "basic" de Raycast).
+pub(crate) fn basic() -> Vec<Named> {
+    [
+        "black", "silver", "gray", "white", "maroon", "red", "purple", "fuchsia", "green", "lime",
+        "olive", "yellow", "navy", "blue", "teal", "cyan",
+    ]
+    .iter()
+    .filter_map(|css| NAMES.iter().find(|n| n.2 == *css).copied())
+    .collect()
+}
+
+/// Los `n` colores de `list` más parecidos a `rgb`, del más parecido al menos.
+pub(crate) fn nearest_in(list: &[Named], rgb: u32, n: usize) -> Vec<Named> {
     let [l, a, b] = oklab(rgb);
-    let mut all: Vec<(_, Named)> = NAMES
+    let mut all: Vec<(_, Named)> = list
         .iter()
         .map(|named| {
             let [l2, a2, b2] = oklab(named.0);
-            ((l - l2).powi(2) + (a - a2).powi(2) + (b - b2).powi(2), *named)
+            (
+                (l - l2).powi(2) + (a - a2).powi(2) + (b - b2).powi(2),
+                *named,
+            )
         })
         .collect();
     all.sort_by(|x, y| x.0.total_cmp(&y.0));
     all.into_iter().take(n).map(|(_, named)| named).collect()
+}
+
+/// Los `n` colores con nombre más parecidos a `rgb`.
+#[cfg(test)]
+fn nearest(rgb: u32, n: usize) -> Vec<Named> {
+    nearest_in(NAMES, rgb, n)
 }
 
 /// En minúsculas, sin tildes y sin espacios de sobra.
@@ -258,10 +287,15 @@ mod tests {
     fn busca_y_ordena_por_parecido() {
         let azules = search("azul");
         assert!(azules.len() > 5);
-        assert!(azules.iter().all(|(_, name, _)| name.to_lowercase().contains("azul")));
+        assert!(
+            azules
+                .iter()
+                .all(|(_, name, _)| name.to_lowercase().contains("azul"))
+        );
         assert_eq!(search("steel blue")[0].2, "steelblue");
         assert_eq!(search("").len(), NAMES.len());
         assert_eq!(nearest(0xFF7F51, 3)[0].2, "coral");
+        assert_eq!(basic().len(), 16);
     }
 
     #[test]

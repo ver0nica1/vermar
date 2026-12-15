@@ -333,6 +333,17 @@ impl Engine {
         keys
     }
 
+    /// El submenú de cada acción del resultado `index`, en el mismo orden que
+    /// [`action_labels`](Self::action_labels).
+    pub fn action_submenus(&self, index: usize) -> Vec<Option<vermar_core::Submenu>> {
+        let Some(item) = self.results.get(index) else {
+            return Vec::new();
+        };
+        let mut menus = vec![None];
+        menus.extend(item.extra_actions.iter().map(|a| a.submenu.clone()));
+        menus
+    }
+
     /// Título del resultado `index` (encabezado del panel Ctrl+K).
     pub fn title_of(&self, index: usize) -> Option<&str> {
         self.results.get(index).map(|r| r.title.as_str())

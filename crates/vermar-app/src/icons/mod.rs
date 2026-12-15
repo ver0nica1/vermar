@@ -288,7 +288,8 @@ impl IconCache {
             Icon::Text(text) => out.emoji = text.clone(),
             Icon::None => out.glyph = "app".into(),
             Icon::Color(rgb) => {
-                out.image = swatch(*rgb);
+                // Redondo: un círculo de color, como los íconos de Raycast.
+                out.image = swatch(*rgb, round);
                 out.has_image = true;
             }
             Icon::Image(path) => match self.load_file(path, round) {
@@ -320,20 +321,21 @@ impl IconCache {
 /// Muestra de color estilo Apple: squircle continuo (`p = 4`) con un sutil brillo
 /// vítreo interior y borde de contraste para que el blanco y el negro destaquen
 /// sobre cualquier tema. Se dibuja a 64 px y Slint lo reduce limpio.
-fn swatch(rgb: u32) -> Image {
+fn swatch(rgb: u32, round: bool) -> Image {
     const SIDE: u32 = 64;
-    const EXP: f32 = 4.0;
+    // Esquinas de squircle; 2 es un círculo (más chico, como en Raycast).
+    let exp: f32 = if round { 2.0 } else { 4.0 };
     let (r, g, b) = ((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
     let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(SIDE, SIDE);
     let half = (SIDE as f32 - 1.0) / 2.0;
-    let rad = SIDE as f32 * 0.46;
+    let rad = SIDE as f32 * if round { 0.36 } else { 0.46 };
     for (i, px) in buffer.make_mut_slice().iter_mut().enumerate() {
         let (x, y) = ((i as u32 % SIDE) as f32, (i as u32 / SIDE) as f32);
         let nx = ((x - half).abs() / rad).max(1e-5);
         let ny = ((y - half).abs() / rad).max(1e-5);
-        let s = nx.powf(EXP) + ny.powf(EXP);
-        let d = s.powf(1.0 / EXP);
-        let grad = (s.powf(1.0 / EXP - 1.0) / rad) * (nx.powf(EXP - 1.0).hypot(ny.powf(EXP - 1.0)));
+        let s = nx.powf(exp) + ny.powf(exp);
+        let d = s.powf(1.0 / exp);
+        let grad = (s.powf(1.0 / exp - 1.0) / rad) * (nx.powf(exp - 1.0).hypot(ny.powf(exp - 1.0)));
         // Distancia en píxeles hacia adentro (> 0 adentro, < 0 afuera).
         let dist_px = (1.0 - d) / grad.max(1e-5);
         let coverage = (dist_px + 0.5).clamp(0.0, 1.0);
@@ -407,8 +409,10 @@ pub struct RowSpec {
     pub kind: &'static str,
     /// Píldora accesoria a la derecha (RAM/CPU en `k `, editor en `code `, estado en `sp `…).
     pub badge: String,
-    /// Tono de la píldora: "", "accent", "warn", "green".
+    /// Tono de la píldora: "", "accent", "warn", "green" o "color" (pintada
+    /// con `badge_color`).
     pub badge_tone: &'static str,
+    pub badge_color: u32,
     pub icon: Icon,
     /// Nombre de la acción de Enter ("Abrir", "Copiar"...), para la barra inferior.
     pub action: String,
@@ -521,6 +525,11 @@ impl Model for ResultsModel {
             kind: spec.kind.into(),
             badge: spec.badge.as_str().into(),
             badge_tone: spec.badge_tone.into(),
+            badge_color: slint::Color::from_rgb_u8(
+                (spec.badge_color >> 16) as u8,
+                (spec.badge_color >> 8) as u8,
+                spec.badge_color as u8,
+            ),
             action: spec.action.as_str().into(),
             shortcut: spec.shortcut.as_str().into(),
             accessory: spec.accessory.as_str().into(),

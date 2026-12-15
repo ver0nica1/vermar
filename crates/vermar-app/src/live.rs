@@ -117,7 +117,7 @@ pub fn apply(app: &App, new: Config) {
         apply_windows(&new.windows);
     }
     if new.colors != old.colors {
-        app.color_format.set_format(new.colors.format);
+        app.picker.set_options(new.colors);
     }
     // Atajo principal: si cambió en config.toml, se registra el nuevo (el
     // hilo de atajos suelta el viejo solo si el nuevo funcionó).

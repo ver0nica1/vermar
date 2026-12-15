@@ -3,30 +3,32 @@
 //! - **Elegir color**: cubre la pantalla con una lupa (ver [`picker`]); al
 //!   hacer clic copia el color en el formato elegido en Ajustes (HEX si no se
 //!   eligió otro; ver [`Format`]) y lo guarda en el historial.
-//!   Ctrl+K → «Colores guardados» abre la lista de abajo.
-//! - `color ` (o `colores `) muestra el historial, el más reciente primero, con
-//!   una muestra y el nombre de cada color. Enter copia en el formato elegido;
-//!   Ctrl+K: pegarlo, copiarlo en cualquier otro formato o con su nombre,
-//!   borrarlo o borrar todo el historial.
-//! - Escribir un color (`#ff8800`, `rgb(255 136 0)`, `hsl(32 100% 50%)`,
-//!   `coral`, `azul acero`) lo convierte: una fila por formato. En la búsqueda
-//!   normal también, si empieza con `#`.
+//! - `color ` (o `colores `) abre las vistas, armadas como las de Raycast (ver
+//!   [`View`]): organizar, extraer de una imagen, favoritos, convertir,
+//!   nombres y la rueda.
+//! - En la búsqueda normal, un color que empieza con `#` sale con sus acciones.
 //!
-//! El historial se guarda en `%LOCALAPPDATA%\vermar\colors.txt` (un HEX por línea).
+//! Los colores se guardan en `%LOCALAPPDATA%\vermar\colors.txt`, uno por
+//! línea (ver `Saved`).
 
+mod extract;
 pub mod format;
+mod groups;
 mod names;
 pub mod picker;
+pub mod wheel;
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use vermar_core::{
-    Action, Icon, NamedAction, Outcome, Provider, Query, ResultItem, score, strip_prefix,
+    Action, Confirm, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix,
 };
 
+use extract::{Extraction, Progress};
 pub use format::Format;
 pub use names::name_of;
 
@@ -49,20 +51,87 @@ const MOVE_DOWN: u32 = 8;
 const OPEN_FAVORITES: u32 = 9;
 const OPEN_CONVERT: u32 = 10;
 const OPEN_NAMES: u32 = 11;
+const OPEN_TITLE: u32 = 12;
+const SAVE_TITLE: u32 = 13;
+const CONVERT_COPY: u32 = 14;
+const OPEN_EXTRACT: u32 = 15;
+const OPEN_WHEEL: u32 = 16;
+const PICK_WHEEL: u32 = 17;
+const NEW_GROUP: u32 = 18;
+const UNGROUP: u32 = 19;
+const RENAME_GROUP: u32 = 20;
+const DELETE_GROUP: u32 = 21;
+const SAVE_GROUP: u32 = 22;
+const TOGGLE: u32 = 23;
+const SELECT_ALL: u32 = 24;
+const CLEAR_SELECTION: u32 = 25;
+/// Mover a un grupo: este número más su lugar en [`Saved::group_names`].
+const MOVE_TO_GROUP: u32 = 1_000;
 
 /// Las vistas dentro de `color `: la palabra que va después del prefijo.
+const ORGANIZE_WORD: &str = "organizar";
 const FAVORITES_WORD: &str = "favoritos";
 const CONVERT_WORD: &str = "convertir";
 const NAMES_WORD: &str = "nombres";
+const EXTRACT_WORD: &str = "extraer";
+const WHEEL_WORD: &str = "rueda";
+const NEW_GROUP_WORD: &str = "grupo-nuevo";
+const RENAME_GROUP_WORD: &str = "grupo-renombrar";
+/// `color nombrar FF8800 Azul de la marca`: ponerle nombre a un color.
+const TITLE_WORD: &str = "nombrar";
 
 /// Los comandos de Colores, como los de la extensión de Raycast: clave,
 /// título, acción, texto del botón y palabras para encontrarlo.
 const COMMANDS: &[(&str, &str, u32, &str, &str)] = &[
-    ("colors:pick", "Elegir color", PICK, "Elegir", "gotero cuentagotas pipeta pantalla tomar pick"),
-    ("colors:organize", "Organizar colores", OPEN_MODE, "Abrir", "guardados historial paleta organizar organize"),
-    ("colors:favorites", "Colores favoritos", OPEN_FAVORITES, "Abrir", "favoritos guardados favorite"),
-    ("colors:convert", "Convertir color", OPEN_CONVERT, "Abrir", "convertir hex rgb hsl oklch lch p3 formato convert"),
-    ("colors:names", "Nombres de colores", OPEN_NAMES, "Abrir", "nombres nombre css names"),
+    (
+        "colors:pick",
+        "Elegir color",
+        PICK,
+        "Elegir",
+        "gotero cuentagotas pipeta pantalla tomar pick",
+    ),
+    (
+        "colors:extract",
+        "Extraer colores de una imagen",
+        OPEN_EXTRACT,
+        "Abrir",
+        "imagen foto paleta explorador archivo extract image",
+    ),
+    (
+        "colors:organize",
+        "Organizar colores",
+        OPEN_MODE,
+        "Abrir",
+        "guardados historial paleta organizar organize",
+    ),
+    (
+        "colors:favorites",
+        "Colores favoritos",
+        OPEN_FAVORITES,
+        "Abrir",
+        "favoritos guardados favorite",
+    ),
+    (
+        "colors:convert",
+        "Convertir color",
+        OPEN_CONVERT,
+        "Abrir",
+        "convertir hex rgb hsl oklch lch p3 formato convert",
+    ),
+    (
+        "colors:names",
+        "Nombres de colores",
+        OPEN_NAMES,
+        "Abrir",
+        "nombres nombre css names",
+    ),
+    (
+        "colors:wheel",
+        "Rueda de colores",
+        OPEN_WHEEL,
+        "Abrir",
+        "rueda circulo tonos wheel",
+    ),
 ];
 
 /// 0xRRGGBB → "#RRGGBB".
@@ -102,7 +171,11 @@ pub fn parse_color(text: &str) -> Option<u32> {
                 None => p.parse().ok().filter(|v| *v <= 255),
             }
         };
-        let [r, g, b] = [channel(&parts[0])?, channel(&parts[1])?, channel(&parts[2])?];
+        let [r, g, b] = [
+            channel(&parts[0])?,
+            channel(&parts[1])?,
+            channel(&parts[2])?,
+        ];
         return Some(r << 16 | g << 8 | b);
     }
     if let Some(parts) = args("hsl") {
@@ -115,6 +188,9 @@ pub fn parse_color(text: &str) -> Option<u32> {
                 .map(|v| v / 100.0)
         };
         return Some(from_hsl(h, pct(&parts[1])?, pct(&parts[2])?));
+    }
+    if let Some(rgb) = format::parse_css(&t) {
+        return Some(rgb);
     }
     let digits = t.strip_prefix('#').unwrap_or(&t);
     if digits.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -149,51 +225,225 @@ fn from_hsl(h: f64, s: f64, l: f64) -> u32 {
     byte(r) << 16 | byte(g) << 8 | byte(b)
 }
 
-/// Para cambiar el formato desde la app (Ajustes) sin rehacer el proveedor.
-#[derive(Clone, Default)]
+/// Lo que pasa en otro hilo y la ventana tiene que saber.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// Terminó "Extraer colores de una imagen".
+    Extracted,
+    /// Se eligió un color de la rueda (ya está copiado).
+    WheelPicked,
+    /// Se cerró la lupa de la rueda (después del aviso, o si se canceló).
+    WheelClosed { picked: bool },
+}
+
+/// Quien recibe los [`Event`] (la app).
+type Listener = Arc<OnceLock<Box<dyn Fn(Event) + Send + Sync>>>;
+
+/// Lo que se elige en Ajustes → Colores (las preferencias de la extensión de
+/// Raycast).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// En qué formato se copian y se muestran los colores.
+    pub format: Format,
+    /// Enter pega el color en la app de antes, en vez de solo copiarlo.
+    pub paste_first: bool,
+    /// El aviso de «Elegir color» también dice cómo se llama.
+    pub show_name: bool,
+    /// Cuántos nombres por grupo en "Nombres de colores" (0: todos).
+    pub names_per_group: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            format: Format::default(),
+            paste_first: false,
+            show_name: false,
+            names_per_group: 5,
+        }
+    }
+}
+
+/// Para hablar con Colores desde la app: cambiar los ajustes sin rehacer el
+/// proveedor, abrir la lupa y enterarse de lo que termina.
+#[derive(Clone)]
 pub struct ColorsControl {
-    /// Índice en [`Format::ALL`].
-    format: Arc<AtomicUsize>,
+    options: Arc<Mutex<Options>>,
+    history: History,
+    /// Ya hay una lupa abierta.
+    picking: Arc<AtomicBool>,
+    /// La lupa se abrió desde la rueda (ver [`wheel_open`](Self::wheel_open)).
+    wheel: Arc<AtomicBool>,
+    listener: Listener,
 }
 
 impl ColorsControl {
-    /// El formato en que se copian los colores (Enter y Elegir color).
-    pub fn set_format(&self, format: Format) {
-        let index = Format::ALL.iter().position(|f| *f == format).unwrap_or(0);
-        self.format.store(index, Ordering::Relaxed);
+    fn new(history: History) -> Self {
+        Self {
+            options: Arc::default(),
+            history,
+            picking: Arc::default(),
+            wheel: Arc::default(),
+            listener: Arc::default(),
+        }
     }
 
-    fn format(&self) -> Format {
-        Format::ALL[self.format.load(Ordering::Relaxed).min(Format::ALL.len() - 1)]
+    /// Los ajustes nuevos, desde ya.
+    pub fn set_options(&self, options: Options) {
+        if let Ok(mut o) = self.options.lock() {
+            *o = options;
+        }
+    }
+
+    fn options(&self) -> Options {
+        self.options.lock().map(|o| *o).unwrap_or_default()
+    }
+
+    /// `f` se llama (desde otro hilo) con cada [`Event`].
+    pub fn on_event(&self, f: impl Fn(Event) + Send + Sync + 'static) {
+        let _ = self.listener.set(Box::new(f));
+    }
+
+    /// Lo que va en el menú del ícono de la bandeja, como "Menu Bar Color
+    /// Picker" de Raycast: hasta 9 favoritos y 9 recientes, cada uno con su
+    /// color y su texto (el código y el nombre propio).
+    pub fn tray_colors(&self) -> (TrayRows, TrayRows) {
+        let saved = self.history.get();
+        let format = self.options().format;
+        let rows = |colors: &[u32]| {
+            let row = |rgb: &u32| match saved.title(*rgb) {
+                Some(title) => (*rgb, format!("{}  {title}", format.apply(*rgb))),
+                None => (*rgb, format.apply(*rgb)),
+            };
+            colors.iter().take(9).map(row).collect::<Vec<_>>()
+        };
+        (rows(&saved.favorites), rows(&saved.history))
+    }
+
+    /// Copia un color del menú de la bandeja y muestra el aviso.
+    pub fn copy_from_tray(&self, rgb: u32) {
+        let Options {
+            format, show_name, ..
+        } = self.options();
+        if vermar_clipboard::set_text(&format.apply(rgb)).is_ok() {
+            let _ = std::thread::Builder::new()
+                .name("color-toast".into())
+                .spawn(move || picker::toast(format, show_name, rgb));
+        }
+    }
+
+    /// Abre la lupa, como el comando «Elegir color».
+    pub fn pick_now(&self) {
+        let _ = self.pick(false);
+    }
+
+    /// Abre la lupa con la rueda a la vista. Devuelve si la abrió (no, si ya
+    /// había otra).
+    pub fn pick_from_wheel(&self) -> bool {
+        self.pick(true).unwrap_or(false)
+    }
+
+    /// ¿La lupa está sobre la rueda? Mientras tanto el launcher no se oculta
+    /// aunque pierda el foco.
+    pub fn wheel_open(&self) -> bool {
+        self.wheel.load(Ordering::SeqCst)
+    }
+
+    /// La app ya atendió el cierre de la lupa de la rueda.
+    pub fn wheel_done(&self) {
+        self.wheel.store(false, Ordering::SeqCst);
+    }
+
+    /// Abre la lupa en otro hilo; al elegir, copia el color y lo guarda en
+    /// el historial. `Ok(false)` si ya había una abierta.
+    fn pick(&self, from_wheel: bool) -> Result<bool, String> {
+        if self.picking.swap(true, Ordering::SeqCst) {
+            return Ok(false);
+        }
+        if from_wheel {
+            self.wheel.store(true, Ordering::SeqCst);
+        }
+        let Options {
+            format, show_name, ..
+        } = self.options();
+        let control = self.clone();
+        std::thread::Builder::new()
+            .name("color-picker".into())
+            .spawn(move || {
+                if !from_wheel {
+                    std::thread::sleep(HIDE_DELAY);
+                }
+                let (history, listener) = (control.history.clone(), control.listener.clone());
+                let picked = picker::pick(format, show_name, move |rgb| {
+                    let _ = vermar_clipboard::set_text(&format.apply(rgb));
+                    history.add(rgb);
+                    if from_wheel {
+                        notify(&listener, Event::WheelPicked);
+                    }
+                })
+                .is_some();
+                control.picking.store(false, Ordering::SeqCst);
+                if from_wheel {
+                    notify(&control.listener, Event::WheelClosed { picked });
+                }
+            })
+            .map(|_| true)
+            .map_err(|e| {
+                self.picking.store(false, Ordering::SeqCst);
+                self.wheel_done();
+                e.to_string()
+            })
+    }
+}
+
+/// Colores para el menú de la bandeja: cada uno con su texto.
+pub type TrayRows = Vec<(u32, String)>;
+
+fn notify(listener: &Listener, event: Event) {
+    if let Some(f) = listener.get() {
+        f(event);
     }
 }
 
 /// Los colores guardados: los favoritos (en el orden que elijas) y el
 /// historial (el más reciente primero). Un color está en una sola de las dos.
+/// Cualquiera puede tener un nombre propio ("Azul de la marca").
 #[derive(Default, Clone, Debug, PartialEq)]
 struct Saved {
     favorites: Vec<u32>,
     history: Vec<u32>,
+    titles: HashMap<u32, String>,
+    /// Cuándo se eligió cada color (segundos desde 1970).
+    dates: HashMap<u32, u64>,
+    /// El grupo de cada color ("Trabajo/Calendario"), si está en uno.
+    groups: HashMap<u32, String>,
 }
 
 /// Dónde está un color guardado.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Place {
     /// En favoritos: si es el primero y si es el último (para subir y bajar).
-    Favorite { first: bool, last: bool },
+    Favorite {
+        first: bool,
+        last: bool,
+    },
     History,
     /// No está guardado (un color escrito).
     None,
 }
 
 impl Saved {
-    /// Lee el archivo: un HEX por línea; los favoritos llevan `*` adelante.
+    /// Lee el archivo: un HEX por línea (los favoritos con `*` adelante) y,
+    /// separados por tabuladores, la fecha en que se eligió, el nombre propio
+    /// y el grupo.
     fn parse(text: &str) -> Self {
         let mut saved = Saved::default();
         for line in text.lines() {
-            let (favorite, hex) = match line.trim().strip_prefix('*') {
+            let mut fields = line.trim().split('\t');
+            let first = fields.next().unwrap_or("");
+            let (favorite, hex) = match first.strip_prefix('*') {
                 Some(rest) => (true, rest),
-                None => (false, line),
+                None => (false, first),
             };
             let Some(rgb) = parse_color(hex) else {
                 continue;
@@ -201,27 +451,51 @@ impl Saved {
             if saved.favorites.contains(&rgb) || saved.history.contains(&rgb) {
                 continue;
             }
+            if let Some(date) = fields.next().and_then(|d| d.trim().parse().ok()) {
+                saved.dates.insert(rgb, date);
+            }
+            if let Some(title) = fields.next().map(clean_title).filter(|t| !t.is_empty()) {
+                saved.titles.insert(rgb, title);
+            }
+            if let Some(group) = fields
+                .next()
+                .map(groups::normalize)
+                .filter(|g| !g.is_empty())
+            {
+                saved.groups.insert(rgb, group);
+            }
             if favorite {
                 saved.favorites.push(rgb);
-            } else if saved.history.len() < MAX_HISTORY {
+            } else {
                 saved.history.push(rgb);
             }
         }
+        saved.tidy();
         saved
     }
 
     /// El texto del archivo: primero los favoritos, después el historial.
     fn to_text(&self) -> String {
-        let favorites = self.favorites.iter().map(|c| format!("*{}\n", hex(*c)));
-        let history = self.history.iter().map(|c| hex(*c) + "\n");
+        let line = |rgb: u32, star: &str| {
+            let date = self.dates.get(&rgb).map(u64::to_string).unwrap_or_default();
+            let title = self.title(rgb).unwrap_or("");
+            let group = self.group(rgb).unwrap_or("");
+            let line = format!("{star}{}\t{date}\t{title}\t{group}", hex(rgb));
+            format!("{}\n", line.trim_end_matches('\t'))
+        };
+        let favorites = self.favorites.iter().map(|c| line(*c, "*"));
+        let history = self.history.iter().map(|c| line(*c, ""));
         favorites.chain(history).collect()
     }
 
     fn place(&self, rgb: u32) -> Place {
-        if let Some(i) = self.favorites.iter().position(|c| *c == rgb) {
+        if self.favorites.contains(&rgb) {
+            // Como en Raycast, solo se ordenan los que no están en un grupo.
+            let loose = |c: &&u32| !self.groups.contains_key(*c);
+            let grouped = self.groups.contains_key(&rgb);
             return Place::Favorite {
-                first: i == 0,
-                last: i + 1 == self.favorites.len(),
+                first: grouped || self.favorites.iter().find(loose) == Some(&rgb),
+                last: grouped || self.favorites.iter().rfind(loose) == Some(&rgb),
             };
         }
         if self.history.contains(&rgb) {
@@ -234,12 +508,21 @@ impl Saved {
     /// Un color elegido: primero en el historial (sin repetir). Si es
     /// favorito, se queda donde está.
     fn add(&mut self, rgb: u32) {
+        self.dates.insert(rgb, now());
         if self.favorites.contains(&rgb) {
             return;
         }
         self.history.retain(|x| *x != rgb);
         self.history.insert(0, rgb);
-        self.history.truncate(MAX_HISTORY);
+        // El historial se llena con los sueltos; los de un grupo se quedan.
+        let mut loose = 0;
+        let groups = &self.groups;
+        self.history.retain(|c| {
+            let grouped = groups.contains_key(c);
+            loose += usize::from(!grouped);
+            grouped || loose <= MAX_HISTORY
+        });
+        self.tidy();
     }
 
     /// A favoritos, al final (sale del historial).
@@ -249,6 +532,7 @@ impl Saved {
         }
         self.history.retain(|x| *x != rgb);
         self.favorites.push(rgb);
+        self.dates.entry(rgb).or_insert_with(now);
     }
 
     /// Sale de favoritos y vuelve al historial, primero.
@@ -256,7 +540,6 @@ impl Saved {
         if let Some(i) = self.favorites.iter().position(|c| *c == rgb) {
             self.favorites.remove(i);
             self.history.insert(0, rgb);
-            self.history.truncate(MAX_HISTORY);
         }
     }
 
@@ -265,9 +548,17 @@ impl Saved {
         let Some(i) = self.favorites.iter().position(|c| *c == rgb) else {
             return;
         };
-        let j = if up { i.checked_sub(1) } else { Some(i + 1) };
-        if let Some(j) = j.filter(|j| *j < self.favorites.len()) {
-            self.favorites.swap(i, j);
+        // El vecino que se ve al lado (los que están en un grupo no cuentan).
+        let visible = |j: &usize| !self.groups.contains_key(&self.favorites[*j]);
+        let j = if up {
+            (0..i).rev().find(visible)
+        } else {
+            (i + 1..self.favorites.len()).find(visible)
+        };
+        if let Some(j) = j {
+            // Se corre hasta ahí, sin tocar el orden de los demás.
+            let color = self.favorites.remove(i);
+            self.favorites.insert(j, color);
         }
     }
 
@@ -275,7 +566,172 @@ impl Saved {
     fn remove(&mut self, rgb: u32) {
         self.favorites.retain(|x| *x != rgb);
         self.history.retain(|x| *x != rgb);
+        self.tidy();
     }
+
+    /// El nombre propio de un color, si tiene.
+    fn title(&self, rgb: u32) -> Option<&str> {
+        self.titles.get(&rgb).map(String::as_str)
+    }
+
+    /// Le pone un nombre propio (vacío: se lo quita). Solo a los guardados.
+    fn set_title(&mut self, rgb: u32, title: &str) {
+        let title = clean_title(title);
+        if title.is_empty() {
+            self.titles.remove(&rgb);
+        } else if self.place(rgb) != Place::None {
+            self.titles.insert(rgb, title);
+        }
+    }
+
+    /// El grupo de un color, si está en uno.
+    fn group(&self, rgb: u32) -> Option<&str> {
+        self.groups.get(&rgb).map(String::as_str)
+    }
+
+    /// Los grupos que hay, de la A a la Z.
+    fn group_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.groups.values().cloned().collect();
+        names.sort_by(|a, b| groups::compare(a, b));
+        names.dedup();
+        names
+    }
+
+    /// Todos los colores, en el orden en que se ven: favoritos, grupos e
+    /// historial, con el título de cada sección (vacías, no salen).
+    fn sections(&self) -> Vec<(String, Vec<u32>)> {
+        let loose = |list: &[u32]| -> Vec<u32> {
+            list.iter()
+                .copied()
+                .filter(|c| !self.groups.contains_key(c))
+                .collect()
+        };
+        let mut sections = vec![("Favoritos".to_string(), loose(&self.favorites))];
+        for name in self.group_names() {
+            let all = self.favorites.iter().chain(&self.history).copied();
+            let colors = all.filter(|c| self.group(*c) == Some(&name)).collect();
+            sections.push((groups::shown(&name), colors));
+        }
+        sections.push(("Historial".into(), loose(&self.history)));
+        sections.retain(|(_, colors)| !colors.is_empty());
+        sections
+    }
+
+    /// Los pasa a un grupo, o los saca del suyo (`None`). Solo a los guardados.
+    fn set_group(&mut self, colors: &[u32], group: Option<&str>) {
+        for rgb in colors {
+            match group {
+                Some(group) if self.place(*rgb) != Place::None => {
+                    self.groups.insert(*rgb, group.to_string());
+                }
+                _ => {
+                    self.groups.remove(rgb);
+                }
+            }
+        }
+    }
+
+    /// Le cambia el nombre a un grupo (y a los que tiene adentro).
+    fn rename_group(&mut self, from: &str, to: &str) {
+        for group in self
+            .groups
+            .values_mut()
+            .filter(|g| groups::is_inside(g, from))
+        {
+            *group = format!("{to}{}", &group[from.len()..]);
+        }
+    }
+
+    /// Deshace un grupo (y los que tiene adentro); sus colores se quedan.
+    fn delete_group(&mut self, name: &str) {
+        self.groups.retain(|_, g| !groups::is_inside(g, name));
+    }
+
+    /// Olvida los datos de los colores que ya no están guardados.
+    fn tidy(&mut self) {
+        let (favorites, history) = (&self.favorites, &self.history);
+        let kept = |rgb: &u32| favorites.contains(rgb) || history.contains(rgb);
+        self.titles.retain(|rgb, _| kept(rgb));
+        self.dates.retain(|rgb, _| kept(rgb));
+        self.groups.retain(|rgb, _| kept(rgb));
+    }
+
+    /// Borra todos los colores (también los favoritos), como Raycast.
+    fn clear(&mut self) {
+        self.favorites.clear();
+        self.history.clear();
+        self.tidy();
+    }
+
+    /// Hace cuánto se eligió el color ("hace 3 días").
+    fn ago(&self, rgb: u32) -> Option<String> {
+        self.dates.get(&rgb).map(|unix| ago(*unix, now()))
+    }
+
+    /// Cuándo se eligió el color, en hora local ("3/05/2026, 9:37 p. m.").
+    fn date(&self, rgb: u32) -> Option<String> {
+        self.dates.get(&rgb).and_then(|unix| local_date(*unix))
+    }
+}
+
+/// Los segundos desde 1970.
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Hace cuánto, corto (como las fechas a la derecha de las listas de Raycast).
+fn ago(unix: u64, now: u64) -> String {
+    let s = now.saturating_sub(unix);
+    let (n, one, many) = match s {
+        0..60 => return "ahora".into(),
+        60..3_600 => (s / 60, "min", "min"),
+        3_600..86_400 => (s / 3_600, "h", "h"),
+        86_400..604_800 => (s / 86_400, "día", "días"),
+        604_800..2_592_000 => (s / 604_800, "semana", "semanas"),
+        2_592_000..31_536_000 => (s / 2_592_000, "mes", "meses"),
+        _ => (s / 31_536_000, "año", "años"),
+    };
+    format!("hace {n} {}", if n == 1 { one } else { many })
+}
+
+/// Una fecha (segundos desde 1970) en hora local, como la muestra Raycast:
+/// "3/05/2026, 9:37 p. m.".
+fn local_date(unix: u64) -> Option<String> {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    // FILETIME cuenta de a 100 ns desde 1601.
+    let ticks = unix.checked_add(11_644_473_600)?.checked_mul(10_000_000)?;
+    let file_time = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    // SAFETY: solo convierten fechas entre estructuras que les pasamos.
+    unsafe {
+        FileTimeToSystemTime(&file_time, &mut utc).ok()?;
+        SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
+    }
+    let hour = local.wHour % 12;
+    Some(format!(
+        "{}/{:02}/{}, {}:{:02} {}",
+        local.wDay,
+        local.wMonth,
+        local.wYear,
+        if hour == 0 { 12 } else { hour },
+        local.wMinute,
+        if local.wHour < 12 { "a. m." } else { "p. m." },
+    ))
+}
+
+/// Un nombre propio en una sola línea, sin tabuladores y sin espacios de sobra.
+fn clean_title(text: &str) -> String {
+    text.split(char::is_control)
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Los colores guardados, compartidos con el hilo de la capa (que agrega al
@@ -312,6 +768,7 @@ impl History {
             return;
         };
         edit(&mut saved);
+        saved.tidy();
         if let Some(file) = &self.file {
             if let Some(dir) = file.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -323,20 +780,43 @@ impl History {
 
 pub struct ColorsProvider {
     history: History,
-    picking: Arc<AtomicBool>,
     control: ColorsControl,
-    /// "Borrar todo" espera confirmación.
-    confirm_clear: bool,
+    extraction: Extraction,
+    /// Al abrir Vermar, lo que estaba adelante era el escritorio.
+    from_desktop: bool,
+    /// Los marcados en "Selección múltiple".
+    selected: HashSet<u32>,
+    /// Los que esperan el nombre de su grupo nuevo ("Nuevo grupo").
+    moving: Vec<u32>,
+    /// El grupo que se está renombrando.
+    renaming: String,
+    /// El último formato copiado en "Convertir color" (sale primero, como en
+    /// Raycast) y dónde se guarda.
+    last_converted: Option<Format>,
+    convert_file: Option<PathBuf>,
 }
 
 impl ColorsProvider {
     /// `file`: dónde guardar el historial.
     pub fn new(file: Option<PathBuf>) -> Self {
+        let convert_file = file
+            .as_ref()
+            .map(|f| f.with_file_name("colors-convert.txt"));
+        let last_converted = convert_file
+            .as_ref()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|id| Format::from_id(&id));
+        let history = History::load(file);
         Self {
-            history: History::load(file),
-            picking: Arc::new(AtomicBool::new(false)),
-            control: ColorsControl::default(),
-            confirm_clear: false,
+            control: ColorsControl::new(history.clone()),
+            history,
+            extraction: Extraction::default(),
+            from_desktop: false,
+            selected: HashSet::new(),
+            moving: Vec::new(),
+            renaming: String::new(),
+            last_converted,
+            convert_file,
         }
     }
 
@@ -368,200 +848,727 @@ fn notice(key: &str, title: &str, subtitle: &str) -> ResultItem {
         .score(score::TOP)
 }
 
-/// La vista de `color …` y lo que se escribió después: "favoritos coral" →
-/// (Favoritos, "coral"); cualquier otra cosa es "Organizar colores".
-fn view_of(filter: &str) -> (Option<&'static str>, &str) {
-    for word in [FAVORITES_WORD, CONVERT_WORD, NAMES_WORD] {
+/// Las vistas de Colores. El launcher las abre con la flecha para volver y
+/// deja en la barra solo lo que se escribe; el prefijo va por dentro.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    /// "Organizar colores": los favoritos y el historial, en cuadrícula.
+    Organize,
+    /// "Colores favoritos": solo los favoritos, en lista.
+    Favorites,
+    /// "Convertir color": el color escrito en cada formato.
+    Convert,
+    /// "Nombres de colores": los 140 colores con nombre.
+    Names,
+    /// "Ponerle nombre" a un color guardado.
+    Title(u32),
+    /// "Extraer colores de una imagen": la elegida en el Explorador.
+    Extract,
+    /// "Rueda de colores": todos los tonos, para elegir uno con la lupa.
+    Wheel,
+    /// "Nuevo grupo", con los colores que se van a pasar.
+    NewGroup,
+    /// "Renombrar grupo".
+    RenameGroup,
+}
+
+impl View {
+    /// El prefijo que el launcher agrega por dentro (`color favoritos`).
+    pub fn prefix(self) -> String {
+        match self {
+            View::Organize => format!("{PREFIX} {ORGANIZE_WORD}"),
+            View::Favorites => format!("{PREFIX} {FAVORITES_WORD}"),
+            View::Convert => format!("{PREFIX} {CONVERT_WORD}"),
+            View::Names => format!("{PREFIX} {NAMES_WORD}"),
+            View::Title(rgb) => format!("{PREFIX} {TITLE_WORD} {rgb:06X}"),
+            View::Extract => format!("{PREFIX} {EXTRACT_WORD}"),
+            View::Wheel => format!("{PREFIX} {WHEEL_WORD}"),
+            View::NewGroup => format!("{PREFIX} {NEW_GROUP_WORD}"),
+            View::RenameGroup => format!("{PREFIX} {RENAME_GROUP_WORD}"),
+        }
+    }
+
+    /// El nombre de la vista (abajo a la izquierda).
+    pub fn title(self) -> &'static str {
+        match self {
+            View::Organize => "Organizar colores",
+            View::Favorites => "Colores favoritos",
+            View::Convert => "Convertir color",
+            View::Names => "Nombres de colores",
+            View::Title(_) => "Editar nombre",
+            View::Extract => "Extraer colores de una imagen",
+            View::Wheel => "Rueda de colores",
+            View::NewGroup => "Nuevo grupo",
+            View::RenameGroup => "Renombrar grupo",
+        }
+    }
+
+    /// Las opciones del selector de arriba a la derecha: (nombre, ícono).
+    pub fn filters(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            View::Names => &[
+                ("Ordenar por grupo", "groups"),
+                ("Ordenar por parecido", "similar"),
+            ],
+            View::Organize => &[
+                ("Selección única", "single"),
+                ("Selección múltiple", "multiple"),
+            ],
+            View::Extract => &[
+                ("Grande", "size-large"),
+                ("Mediano", "size-medium"),
+                ("Pequeño", "size-small"),
+            ],
+            _ => &[],
+        }
+    }
+
+    /// La opción elegida del selector.
+    pub fn filter(self) -> usize {
+        match self {
+            View::Names => NAMES_SORT.load(Ordering::Relaxed),
+            View::Extract => EXTRACT_SIZE.load(Ordering::Relaxed),
+            View::Organize => SELECT_MODE.load(Ordering::Relaxed),
+            _ => 0,
+        }
+    }
+
+    pub fn set_filter(self, index: usize) {
+        match self {
+            View::Names => NAMES_SORT.store(index, Ordering::Relaxed),
+            View::Extract => EXTRACT_SIZE.store(index, Ordering::Relaxed),
+            View::Organize => SELECT_MODE.store(index, Ordering::Relaxed),
+            _ => {}
+        }
+    }
+
+    /// El texto de ayuda de la barra vacía.
+    pub fn placeholder(self) -> &'static str {
+        match self {
+            View::Organize => "Buscar…",
+            View::Favorites => "Buscar colores favoritos",
+            View::Convert => "Escribe o pega un color…",
+            View::Names => "Buscar HEX (#00ff00)",
+            View::Title(_) => "Color de la marca",
+            View::Extract => "Buscar…",
+            View::Wheel => "Elige un color de la rueda",
+            View::NewGroup | View::RenameGroup => "Calendario o Trabajo/Calendario",
+        }
+    }
+
+    /// Si se muestra como cuadrícula de muestras (como en Raycast).
+    pub fn grid(self) -> bool {
+        match self {
+            View::Organize => !multi_select(),
+            View::Extract => true,
+            _ => false,
+        }
+    }
+
+    /// Si es para escribir un nombre, como los formularios de Raycast: al
+    /// salir se vuelve a "Organizar colores".
+    pub fn is_form(self) -> bool {
+        matches!(self, View::Title(_) | View::NewGroup | View::RenameGroup)
+    }
+
+    /// Cuántas muestras por fila, en las que son cuadrícula.
+    pub fn columns(self) -> usize {
+        match self {
+            // Grande, mediano y pequeño, como en Raycast.
+            View::Extract => [4, 6, 8][self.filter().min(2)],
+            _ => 5,
+        }
+    }
+}
+
+/// Cómo se ordenan los nombres en "Nombres de colores" (0: por grupo, 1: por
+/// parecido). Como en Raycast, se recuerda (mientras Vermar siga abierto).
+static NAMES_SORT: AtomicUsize = AtomicUsize::new(0);
+
+/// "Organizar colores" (0: selección única, 1: múltiple).
+static SELECT_MODE: AtomicUsize = AtomicUsize::new(0);
+
+fn multi_select() -> bool {
+    SELECT_MODE.load(Ordering::Relaxed) == 1
+}
+
+/// El tamaño de las muestras en "Extraer colores" (0: grande… 2: pequeño).
+static EXTRACT_SIZE: AtomicUsize = AtomicUsize::new(0);
+
+/// La vista de `color …` y lo que se escribió después: "color favoritos
+/// coral" → (Favoritos, "coral"); `color coral` → (Organizar, "coral").
+pub fn view_of(raw: &str) -> Option<(View, &str)> {
+    let filter = filter_of(raw)?;
+    for (word, view) in [
+        (ORGANIZE_WORD, View::Organize),
+        (FAVORITES_WORD, View::Favorites),
+        (CONVERT_WORD, View::Convert),
+        (NAMES_WORD, View::Names),
+        (TITLE_WORD, View::Title(0)),
+        (EXTRACT_WORD, View::Extract),
+        (WHEEL_WORD, View::Wheel),
+        (NEW_GROUP_WORD, View::NewGroup),
+        (RENAME_GROUP_WORD, View::RenameGroup),
+    ] {
         let head = filter.get(..word.len());
         let rest = filter.get(word.len()..).unwrap_or("");
-        if head.is_some_and(|h| h.eq_ignore_ascii_case(word))
-            && (rest.is_empty() || rest.starts_with(' '))
+        if !head.is_some_and(|h| h.eq_ignore_ascii_case(word))
+            || !(rest.is_empty() || rest.starts_with(' '))
         {
-            return (Some(word), rest.trim());
+            continue;
         }
+        let rest = rest.trim();
+        if view != View::Title(0) {
+            return Some((view, rest));
+        }
+        // `nombrar FF8800 Azul de la marca`
+        let (code, name) = rest.split_once(' ').unwrap_or((rest, ""));
+        return match u32::from_str_radix(code, 16) {
+            Ok(rgb) if code.len() == 6 => Some((View::Title(rgb), name.trim())),
+            _ => Some((View::Organize, "")),
+        };
     }
-    (None, filter)
+    Some((View::Organize, filter))
 }
 
-/// Un color en el formato `format`, con su nombre y sus acciones. `place`:
-/// dónde está guardado (cambia lo que hay en Ctrl+K).
-fn color_item(rgb: u32, format: Format, place: Place) -> ResultItem {
-    let text = format.apply(rgb);
-    let name = name_of(rgb);
-    let mut item = ResultItem::new(format!("color:{rgb:06X}"), text.clone(), Action::Copy(text.clone()))
-        .subtitle(name)
+/// Un color con lo que se puede hacer con cualquiera: copiarlo, pegarlo (lo
+/// primero que hace Enter se elige en Ajustes) y copiarlo en otro formato.
+fn plain_color(rgb: u32, title: String, options: Options) -> ResultItem {
+    let text = options.format.apply(rgb);
+    let copy = ("Copiar al portapapeles", Action::Copy(text.clone()));
+    let paste = ("Pegar en la app activa", Action::Paste(text));
+    let (first, second) = if options.paste_first {
+        (paste, copy)
+    } else {
+        (copy, paste)
+    };
+    ResultItem::new(format!("color:{rgb:06X}"), title, first.1)
         .icon(Icon::Color(rgb))
+        .round_icon(true)
         .kind("Color")
         .no_usage()
-        .extra(format!("Pegar {}", format.label()), Action::Paste(text));
-    for other in Format::ALL.into_iter().filter(|f| *f != format) {
-        item = item.extra(format!("Copiar {}", other.label()), Action::Copy(other.apply(rgb)));
+        .primary_label(first.0)
+        .extra(second.0, second.1)
+        .submenu(
+            "Copiar como",
+            "Ctrl+Shift+C",
+            Format::ALL.map(|f| (f.label().to_string(), Action::Copy(f.apply(rgb)))),
+        )
+}
+
+/// Las formas de copiar varios colores, para un submenú.
+fn copy_actions(colors: &[u32], format: Format) -> Vec<(String, Action)> {
+    groups::copies(colors, format)
+        .into_iter()
+        .map(|(label, text)| (label, Action::Copy(text)))
+        .collect()
+}
+
+/// Un color con las acciones de "Organizar colores" de Raycast, en su orden:
+/// copiar, pegar, copiar como…, editar nombre, favoritos, selección, borrar
+/// y grupos. Como en Raycast: "#122A44 Azul de la marca" y debajo cuándo se
+/// eligió (o su nombre, si es de antes de guardar las fechas o no está
+/// guardado). `selected`: los marcados, en "Selección múltiple".
+fn color_item(
+    rgb: u32,
+    options: Options,
+    saved: &Saved,
+    selected: Option<&HashSet<u32>>,
+) -> ResultItem {
+    let text = options.format.apply(rgb);
+    let place = saved.place(rgb);
+    let group = saved.group(rgb);
+    let favorite = matches!(place, Place::Favorite { .. });
+    let marked = selected.is_some_and(|s| s.contains(&rgb));
+    let mut shown = String::new();
+    if marked {
+        shown.push_str("✓ ");
     }
-    item = item.extra("Copiar el nombre", Action::Copy(name.to_string()));
+    // En su grupo no se ve que es favorito: lo dice la estrella.
+    if favorite && group.is_some() {
+        shown.push_str("★ ");
+    }
+    shown.push_str(&text);
+    if let Some(title) = saved.title(rgb) {
+        shown.push(' ');
+        shown.push_str(title);
+    }
+    let subtitle = saved.date(rgb).unwrap_or_else(|| name_of(rgb).to_string());
+    let mut item = plain_color(rgb, shown, options).subtitle(subtitle);
+    if place == Place::None {
+        return item.extra_key(
+            "Agregar a favoritos",
+            Action::Custom(FAVORITE),
+            "Ctrl+Shift+F",
+        );
+    }
+    item = item.extra_key("Editar nombre", Action::Custom(OPEN_TITLE), "Ctrl+E");
     match place {
         Place::Favorite { first, last } => {
-            item = item.extra_key("Quitar de favoritos", Action::Custom(UNFAVORITE), "Ctrl+Shift+F");
+            item = item.extra_key(
+                "Quitar de favoritos",
+                Action::Custom(UNFAVORITE),
+                "Ctrl+Shift+F",
+            );
             if !first {
-                item = item.extra_key("Subir", Action::Custom(MOVE_UP), "Ctrl+Shift+Up");
+                item = item.extra_key("Subir favorito", Action::Custom(MOVE_UP), "Ctrl+Shift+Up");
             }
             if !last {
-                item = item.extra_key("Bajar", Action::Custom(MOVE_DOWN), "Ctrl+Shift+Down");
+                item = item.extra_key(
+                    "Bajar favorito",
+                    Action::Custom(MOVE_DOWN),
+                    "Ctrl+Shift+Down",
+                );
             }
-            item.extra("Borrar", Action::Custom(DELETE))
         }
-        Place::History => item
-            .extra_key("Agregar a favoritos", Action::Custom(FAVORITE), "Ctrl+Shift+F")
-            .extra("Borrar del historial", Action::Custom(DELETE))
-            .extra("Borrar todo el historial", Action::Custom(CLEAR)),
-        Place::None => {
-            item.extra_key("Agregar a favoritos", Action::Custom(FAVORITE), "Ctrl+Shift+F")
+        _ => {
+            item = item.extra_key(
+                "Agregar a favoritos",
+                Action::Custom(FAVORITE),
+                "Ctrl+Shift+F",
+            )
         }
+    }
+    let sections = saved.sections();
+    let targets = targets(&sections, rgb, selected);
+    if let Some(selected) = selected {
+        item = item.kind("");
+        if !selected.is_empty() {
+            item = item.submenu(
+                "Copiar seleccionados",
+                "Ctrl+Shift+Enter",
+                copy_actions(&marked_in(&sections, selected), options.format),
+            );
+        }
+        let toggle = if marked {
+            "Quitar de la selección"
+        } else {
+            "Seleccionar"
+        };
+        item = item.extra_key(format!("{toggle} {text}"), Action::Custom(TOGGLE), "Ctrl+S");
+        if selected.len() < saved.favorites.len() + saved.history.len() {
+            item = item.extra_key(
+                "Seleccionar todos los colores",
+                Action::Custom(SELECT_ALL),
+                "Ctrl+Shift+A",
+            );
+        }
+        if !selected.is_empty() {
+            item = item.extra_key(
+                "Limpiar la selección",
+                Action::Custom(CLEAR_SELECTION),
+                "Ctrl+Shift+Z",
+            );
+        }
+    }
+    item = item
+        .extra_key("Borrar color", Action::Custom(DELETE), "Ctrl+X")
+        .extra_key(
+            "Borrar todos los colores",
+            Action::Custom(CLEAR),
+            "Ctrl+Shift+X",
+        );
+    // Los grupos a los que se puede pasar (no, si ya están todos ahí).
+    let (what, from) = match targets.len() {
+        1 => ("color".to_string(), "del grupo"),
+        n => (format!("{n} colores"), "de su grupo"),
+    };
+    let moves = saved
+        .group_names()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, name)| targets.iter().any(|c| saved.group(*c) != Some(name)))
+        .map(|(i, name)| {
+            (
+                groups::shown(&name),
+                Action::Custom(MOVE_TO_GROUP + i as u32),
+            )
+        })
+        .chain([("Nuevo grupo…".to_string(), Action::Custom(NEW_GROUP))]);
+    item = item.submenu(format!("Mover {what} a un grupo"), "Ctrl+Shift+M", moves);
+    if targets.iter().any(|c| saved.group(*c).is_some()) {
+        item = item.extra(format!("Sacar {what} {from}"), Action::Custom(UNGROUP));
+    }
+    if let Some(group) = group {
+        let shown = groups::shown(group);
+        let colors = sections.iter().find(|(title, _)| *title == shown);
+        item = item
+            .submenu(
+                "Copiar grupo",
+                "",
+                copy_actions(colors.map_or(&[], |s| &s.1), options.format),
+            )
+            .extra("Renombrar grupo", Action::Custom(RENAME_GROUP))
+            .extra("Borrar grupo", Action::Custom(DELETE_GROUP));
+    }
+    item
+}
+
+/// Los marcados, en el orden en que se ven.
+fn marked_in(sections: &[(String, Vec<u32>)], selected: &HashSet<u32>) -> Vec<u32> {
+    let all = sections.iter().flat_map(|(_, colors)| colors);
+    all.copied().filter(|c| selected.contains(c)).collect()
+}
+
+/// A cuáles se les hace lo de los grupos: los marcados o, si no hay, este.
+fn targets(sections: &[(String, Vec<u32>)], rgb: u32, selected: Option<&HashSet<u32>>) -> Vec<u32> {
+    match selected {
+        Some(selected) if !selected.is_empty() => marked_in(sections, selected),
+        _ => vec![rgb],
     }
 }
 
-/// Las filas del convertidor: el color en cada formato (menos `skip`, que ya
-/// está arriba), de mayor a menor puntaje desde `top`.
-fn conversions(rgb: u32, skip: Format, top: u32, out: &mut Vec<ResultItem>) {
-    for (i, f) in Format::ALL.into_iter().filter(|f| *f != skip).enumerate() {
-        let text = f.apply(rgb);
+/// "Organizar colores" (`color `): los favoritos, los grupos y el historial,
+/// filtrados por lo escrito. En cuadrícula, o en lista para elegir varios.
+fn organize_view(
+    saved: &Saved,
+    filter: &str,
+    options: Options,
+    selected: Option<&HashSet<u32>>,
+    out: &mut Vec<ResultItem>,
+) {
+    if saved.favorites.is_empty() && saved.history.is_empty() {
+        // Como en Raycast, Enter en la vista vacía abre la lupa.
         out.push(
             ResultItem::new(
-                format!("color:{rgb:06X}:{}", f.id()),
-                text.clone(),
-                Action::Copy(text.clone()),
+                "colors:empty",
+                "Todavía no elegiste colores ¯\\_(ツ)_/¯",
+                Action::Custom(PICK),
             )
-            .subtitle(f.label())
-            .icon(Icon::Color(rgb))
-            .kind("Formato")
+            .subtitle("Usa «Elegir color» para elegir algunos")
+            .icon(Icon::Builtin("eyedropper"))
+            .primary_label("Elegir color")
             .no_usage()
-            .extra(format!("Pegar {}", f.label()), Action::Paste(text))
-            .score(top - i as u32),
+            .score(score::TOP),
         );
-    }
-}
-
-/// "Organizar colores" (`color `): elegir uno, los favoritos y el historial.
-/// Si se escribe un color, ese color y sus formatos.
-fn organize_view(saved: &Saved, filter: &str, format: Format, out: &mut Vec<ResultItem>) {
-    let written = parse_color(filter);
-    if let Some(rgb) = written {
-        out.push(color_item(rgb, format, saved.place(rgb)).score(score::TOP + 100_000));
-        conversions(rgb, format, score::TOP + 90_000, out);
-    }
-    if let Some(pick) = command_item("colors:pick") {
-        out.push(
-            pick.subtitle("Toma un color de la pantalla")
-                .no_usage()
-                .score(score::TOP + 50_000),
-        );
-    }
-    if written.is_some() {
         return;
     }
-    for (i, rgb) in saved.favorites.iter().copied().enumerate() {
-        if matches_saved(rgb, filter) {
-            out.push(
-                color_item(rgb, format, saved.place(rgb))
-                    .section("Favoritos")
-                    .score(score::TOP + 40_000 - i as u32),
-            );
+    let mut order = score::TOP + 100_000;
+    for (title, colors) in saved.sections() {
+        for rgb in colors {
+            if matches_saved(saved, rgb, filter) {
+                order -= 1;
+                out.push(
+                    color_item(rgb, options, saved, selected)
+                        .section(title.clone())
+                        .score(order),
+                );
+            }
         }
-    }
-    for (i, rgb) in saved.history.iter().copied().enumerate() {
-        if matches_saved(rgb, filter) {
-            out.push(
-                color_item(rgb, format, Place::History)
-                    .section("Historial")
-                    .score(score::TOP + 20_000 - i as u32),
-            );
-        }
-    }
-    if saved.favorites.is_empty() && saved.history.is_empty() {
-        out.push(notice(
-            "colors:empty",
-            "Todavía no hay colores guardados",
-            "Los que elijas con «Elegir color» aparecen aquí",
-        ));
     }
 }
 
-/// "Colores favoritos" (`color favoritos `): solo los favoritos, en su orden.
-fn favorites_view(saved: &Saved, filter: &str, format: Format, out: &mut Vec<ResultItem>) {
+/// "Extraer colores de una imagen" (`color extraer `): los de la imagen
+/// elegida en el Explorador, del más usado al menos usado.
+fn extract_view(
+    progress: Progress,
+    saved: &Saved,
+    filter: &str,
+    options: Options,
+    out: &mut Vec<ResultItem>,
+) {
+    let colors = match progress {
+        Progress::Idle | Progress::Working => {
+            out.push(notice("colors:extracting", "Extrayendo colores…", ""));
+            return;
+        }
+        Progress::NoSelection => {
+            out.push(notice(
+                "colors:no-image",
+                "Ninguna imagen seleccionada",
+                "Selecciona una imagen en el Explorador de archivos y vuelve a abrir este comando",
+            ));
+            return;
+        }
+        Progress::NotAnImage { file } => {
+            out.push(notice(
+                "colors:not-image",
+                "No se pudieron extraer los colores",
+                &format!("«{file}» no es una imagen que Windows pueda abrir"),
+            ));
+            return;
+        }
+        Progress::Done { colors, .. } => colors,
+    };
+    for (i, rgb) in colors.into_iter().enumerate() {
+        if !matches_saved(saved, rgb, filter) {
+            continue;
+        }
+        let item = plain_color(rgb, options.format.apply(rgb), options);
+        let item = match saved.place(rgb) {
+            Place::Favorite { .. } => item.extra_key(
+                "Quitar de favoritos",
+                Action::Custom(UNFAVORITE),
+                "Ctrl+Shift+F",
+            ),
+            _ => item.extra_key(
+                "Agregar a favoritos",
+                Action::Custom(FAVORITE),
+                "Ctrl+Shift+F",
+            ),
+        };
+        out.push(item.score(score::TOP + 1_000 - i as u32));
+    }
+}
+
+/// "Colores favoritos" (`color favoritos `): una lista como la de Raycast,
+/// con el código, tu nombre al lado y hace cuánto lo elegiste a la derecha.
+fn favorites_view(saved: &Saved, filter: &str, options: Options, out: &mut Vec<ResultItem>) {
     if saved.favorites.is_empty() {
-        out.push(notice(
-            "colors:no-favorites",
-            "Todavía no hay favoritos",
-            "En «Organizar colores», Ctrl+Shift+F agrega un color a favoritos",
-        ));
+        out.push(
+            ResultItem::new(
+                "colors:no-favorites",
+                "No hay colores favoritos",
+                Action::Custom(OPEN_MODE),
+            )
+            .subtitle("Agrega colores a favoritos desde Organizar colores")
+            .icon(Icon::Builtin("heart"))
+            .primary_label("Abrir Organizar colores")
+            .no_usage()
+            .score(score::TOP),
+        );
         return;
     }
     for (i, rgb) in saved.favorites.iter().copied().enumerate() {
-        if matches_saved(rgb, filter) {
-            out.push(
-                color_item(rgb, format, saved.place(rgb))
-                    .section("Favoritos")
-                    .score(score::TOP + 40_000 - i as u32),
-            );
+        if !matches_saved(saved, rgb, filter) {
+            continue;
         }
+        let text = options.format.apply(rgb);
+        // Su grupo y hace cuánto se eligió, a la derecha.
+        let group = saved.group(rgb).map(groups::shown);
+        let right: Vec<String> = group.into_iter().chain(saved.ago(rgb)).collect();
+        out.push(
+            ResultItem::new(format!("color:{rgb:06X}"), text.clone(), Action::Copy(text))
+                .subtitle(saved.title(rgb).unwrap_or(""))
+                .accessory(right.join("   "))
+                .icon(Icon::Color(rgb))
+                .round_icon(true)
+                .no_usage()
+                .primary_label("Copiar al portapapeles")
+                .extra("Quitar de favoritos", Action::Custom(UNFAVORITE))
+                .extra("Abrir Organizar colores", Action::Custom(OPEN_MODE))
+                .score(score::TOP + 40_000 - i as u32),
+        );
     }
 }
 
-/// "Convertir color" (`color convertir `): el color escrito en cada formato.
-fn convert_view(saved: &Saved, filter: &str, format: Format, out: &mut Vec<ResultItem>) {
-    const EXAMPLES: &str = "Por ejemplo: #ff8800, rgb(255 136 0), hsl(32 100% 50%) o coral";
+/// "Convertir color" (`color convertir `): como en Raycast, una fila por
+/// formato con su nombre y el valor al lado; el último que copiaste va
+/// primero.
+fn convert_view(filter: &str, last: Option<Format>, out: &mut Vec<ResultItem>) {
+    const HELP: &str =
+        "Escribe o pega un color de CSS, como #FF6363, rgb(255 99 99) o color(display-p3 1 0 0)";
     if filter.is_empty() {
-        out.push(notice("colors:convert-empty", "Escribe un color para convertirlo", EXAMPLES));
+        out.push(notice("colors:convert-empty", "Escribe un color", HELP));
         return;
     }
     let Some(rgb) = parse_color(filter) else {
-        out.push(notice("colors:convert-invalid", "Eso no se reconoce como color", EXAMPLES));
+        out.push(notice("colors:convert-invalid", "Color no válido", HELP));
         return;
     };
-    out.push(color_item(rgb, format, saved.place(rgb)).score(score::TOP + 100_000));
-    conversions(rgb, format, score::TOP + 90_000, out);
-}
-
-/// "Nombres de colores" (`color nombres `): los colores con nombre. Si se
-/// escribe un color (`#ff8800`), los nombres más parecidos a él.
-fn names_view(saved: &Saved, filter: &str, format: Format, out: &mut Vec<ResultItem>) {
-    let found = names::search(filter);
-    let (list, section) = match parse_color(filter) {
-        Some(rgb) if found.is_empty() || filter.starts_with('#') => {
-            (names::nearest(rgb, 10), "Los más parecidos")
-        }
-        _ => (found, "Nombres de colores"),
-    };
-    for (i, (rgb, name, css)) in list.into_iter().enumerate() {
-        let mut item = color_item(rgb, format, saved.place(rgb));
-        let value = format.apply(rgb);
-        item.title = name.to_string();
-        item.subtitle = format!("{css} · {value}");
-        item.action = Action::Copy(name.to_string());
-        item.primary_label = Some("Copiar el nombre");
-        // En vez de "Copiar el nombre" (ya es Enter): el valor y el nombre CSS.
-        item.extra_actions.retain(|a| a.label != "Copiar el nombre");
-        let copy = |label: String, text: String| NamedAction {
-            label,
-            action: Action::Copy(text),
-            shortcut: "",
-        };
-        item.extra_actions.splice(
-            0..0,
-            [
-                copy(format!("Copiar {}", format.label()), value),
-                copy("Copiar el nombre CSS".into(), css.to_string()),
-            ],
+    let order = last
+        .into_iter()
+        .chain(Format::ALL.into_iter().filter(|f| Some(*f) != last));
+    for (i, f) in order.enumerate() {
+        out.push(
+            ResultItem::new(
+                format!("colors:convert:{}:{rgb:06X}", f.id()),
+                f.label(),
+                Action::Custom(CONVERT_COPY),
+            )
+            .subtitle(f.apply(rgb))
+            .icon(Icon::Builtin("none"))
+            .primary_label("Copiar color convertido")
+            .no_usage()
+            .score(score::TOP + 100 - i as u32),
         );
-        out.push(item.section(section).score(score::TOP + 40_000 - i as u32));
     }
 }
 
-/// Si un color guardado coincide con lo escrito (por código o por nombre).
-fn matches_saved(rgb: u32, filter: &str) -> bool {
+/// "Nombres de colores" (`color nombres `): como en Raycast, los nombres
+/// más parecidos al color escrito, por grupo ("Básicos" y "HTML") o todos
+/// por parecido. Cada uno con un círculo de su color y el código a la
+/// derecha en una etiqueta de ese color.
+fn names_view(filter: &str, per_group: usize, out: &mut Vec<ResultItem>) {
+    let per_group = if per_group == 0 {
+        usize::MAX
+    } else {
+        per_group
+    };
+    if filter.is_empty() {
+        out.push(notice(
+            "colors:names-empty",
+            "Escribe un color para ver sus nombres",
+            "",
+        ));
+        return;
+    }
+    let mut rows: Vec<(&'static str, names::Named)> = Vec::new();
+    match parse_color(filter) {
+        Some(rgb) if View::Names.filter() == 1 => {
+            let all = names::all();
+            rows.extend(
+                names::nearest_in(&all, rgb, all.len())
+                    .into_iter()
+                    .map(|n| ("", n)),
+            );
+        }
+        Some(rgb) => {
+            let mut groups = [("Básicos", names::basic()), ("HTML", names::all())]
+                .map(|(title, list)| (title, names::nearest_in(&list, rgb, per_group)));
+            // Como en Raycast: primero el grupo que tiene el color exacto.
+            groups.sort_by_key(|(_, list)| list.first().is_none_or(|n| n.0 != rgb));
+            for (title, list) in groups {
+                rows.extend(list.into_iter().map(|n| (title, n)));
+            }
+        }
+        // Un nombre a medio escribir ("azul"): los que lo contienen.
+        None => rows.extend(
+            names::search(filter)
+                .into_iter()
+                .map(|n| ("Nombres que coinciden", n)),
+        ),
+    }
+    if rows.is_empty() {
+        out.push(notice("colors:names-none", "No se encontraron colores", ""));
+        return;
+    }
+    for (i, (section, (rgb, name, css))) in rows.into_iter().enumerate() {
+        out.push(
+            ResultItem::new(
+                format!("colors:name:{section}:{css}"),
+                name,
+                Action::Copy(name.into()),
+            )
+            .subtitle(css)
+            .tag(hex(rgb), rgb)
+            .icon(Icon::Color(rgb))
+            .round_icon(true)
+            .no_usage()
+            .primary_label("Copiar nombre")
+            .extra("Copiar HEX", Action::Copy(hex(rgb)))
+            .extra("Copiar nombre CSS", Action::Copy(css.into()))
+            .section(section)
+            .score(score::TOP + 1_000 - i as u32),
+        );
+    }
+}
+
+/// Si un color guardado coincide con lo escrito (por código, por su nombre
+/// o por su nombre propio).
+fn matches_saved(saved: &Saved, rgb: u32, filter: &str) -> bool {
     let needle = filter.trim().trim_start_matches('#').to_lowercase();
     needle.is_empty()
         || format!("{rgb:06x}").contains(&needle)
         || name_of(rgb).to_lowercase().contains(&needle)
+        || saved
+            .title(rgb)
+            .is_some_and(|t| t.to_lowercase().contains(&needle))
+}
+
+/// "Ponerle nombre" (`color nombrar FF8800 Azul de la marca`): una fila que
+/// guarda el nombre escrito con Enter.
+fn title_view(saved: &Saved, rgb: u32, text: &str, out: &mut Vec<ResultItem>) {
+    let name = clean_title(text);
+    if saved.place(rgb) == Place::None {
+        out.push(notice(
+            "colors:title-missing",
+            "Ese color no está guardado",
+            "Solo se les pone nombre a los colores de «Organizar colores»",
+        ));
+        return;
+    }
+    let current = saved.title(rgb);
+    let title = match (name.is_empty(), current) {
+        (false, _) => format!("Guardar el nombre «{name}»"),
+        (true, Some(_)) => "Quitar el nombre".to_string(),
+        (true, None) => format!("Escribe un nombre para {}", hex(rgb)),
+    };
+    let subtitle = match current {
+        Some(current) => format!("Ahora se llama «{current}»"),
+        None => format!("{} · {}", hex(rgb), name_of(rgb)),
+    };
+    out.push(
+        ResultItem::new(
+            format!("colors:title:{rgb:06X}:{name}"),
+            title,
+            Action::Custom(SAVE_TITLE),
+        )
+        .subtitle(subtitle)
+        .icon(Icon::Color(rgb))
+        .kind("Color")
+        .primary_label("Guardar")
+        .no_usage()
+        .score(score::TOP),
+    );
+}
+
+/// "Nuevo grupo" y "Renombrar grupo": una fila que guarda el nombre escrito.
+/// `renaming`: el grupo que se renombra (vacío: es uno nuevo).
+fn group_view(
+    saved: &Saved,
+    colors: &[u32],
+    renaming: &str,
+    text: &str,
+    out: &mut Vec<ResultItem>,
+) {
+    let names = saved.group_names();
+    let name = groups::normalize(text);
+    let shown = groups::shown(&name);
+    let (title, subtitle) = if renaming.is_empty() {
+        if colors.is_empty() {
+            let help = "En «Organizar colores», Ctrl+K → Mover color a un grupo";
+            out.push(notice(
+                "colors:group-missing",
+                "Elige primero un color",
+                help,
+            ));
+            return;
+        }
+        let what = match colors {
+            [one] => hex(*one),
+            many => format!("{} colores", many.len()),
+        };
+        (format!("Mover a «{shown}»"), what)
+    } else {
+        (
+            format!("Renombrar a «{shown}»"),
+            format!("Ahora se llama «{}»", groups::shown(renaming)),
+        )
+    };
+    if name.is_empty() {
+        let help = "Con / queda dentro de otro: Trabajo/Calendario";
+        out.push(notice(
+            "colors:group-empty",
+            "Escribe el nombre del grupo",
+            help,
+        ));
+        return;
+    }
+    if !renaming.is_empty() && groups::rename_taken(&names, renaming, &name) {
+        out.push(notice(
+            "colors:group-taken",
+            "Ya hay un grupo con ese nombre",
+            &shown,
+        ));
+        return;
+    }
+    out.push(
+        ResultItem::new(
+            format!("colors:group:{name}"),
+            title,
+            Action::Custom(SAVE_GROUP),
+        )
+        .subtitle(subtitle)
+        .icon(Icon::Builtin("eyedropper"))
+        .primary_label(if renaming.is_empty() {
+            "Mover al grupo"
+        } else {
+            "Renombrar grupo"
+        })
+        .no_usage()
+        .score(score::TOP),
+    );
 }
 
 /// El color de una fila (`color:RRGGBB`).
@@ -576,6 +1583,11 @@ fn filter_of(raw: &str) -> Option<&str> {
     strip_prefix(raw, LONG_PREFIX).or_else(|| strip_prefix(raw, PREFIX))
 }
 
+/// A "Organizar colores" con la barra vacía.
+fn back_to_organize() -> Outcome {
+    Outcome::SetQuery(format!("{} ", View::Organize.prefix()))
+}
+
 impl Provider for ColorsProvider {
     fn name(&self) -> &'static str {
         "colors"
@@ -586,7 +1598,7 @@ impl Provider for ColorsProvider {
     }
 
     fn query(&mut self, query: &mut Query, out: &mut Vec<ResultItem>) {
-        let format = self.control.format();
+        let options = self.control.options();
         let Some(filter) = filter_of(query.raw) else {
             if query.text.is_empty() {
                 return;
@@ -605,17 +1617,42 @@ impl Provider for ColorsProvider {
             if query.text.starts_with('#')
                 && let Some(rgb) = parse_color(query.text)
             {
-                let place = self.history.get().place(rgb);
-                out.push(color_item(rgb, format, place).score(score::TOP));
+                out.push(color_item(rgb, options, &self.history.get(), None).score(score::TOP));
             }
             return;
         };
         let saved = self.history.get();
-        match view_of(filter) {
-            (Some(FAVORITES_WORD), text) => favorites_view(&saved, text, format, out),
-            (Some(CONVERT_WORD), text) => convert_view(&saved, text, format, out),
-            (Some(NAMES_WORD), text) => names_view(&saved, text, format, out),
-            _ => organize_view(&saved, filter, format, out),
+        match view_of(query.raw).unwrap_or((View::Organize, filter)) {
+            (View::Organize, text) => {
+                // Los que ya no están (p. ej. se borraron) dejan de estar marcados.
+                self.selected.retain(|c| saved.place(*c) != Place::None);
+                let selected = multi_select().then_some(&self.selected);
+                organize_view(&saved, text, options, selected, out);
+            }
+            (View::NewGroup, text) => group_view(&saved, &self.moving, "", text, out),
+            (View::RenameGroup, text) => group_view(&saved, &[], &self.renaming, text, out),
+            (View::Favorites, text) => favorites_view(&saved, text, options, out),
+            (View::Convert, text) => convert_view(text, self.last_converted, out),
+            (View::Names, text) => names_view(text, options.names_per_group, out),
+            (View::Title(rgb), text) => title_view(&saved, rgb, text, out),
+            (View::Extract, text) => {
+                let listener = self.control.listener.clone();
+                self.extraction.start(self.from_desktop, move || {
+                    notify(&listener, Event::Extracted);
+                });
+                extract_view(self.extraction.get(), &saved, text, options, out);
+            }
+            // La rueda la dibuja el launcher; esta fila es lo que hace Enter.
+            (View::Wheel, _) => out.push(
+                ResultItem::new(
+                    "colors:wheel-pick",
+                    "Elegir color",
+                    Action::Custom(PICK_WHEEL),
+                )
+                .primary_label("Elegir color")
+                .no_usage()
+                .score(score::TOP),
+            ),
         }
     }
 
@@ -627,57 +1664,176 @@ impl Provider for ColorsProvider {
         command_item(key)
     }
 
+    fn on_show(&mut self) {
+        // Todavía no tenemos el foco: se ve de dónde venía la persona.
+        self.from_desktop = extract::desktop_in_front();
+        self.extraction.reset();
+    }
+
     fn run_custom(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {
-        if id != CLEAR {
-            self.confirm_clear = false;
-        }
         match id {
-            PICK => {
-                if self.picking.swap(true, Ordering::SeqCst) {
-                    return Ok(Outcome::Hide); // ya hay una capa abierta
-                }
-                let history = self.history.clone();
-                let picking = self.picking.clone();
-                let format = self.control.format();
-                std::thread::Builder::new()
-                    .name("color-picker".into())
-                    .spawn(move || {
-                        std::thread::sleep(HIDE_DELAY);
-                        if let Some(rgb) = picker::pick(format) {
-                            let _ = vermar_clipboard::set_text(&format.apply(rgb));
-                            history.add(rgb);
-                        }
-                        picking.store(false, Ordering::SeqCst);
-                    })
-                    .map_err(|e| e.to_string())?;
-                Ok(Outcome::Hide)
+            PICK => self.control.pick(false).map(|_| Outcome::Hide),
+            PICK_WHEEL => self
+                .control
+                .pick(true)
+                .map(|_| Outcome::Message(String::new())),
+            OPEN_EXTRACT => {
+                self.extraction.reset();
+                Ok(Outcome::SetQuery(format!("{} ", View::Extract.prefix())))
             }
-            OPEN_MODE => Ok(Outcome::SetQuery(format!("{PREFIX} "))),
-            OPEN_FAVORITES => Ok(Outcome::SetQuery(format!("{PREFIX} {FAVORITES_WORD} "))),
-            OPEN_CONVERT => Ok(Outcome::SetQuery(format!("{PREFIX} {CONVERT_WORD} "))),
-            OPEN_NAMES => Ok(Outcome::SetQuery(format!("{PREFIX} {NAMES_WORD} "))),
-            DELETE => {
+            OPEN_WHEEL => Ok(Outcome::SetQuery(format!("{} ", View::Wheel.prefix()))),
+            OPEN_MODE => {
+                // Desde el comando se empieza eligiendo de a uno, como en Raycast.
+                View::Organize.set_filter(0);
+                self.selected.clear();
+                Ok(back_to_organize())
+            }
+            OPEN_FAVORITES => Ok(Outcome::SetQuery(format!("{} ", View::Favorites.prefix()))),
+            OPEN_CONVERT => Ok(Outcome::SetQuery(format!("{} ", View::Convert.prefix()))),
+            OPEN_NAMES => Ok(Outcome::SetQuery(format!("{} ", View::Names.prefix()))),
+            OPEN_TITLE => {
                 let Some(rgb) = item_color(item) else {
                     return Ok(Outcome::Message(String::new()));
                 };
-                let favorite = matches!(self.history.get().place(rgb), Place::Favorite { .. });
-                self.history.change(|s| s.remove(rgb));
-                Ok(Outcome::Refresh(if favorite {
-                    format!("{} se borró", item.title)
-                } else {
-                    format!("{} se borró del historial", item.title)
-                }))
+                // Con el nombre de ahora ya escrito, para corregirlo.
+                let current = self.history.get().title(rgb).unwrap_or("").to_string();
+                Ok(Outcome::SetQuery(format!(
+                    "{} {current}",
+                    View::Title(rgb).prefix()
+                )))
             }
-            CLEAR => {
-                if !self.confirm_clear {
-                    self.confirm_clear = true;
+            SAVE_TITLE => {
+                let parsed = item.key.strip_prefix("colors:title:").and_then(|rest| {
+                    let (code, name) = rest.split_once(':')?;
+                    Some((u32::from_str_radix(code, 16).ok()?, name.to_string()))
+                });
+                let Some((rgb, name)) = parsed else {
+                    return Ok(Outcome::Message(String::new()));
+                };
+                if name.is_empty() && self.history.get().title(rgb).is_none() {
                     return Ok(Outcome::Message(
-                        "Otra vez para borrar todo el historial (los favoritos se quedan)".into(),
+                        "Escribe el nombre y presiona Enter".into(),
                     ));
                 }
-                self.confirm_clear = false;
-                self.history.change(|s| s.history.clear());
-                Ok(Outcome::Refresh("Se borró el historial de colores".into()))
+                self.history.change(|s| s.set_title(rgb, &name));
+                Ok(back_to_organize())
+            }
+            TOGGLE | SELECT_ALL | CLEAR_SELECTION => {
+                match (id, item_color(item)) {
+                    (TOGGLE, Some(rgb)) => {
+                        if !self.selected.remove(&rgb) {
+                            self.selected.insert(rgb);
+                        }
+                    }
+                    (SELECT_ALL, _) => {
+                        let saved = self.history.get();
+                        self.selected
+                            .extend(saved.favorites.iter().chain(&saved.history));
+                    }
+                    _ => self.selected.clear(),
+                }
+                Ok(Outcome::Refresh(match self.selected.len() {
+                    0 => "Ningún color seleccionado".into(),
+                    1 => "1 color seleccionado".into(),
+                    n => format!("{n} colores seleccionados"),
+                }))
+            }
+            NEW_GROUP | UNGROUP | RENAME_GROUP | DELETE_GROUP | MOVE_TO_GROUP.. => {
+                let Some(rgb) = item_color(item) else {
+                    return Ok(Outcome::Message(String::new()));
+                };
+                let saved = self.history.get();
+                let selected = multi_select().then_some(&self.selected);
+                let colors = targets(&saved.sections(), rgb, selected);
+                let group = saved.group(rgb).unwrap_or("").to_string();
+                let names = saved.group_names();
+                match id {
+                    NEW_GROUP => {
+                        self.moving = colors;
+                        self.renaming.clear();
+                        Ok(Outcome::SetQuery(format!("{} ", View::NewGroup.prefix())))
+                    }
+                    UNGROUP => {
+                        self.history.change(|s| s.set_group(&colors, None));
+                        Ok(Outcome::Refresh("Se sacó del grupo".into()))
+                    }
+                    // Con el nombre de ahora ya escrito, para corregirlo.
+                    RENAME_GROUP => {
+                        let query = format!("{} {group}", View::RenameGroup.prefix());
+                        self.renaming = group;
+                        Ok(Outcome::SetQuery(query))
+                    }
+                    DELETE_GROUP => {
+                        let nested = names
+                            .iter()
+                            .any(|g| *g != group && groups::is_inside(g, &group));
+                        Ok(Outcome::Confirm(Confirm {
+                            title: "Borrar grupo".into(),
+                            message: format!(
+                                "¿Quieres borrar «{}»{}? Los colores siguen en tu historial.",
+                                groups::shown(&group),
+                                if nested {
+                                    " y los grupos que tiene adentro"
+                                } else {
+                                    ""
+                                }
+                            ),
+                            button: "Borrar".into(),
+                            icon: "trash",
+                        }))
+                    }
+                    _ => {
+                        let Some(name) = names.get((id - MOVE_TO_GROUP) as usize) else {
+                            return Ok(Outcome::Message(String::new()));
+                        };
+                        self.history.change(|s| s.set_group(&colors, Some(name)));
+                        Ok(Outcome::Refresh(format!(
+                            "Se movió a {}",
+                            groups::shown(name)
+                        )))
+                    }
+                }
+            }
+            SAVE_GROUP => {
+                let Some(name) = item.key.strip_prefix("colors:group:") else {
+                    return Ok(Outcome::Message(String::new()));
+                };
+                if self.renaming.is_empty() {
+                    let colors = std::mem::take(&mut self.moving);
+                    self.history.change(|s| s.set_group(&colors, Some(name)));
+                } else {
+                    let from = std::mem::take(&mut self.renaming);
+                    self.history.change(|s| s.rename_group(&from, name));
+                }
+                Ok(back_to_organize())
+            }
+            // Como en Raycast, borrar pregunta antes.
+            DELETE => Ok(Outcome::Confirm(Confirm {
+                title: "Borrar color".into(),
+                message: "¿Quieres borrar el color de tu historial?".into(),
+                button: "Borrar".into(),
+                icon: "trash",
+            })),
+            CLEAR => Ok(Outcome::Confirm(Confirm {
+                title: "Borrar todos los colores".into(),
+                message: "¿Quieres borrar todos los colores de tu historial?".into(),
+                button: "Borrar todo".into(),
+                icon: "trash",
+            })),
+            CONVERT_COPY => {
+                let parsed = item.key.strip_prefix("colors:convert:").and_then(|rest| {
+                    let (id, code) = rest.split_once(':')?;
+                    Some((Format::from_id(id)?, u32::from_str_radix(code, 16).ok()?))
+                });
+                let Some((format, rgb)) = parsed else {
+                    return Ok(Outcome::Message(String::new()));
+                };
+                vermar_clipboard::set_text(&format.apply(rgb))?;
+                self.last_converted = Some(format);
+                if let Some(file) = &self.convert_file {
+                    let _ = std::fs::write(file, format.id());
+                }
+                Ok(Outcome::Hide)
             }
             FAVORITE | UNFAVORITE | MOVE_UP | MOVE_DOWN => {
                 let Some(rgb) = item_color(item) else {
@@ -688,11 +1844,38 @@ impl Provider for ColorsProvider {
                     UNFAVORITE => s.unfavorite(rgb),
                     up_or_down => s.move_favorite(rgb, up_or_down == MOVE_UP),
                 });
-                Ok(Outcome::Refresh(match id {
-                    FAVORITE => format!("{} está en favoritos", item.title),
-                    UNFAVORITE => format!("{} salió de favoritos", item.title),
-                    _ => String::new(),
-                }))
+                Ok(Outcome::Refresh(
+                    match id {
+                        FAVORITE => "Se agregó a favoritos",
+                        UNFAVORITE => "Se quitó de favoritos",
+                        MOVE_UP => "Se subió el favorito",
+                        _ => "Se bajó el favorito",
+                    }
+                    .into(),
+                ))
+            }
+            _ => Ok(Outcome::Message(String::new())),
+        }
+    }
+
+    fn run_confirmed(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {
+        match id {
+            DELETE => {
+                if let Some(rgb) = item_color(item) {
+                    self.history.change(|s| s.remove(rgb));
+                }
+                Ok(Outcome::Refresh("Se borró el color".into()))
+            }
+            DELETE_GROUP => {
+                let saved = self.history.get();
+                if let Some(group) = item_color(item).and_then(|rgb| saved.group(rgb)) {
+                    self.history.change(|s| s.delete_group(group));
+                }
+                Ok(Outcome::Refresh("Se borró el grupo".into()))
+            }
+            CLEAR => {
+                self.history.change(Saved::clear);
+                Ok(Outcome::Refresh("Se borraron todos los colores".into()))
             }
             _ => Ok(Outcome::Message(String::new())),
         }
@@ -728,8 +1911,12 @@ mod tests {
             let (h, s, l) = format::hsl(c);
             let back = from_hsl(h as f64, s as f64 / 100.0, l as f64 / 100.0);
             // El HSL se redondea a enteros: puede moverse un poquito.
-            let diff = |shift: u32| ((c >> shift & 0xFF) as i32 - (back >> shift & 0xFF) as i32).abs();
-            assert!(diff(16) <= 3 && diff(8) <= 3 && diff(0) <= 3, "{c:06X} → {back:06X}");
+            let diff =
+                |shift: u32| ((c >> shift & 0xFF) as i32 - (back >> shift & 0xFF) as i32).abs();
+            assert!(
+                diff(16) <= 3 && diff(8) <= 3 && diff(0) <= 3,
+                "{c:06X} → {back:06X}"
+            );
         }
     }
 
@@ -737,9 +1924,18 @@ mod tests {
     fn el_formato_se_cambia_desde_afuera() {
         let provider = ColorsProvider::new(None);
         let control = provider.control();
-        assert_eq!(control.format(), Format::Hex);
-        control.set_format(Format::Oklch);
-        assert_eq!(provider.control.format(), Format::Oklch);
+        assert_eq!(control.options(), Options::default());
+        let options = Options {
+            format: Format::Oklch,
+            paste_first: true,
+            ..Options::default()
+        };
+        control.set_options(options);
+        assert_eq!(provider.control.options(), options);
+        // Enter pega y copiar queda de segunda.
+        let item = color_item(0xFF8800, options, &Saved::default(), None);
+        assert!(matches!(item.action, Action::Paste(_)));
+        assert_eq!(item.extra_actions[0].label, "Copiar al portapapeles");
     }
 
     #[test]
@@ -759,14 +1955,270 @@ mod tests {
 
     #[test]
     fn vistas_y_comandos() {
-        assert_eq!(view_of("favoritos coral"), (Some(FAVORITES_WORD), "coral"));
-        assert_eq!(view_of("Convertir"), (Some(CONVERT_WORD), ""));
-        assert_eq!(view_of("nombres #ff8800"), (Some(NAMES_WORD), "#ff8800"));
-        assert_eq!(view_of("favoritoss"), (None, "favoritoss"));
-        assert_eq!(view_of("coral"), (None, "coral"));
+        assert_eq!(
+            view_of("color favoritos coral"),
+            Some((View::Favorites, "coral"))
+        );
+        assert_eq!(view_of("colores Convertir"), Some((View::Convert, "")));
+        assert_eq!(
+            view_of("color nombres #ff8800"),
+            Some((View::Names, "#ff8800"))
+        );
+        assert_eq!(
+            view_of("color favoritoss"),
+            Some((View::Organize, "favoritoss"))
+        );
+        assert_eq!(view_of("color coral"), Some((View::Organize, "coral")));
+        assert_eq!(view_of("color "), Some((View::Organize, "")));
+        assert_eq!(view_of("color"), None);
+        assert_eq!(view_of("coral"), None);
+        for view in [
+            View::Organize,
+            View::Favorites,
+            View::Convert,
+            View::Names,
+            View::Title(0xFF8800),
+            View::Extract,
+            View::Wheel,
+            View::NewGroup,
+            View::RenameGroup,
+        ] {
+            let raw = format!("{} hola", view.prefix());
+            assert_eq!(view_of(&raw), Some((view, "hola")));
+        }
         for (key, ..) in COMMANDS {
             assert!(command_item(key).is_some());
         }
+    }
+
+    #[test]
+    fn extraer_y_agregar_a_favoritos() {
+        let mut saved = Saved::default();
+        let done = Progress::Done {
+            file: "foto.png".into(),
+            colors: vec![0xFF8800, 0x112233],
+        };
+        let mut out = Vec::new();
+        extract_view(done.clone(), &saved, "", Options::default(), &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(
+            (out[0].title.as_str(), item_color(&out[0])),
+            ("#FF8800", Some(0xFF8800))
+        );
+        assert!(out[0].score > out[1].score);
+        assert!(
+            out[0]
+                .extra_actions
+                .iter()
+                .any(|a| a.label == "Agregar a favoritos")
+        );
+        // Se agrega aunque no estuviera en el historial, con su fecha.
+        saved.favorite(0xFF8800);
+        assert!(saved.dates.contains_key(&0xFF8800));
+        out.clear();
+        extract_view(done, &saved, "ff88", Options::default(), &mut out);
+        assert_eq!(out.len(), 1);
+        assert!(
+            out[0]
+                .extra_actions
+                .iter()
+                .any(|a| a.label == "Quitar de favoritos")
+        );
+        out.clear();
+        extract_view(
+            Progress::NoSelection,
+            &saved,
+            "",
+            Options::default(),
+            &mut out,
+        );
+        assert_eq!(out[0].title, "Ninguna imagen seleccionada");
+    }
+
+    #[test]
+    fn grupos() {
+        let mut s = Saved::parse("*#111111\n*#222222\n*#333333\n#444444\n#555555\n");
+        s.set_group(&[0x222222, 0x444444], Some("Trabajo/Web"));
+        s.set_group(&[0x555555], Some("Casa"));
+        s.set_group(&[0x999999], Some("Casa")); // no está guardado
+        assert_eq!(s.group(0x999999), None);
+        assert_eq!(
+            s.sections(),
+            [
+                ("Favoritos".to_string(), vec![0x111111, 0x333333]),
+                ("Casa".into(), vec![0x555555]),
+                ("Trabajo / Web".into(), vec![0x222222, 0x444444]),
+            ]
+        );
+        // Los favoritos se ordenan saltando los que están en un grupo.
+        assert_eq!(
+            s.place(0x111111),
+            Place::Favorite {
+                first: true,
+                last: false
+            }
+        );
+        assert_eq!(
+            s.place(0x333333),
+            Place::Favorite {
+                first: false,
+                last: true
+            }
+        );
+        s.move_favorite(0x333333, true);
+        assert_eq!(s.sections()[0].1, [0x333333, 0x111111]);
+        // Se guarda y se vuelve a leer igual.
+        assert_eq!(Saved::parse(&s.to_text()), s);
+        s.rename_group("Trabajo", "Oficina");
+        assert_eq!(s.group(0x444444), Some("Oficina/Web"));
+        s.delete_group("Oficina");
+        assert_eq!(s.group(0x444444), None);
+        assert_eq!(s.place(0x444444), Place::History);
+        // Con el historial lleno, los de un grupo se quedan.
+        for i in 0..60 {
+            s.add(0xA00000 + i);
+        }
+        assert_eq!(s.group(0x555555), Some("Casa"));
+        assert_eq!(s.place(0x444444), Place::None);
+        assert_eq!(s.history.len(), MAX_HISTORY + 1);
+    }
+
+    #[test]
+    fn acciones_de_grupos_y_seleccion() {
+        let labels = |item: &ResultItem| -> Vec<String> {
+            item.extra_actions
+                .iter()
+                .map(|a| match &a.submenu {
+                    Some(m) => format!("{} › {}", m.title, a.label),
+                    None => a.label.clone(),
+                })
+                .collect()
+        };
+        let mut s = Saved::parse("#111111\n#222222\n#333333\n");
+        s.set_group(&[0x111111], Some("Casa"));
+        s.favorite(0x111111);
+        let item = color_item(0x111111, Options::default(), &s, None);
+        assert_eq!(item.title, "★ #111111");
+        let all = labels(&item);
+        assert!(all.contains(&"Copiar como › OKLCH".to_string()));
+        assert!(all.contains(&"Copiar grupo › Copiar colores como JSON".into()));
+        assert!(all.contains(&"Renombrar grupo".into()));
+        // Ya está en "Casa": solo puede ir a uno nuevo.
+        assert!(!all.contains(&"Mover color a un grupo › Casa".into()));
+        assert!(all.contains(&"Mover color a un grupo › Nuevo grupo…".into()));
+
+        let selected = HashSet::from([0x222222, 0x333333]);
+        let item = color_item(0x222222, Options::default(), &s, Some(&selected));
+        assert_eq!(item.title, "✓ #222222");
+        let all = labels(&item);
+        assert!(all.contains(&"Mover 2 colores a un grupo › Casa".into()));
+        assert!(all.contains(&"Quitar de la selección #222222".into()));
+        assert!(all.contains(&"Seleccionar todos los colores".into()));
+        let copy = item.extra_actions.iter().find(|a| {
+            a.submenu
+                .as_ref()
+                .is_some_and(|m| m.title.contains("seleccionados"))
+        });
+        assert!(matches!(&copy.unwrap().action, Action::Copy(t) if t == "#222222;#333333"));
+    }
+
+    #[test]
+    fn colores_de_la_bandeja() {
+        let provider = ColorsProvider::new(None);
+        for i in 0..12 {
+            provider.history.add(i);
+        }
+        provider.history.change(|s| {
+            s.favorite(5);
+            s.set_title(5, "Azul");
+        });
+        let (favorites, recent) = provider.control().tray_colors();
+        assert_eq!(favorites, [(5, "#000005  Azul".to_string())]);
+        assert_eq!(recent.len(), 9);
+        assert_eq!(recent[0], (11, "#00000B".to_string()));
+    }
+
+    #[test]
+    fn nombre_de_grupo() {
+        let s = Saved::parse("#111111\t\t\tCasa\n#222222\t\t\tTrabajo\n");
+        assert_eq!(s.group(0x222222), Some("Trabajo"));
+        let row = |colors: &[u32], renaming: &str, text: &str| {
+            let mut out = Vec::new();
+            group_view(&s, colors, renaming, text, &mut out);
+            (out[0].key.clone(), out[0].title.clone())
+        };
+        assert_eq!(row(&[], "", "Nuevo").0, "colors:group-missing");
+        assert_eq!(row(&[0x111111], "", " / ").0, "colors:group-empty");
+        assert_eq!(
+            row(&[0x111111], "", "Trabajo / Web").0,
+            "colors:group:Trabajo/Web"
+        );
+        assert_eq!(row(&[], "Casa", "Trabajo").0, "colors:group-taken");
+        assert_eq!(row(&[], "Casa", "Hogar").1, "Renombrar a «Hogar»");
+    }
+
+    #[test]
+    fn hace_cuanto() {
+        assert_eq!(ago(100, 110), "ahora");
+        assert_eq!(ago(0, 125), "hace 2 min");
+        assert_eq!(ago(0, 86_400), "hace 1 día");
+        assert_eq!(ago(0, 3 * 86_400 + 5), "hace 3 días");
+        assert_eq!(ago(0, 40_000_000), "hace 1 año");
+    }
+
+    #[test]
+    fn nombres_y_convertir_como_raycast() {
+        let mut out = Vec::new();
+        names_view("#000000", 5, &mut out);
+        // Por grupo: 5 de "Básicos" (que tiene el negro exacto) y 5 de "HTML".
+        assert_eq!(out.len(), 10);
+        assert_eq!(out[0].section, "Básicos");
+        assert_eq!(out[0].subtitle, "black");
+        assert_eq!(out[0].tag, Some(("#000000".into(), 0)));
+        out.clear();
+        convert_view("#ff8800", Some(Format::Oklch), &mut out);
+        assert_eq!(out.len(), Format::ALL.len());
+        assert_eq!(out[0].title, "OKLCH");
+        assert_eq!(out[1].title, "HEX");
+        assert_eq!(out[1].subtitle, "#FF8800");
+    }
+
+    #[test]
+    fn fechas() {
+        let mut s = Saved::parse("*#111111\t1700000000\n#222222\t\tGris\n#333333\n");
+        assert_eq!(s.dates.get(&0x111111), Some(&1_700_000_000));
+        assert_eq!(s.title(0x222222), Some("Gris"));
+        assert_eq!(s.dates.get(&0x222222), None);
+        s.add(0x333333);
+        assert!(s.dates.get(&0x333333).is_some_and(|d| *d > 1_700_000_000));
+        assert_eq!(Saved::parse(&s.to_text()), s);
+        // 14/11/2023 22:13 UTC: en cualquier zona horaria cae el 14 o el 15.
+        let date = local_date(1_700_000_000).unwrap();
+        assert!(date.contains("/11/2023, "), "{date}");
+        assert!(date.ends_with(" m."), "{date}");
+    }
+
+    #[test]
+    fn nombres_propios() {
+        let mut s = Saved::parse("*#111111\t\tAzul de la marca\n#222222\n");
+        assert_eq!(s.title(0x111111), Some("Azul de la marca"));
+        s.set_title(0x222222, "  Gris\tdel   fondo \n");
+        assert_eq!(s.title(0x222222), Some("Gris del fondo"));
+        // A uno que no está guardado no se le pone nombre.
+        s.set_title(0x333333, "Nada");
+        assert_eq!(s.title(0x333333), None);
+        // Se guarda y se vuelve a leer igual.
+        assert_eq!(Saved::parse(&s.to_text()), s);
+        s.set_title(0x111111, "");
+        assert_eq!(s.title(0x111111), None);
+        // Al borrar el color se olvida su nombre.
+        s.remove(0x222222);
+        s.tidy();
+        assert!(s.titles.is_empty());
+        assert_eq!(
+            view_of("color nombrar FF8800 Azul de la marca"),
+            Some((View::Title(0xFF8800), "Azul de la marca"))
+        );
     }
 
     #[test]
@@ -778,7 +2230,13 @@ mod tests {
         s.favorite(0x333333);
         assert_eq!(s.favorites, [0x222222, 0x333333]);
         assert_eq!(s.history, [0x111111]);
-        assert_eq!(s.place(0x222222), Place::Favorite { first: true, last: false });
+        assert_eq!(
+            s.place(0x222222),
+            Place::Favorite {
+                first: true,
+                last: false
+            }
+        );
         // Elegir un favorito no lo mueve ni lo repite en el historial.
         s.add(0x222222);
         assert_eq!(s.history, [0x111111]);
@@ -795,5 +2253,4 @@ mod tests {
         s.favorite(0x111111);
         assert_eq!(Saved::parse(&s.to_text()), s);
     }
-
 }

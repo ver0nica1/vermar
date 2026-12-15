@@ -52,22 +52,22 @@ type Filter = (&'static str, &'static str, Option<&'static str>);
 /// Los filtros de la búsqueda, en el orden de Raycast.
 const SEARCH_FILTERS: [Filter; 7] = [
     ("Todo", "all", None),
-    ("Artistas", "media", Some("artist")),
-    ("Canciones", "media", Some("track")),
-    ("Álbumes", "media", Some("album")),
-    ("Playlists", "media", Some("playlist")),
-    ("Podcasts", "media", Some("show")),
-    ("Episodios", "media", Some("episode")),
+    ("Artistas", "artist", Some("artist")),
+    ("Canciones", "song", Some("track")),
+    ("Álbumes", "album", Some("album")),
+    ("Playlists", "playlist", Some("playlist")),
+    ("Podcasts", "podcast", Some("show")),
+    ("Episodios", "episode", Some("episode")),
 ];
 /// Los de tu biblioteca, en el orden de Raycast.
 const LIBRARY_FILTERS: [Filter; 7] = [
     ("Todo", "all", None),
-    ("Playlists", "media", Some("playlist")),
-    ("Álbumes", "media", Some("album")),
-    ("Artistas", "media", Some("artist")),
-    ("Canciones", "media", Some("track")),
-    ("Podcasts", "media", Some("show")),
-    ("Episodios", "media", Some("episode")),
+    ("Playlists", "playlist", Some("playlist")),
+    ("Álbumes", "album", Some("album")),
+    ("Artistas", "artist", Some("artist")),
+    ("Canciones", "song", Some("track")),
+    ("Podcasts", "podcast", Some("show")),
+    ("Episodios", "episode", Some("episode")),
 ];
 static SEARCH_FILTER: AtomicUsize = AtomicUsize::new(0);
 static LIBRARY_FILTER: AtomicUsize = AtomicUsize::new(0);

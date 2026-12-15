@@ -208,7 +208,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "colors",
         name: "Colores",
-        description: "Elige un color de cualquier parte de la pantalla y cópialo en HEX, RGB, HSL, OKLCH, LCH, Display P3 y más. Guarda tus colores y tus favoritos, convierte un color escrito a todos esos formatos y busca colores por su nombre.",
+        description: "Elige un color de cualquier parte de la pantalla y cópialo en HEX, RGB, HSL, OKLCH, LCH, Display P3 y más. Guarda tus colores y tus favoritos, saca los de una imagen, convierte un color escrito a todos esos formatos y busca colores por su nombre.",
         glyph: "eyedropper",
         providers: &["colors"],
         keys: &[],
@@ -217,10 +217,12 @@ pub const TOOLS: &[Tool] = &[
             category: store::DESIGN,
             commands: &[
                 ("Elegir color", "Comando"),
+                ("Extraer colores de una imagen", "color extraer"),
                 ("Organizar colores", "color"),
                 ("Colores favoritos", "color favoritos"),
                 ("Convertir color", "color convertir"),
                 ("Nombres de colores", "color nombres"),
+                ("Rueda de colores", "color rueda"),
             ],
             keywords: "color colores picker gotero hex rgb hsl oklch lch p3 convertir nombre diseño",
         }),
@@ -358,6 +360,7 @@ pub fn apply(app: &App) {
     let config = app.config.borrow().clone();
     let (providers, keys) = disabled_sets(&config);
     app.engine.borrow_mut().set_disabled(providers, keys);
+    crate::tray::show_colors(is_active(&config, "colors"));
     if !is_active(&config, "notes") {
         crate::notes::close();
     }
@@ -403,7 +406,11 @@ mod tests {
             assert!(ids.insert(tool.id), "id repetido: {}", tool.id);
             assert!(tool.core || !tool.providers.is_empty() || !tool.keys.is_empty());
             if let Some(info) = &tool.store {
-                assert!(!tool.core, "{} es parte de Vermar y está en la Tienda", tool.id);
+                assert!(
+                    !tool.core,
+                    "{} es parte de Vermar y está en la Tienda",
+                    tool.id
+                );
                 assert!(info.category < store::CATEGORIES.len());
                 assert!(!info.commands.is_empty(), "{} sin comandos", tool.id);
             }

@@ -200,15 +200,8 @@ pub struct Config {
     pub spotify: SpotifyConfig,
     /// Ventanas: espacios y "cambiar al repetir".
     pub windows: WindowsConfig,
-    /// Colores: el formato en que se copian.
-    pub colors: ColorsConfig,
-}
-
-/// `[colors]` de config.toml.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ColorsConfig {
-    /// En qué formato copian Enter y «Elegir color» (`format = "oklch"`).
-    pub format: vermar_colors::Format,
+    /// Colores (`[colors]`): el formato en que se copian, qué hace Enter…
+    pub colors: vermar_colors::Options,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -532,6 +525,11 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
     #[serde(default)]
     struct RawColors {
         format: String,
+        /// "copy" (por defecto) o "paste".
+        primary_action: String,
+        show_name: bool,
+        /// 0: todos.
+        names_per_group: Option<usize>,
     }
     let raw: Raw = toml::from_str(text)?;
     let web_search = match raw.web_search {
@@ -565,8 +563,18 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
             screen_gap: raw.windows.screen_gap.min(64),
             cycle: raw.windows.cycle,
         },
-        colors: ColorsConfig {
+        colors: vermar_colors::Options {
             format: vermar_colors::Format::from_id(&raw.colors.format).unwrap_or_default(),
+            paste_first: raw
+                .colors
+                .primary_action
+                .trim()
+                .eq_ignore_ascii_case("paste"),
+            show_name: raw.colors.show_name,
+            names_per_group: raw
+                .colors
+                .names_per_group
+                .unwrap_or(vermar_colors::Options::default().names_per_group),
         },
     })
 }
@@ -606,7 +614,12 @@ mod tests {
         assert_eq!(cfg.colors.format, vermar_colors::Format::Oklch);
         // Uno que no existe: HEX.
         let cfg = parse("[colors]\nformat = \"cmyk\"").unwrap();
-        assert_eq!(cfg.colors.format, vermar_colors::Format::Hex);
+        assert_eq!(cfg.colors, vermar_colors::Options::default());
+        let cfg =
+            parse("[colors]\nprimary_action = \"paste\"\nshow_name = true\nnames_per_group = 0");
+        let colors = cfg.unwrap().colors;
+        assert!(colors.paste_first && colors.show_name);
+        assert_eq!(colors.names_per_group, 0);
     }
 
     /// El atajo guardado desde los ajustes se lee igual al volver a abrir

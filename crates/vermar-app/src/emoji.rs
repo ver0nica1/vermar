@@ -34,6 +34,18 @@ pub const EMOJI_ROW_H: f32 = 89.0;
 pub const LOGO_ROW_H: f32 = 143.0;
 /// Fichas de fuentes: (718 − 4 × 8) / 5 = 137,2 px, sin nombre debajo, más 8 de aire.
 pub const FONT_ROW_H: f32 = 145.2;
+/// Lo que va debajo de cada muestra de color: el código y la fecha, o solo
+/// el código (`swatch-label` en launcher.slint).
+pub const SWATCH_LABEL: f32 = 42.0;
+pub const SWATCH_LABEL_SHORT: f32 = 26.0;
+
+/// Alto de una fila de muestras: se reparten el ancho (718 px, con 8 de
+/// separación) y son cuadradas; debajo el texto y 4 de aire.
+fn swatch_row_h(cols: usize, label: f32) -> f32 {
+    let cols = cols.max(1) as f32;
+    (718.0 - (cols - 1.0) * 8.0) / cols + label + 4.0
+}
+
 /// Recuadro lógico del nombre dentro de la ficha (debe coincidir con launcher.slint:
 /// ancho de la ficha − 24 y la mitad de su alto).
 const FONT_IMAGE_W: f32 = 113.2;
@@ -62,12 +74,25 @@ struct GridRow {
     len: usize,
 }
 
-/// Una ficha: un emoji, un logo o una fuente.
+/// Una muestra de color (Organizar colores, como en Raycast): es un
+/// resultado del motor, así que Enter y Ctrl+K usan sus acciones.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Swatch {
+    /// Índice del resultado en el motor.
+    pub index: usize,
+    pub key: String,
+    pub rgb: u32,
+    pub title: String,
+    pub subtitle: String,
+}
+
+/// Una ficha: un emoji, un logo, una fuente o un color.
 #[derive(Clone)]
 enum Item {
     Emoji(EmojiEntry),
     Logo(LogoCell),
     Font(FontCell),
+    Swatch(Swatch),
 }
 
 /// Tamaño lógico del logo en la cuadrícula (debe coincidir con `grid-image` en launcher.slint).
@@ -183,6 +208,21 @@ impl EmojiGridModel {
         self.set_items(sections, FONT_COLS, FONT_ROW_H)
     }
 
+    /// Reemplaza las secciones de colores (`cols` por fila, con `label` de
+    /// alto para el texto de abajo) y devuelve `(row_tops, total)`.
+    pub fn set_swatch_sections(
+        &self,
+        sections: Vec<(String, Vec<Swatch>)>,
+        cols: usize,
+        label: f32,
+    ) -> (Vec<f32>, usize) {
+        let sections = sections
+            .into_iter()
+            .map(|(title, items)| (title, items.into_iter().map(Item::Swatch).collect()))
+            .collect();
+        self.set_items(sections, cols, swatch_row_h(cols, label))
+    }
+
     /// Vuelve a dibujar las filas (llegaron logos nuevos), sin cambiar nada más.
     pub fn refresh_images(&self) {
         self.notify.reset();
@@ -208,7 +248,8 @@ impl EmojiGridModel {
             for (chunk_idx, chunk) in section.chunks(cols).enumerate() {
                 let row_idx = rows.len();
                 let start = items.len();
-                let (header, count, head_h) = if chunk_idx == 0 {
+                // Sin título (p. ej. Extraer colores), sin encabezado.
+                let (header, count, head_h) = if chunk_idx == 0 && !title.is_empty() {
                     (title.clone(), total_in_section, EMOJI_HEADER_H)
                 } else {
                     (String::new(), 0, 0.0)
@@ -256,22 +297,37 @@ impl EmojiGridModel {
     pub fn entry(&self, index: usize) -> Option<EmojiEntry> {
         match self.items.borrow().get(index)? {
             Item::Emoji(e) => Some(*e),
-            Item::Logo(_) | Item::Font(_) => None,
+            Item::Logo(_) | Item::Font(_) | Item::Swatch(_) => None,
         }
     }
 
     pub fn logo(&self, index: usize) -> Option<LogoCell> {
         match self.items.borrow().get(index)? {
             Item::Logo(l) => Some(l.clone()),
-            Item::Emoji(_) | Item::Font(_) => None,
+            Item::Emoji(_) | Item::Font(_) | Item::Swatch(_) => None,
         }
     }
 
     pub fn font(&self, index: usize) -> Option<FontCell> {
         match self.items.borrow().get(index)? {
             Item::Font(f) => Some(f.clone()),
-            Item::Emoji(_) | Item::Logo(_) => None,
+            Item::Emoji(_) | Item::Logo(_) | Item::Swatch(_) => None,
         }
+    }
+
+    pub fn swatch(&self, index: usize) -> Option<Swatch> {
+        match self.items.borrow().get(index)? {
+            Item::Swatch(s) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    /// Dónde quedó la muestra de clave `key` (para no perderla al refrescar).
+    pub fn swatch_with_key(&self, key: &str) -> Option<usize> {
+        self.items
+            .borrow()
+            .iter()
+            .position(|item| matches!(item, Item::Swatch(s) if s.key == key))
     }
 
     /// Nombre de la ficha `index` (para la barra de abajo).
@@ -279,6 +335,7 @@ impl EmojiGridModel {
         Some(match self.items.borrow().get(index)? {
             Item::Emoji(e) => capitalize_name(e.name),
             Item::Logo(l) => l.title.clone(),
+            Item::Swatch(s) => s.title.clone(),
             Item::Font(f) => match &*self.fonts.borrow() {
                 Some(fonts) => fonts
                     .describe(&f.family)
@@ -393,6 +450,7 @@ impl Model for EmojiGridModel {
                             image,
                             has_image,
                             index,
+                            ..Default::default()
                         }
                     }
                     Item::Font(f) => {
@@ -404,8 +462,21 @@ impl Model for EmojiGridModel {
                             has_image: image.is_some(),
                             image: image.unwrap_or_default(),
                             index,
+                            ..Default::default()
                         }
                     }
+                    Item::Swatch(s) => EmojiCell {
+                        name: s.title.as_str().into(),
+                        subtitle: s.subtitle.as_str().into(),
+                        swatch: true,
+                        color: slint::Color::from_rgb_u8(
+                            (s.rgb >> 16) as u8,
+                            (s.rgb >> 8) as u8,
+                            s.rgb as u8,
+                        ),
+                        index,
+                        ..Default::default()
+                    },
                     Item::Logo(l) => {
                         let image = self.logo_image(l);
                         // Mientras baja, la inicial de la marca.
@@ -416,6 +487,7 @@ impl Model for EmojiGridModel {
                             has_image: image.is_some(),
                             image: image.unwrap_or_default(),
                             index,
+                            ..Default::default()
                         }
                     }
                 }

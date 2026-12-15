@@ -27,10 +27,9 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE,
     DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint, GdiFlush, GetDC, GetMonitorInfoW,
-    GetTextExtentPoint32W,
-    GetPixel, HBITMAP, HDC, HFONT, HGDIOBJ, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromPoint, PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject, SetBkMode, SetTextColor,
-    TRANSPARENT,
+    GetPixel, GetTextExtentPoint32W, HBITMAP, HDC, HFONT, HGDIOBJ, InvalidateRect,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, ReleaseDC, SRCCOPY,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
@@ -46,8 +45,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, SWP_SHOWWINDOW, SetCursor, SetCursorPos, SetForegroundWindow, SetTimer,
     SetWindowPos, TranslateMessage, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::w;
 
@@ -93,8 +92,12 @@ struct State {
     font: HFONT,
     /// En qué formato se copia (lo dice el aviso).
     format: Format,
+    /// Si el aviso también dice el nombre del color.
+    show_name: bool,
     /// `Some(color)` al elegir; `None` si se canceló.
     result: Option<u32>,
+    /// Qué hacer con el color apenas se elige (antes del aviso).
+    on_pick: Option<Box<dyn FnOnce(u32)>>,
 }
 
 thread_local! {
@@ -116,9 +119,99 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
 
+/// Solo el aviso "copiado" (para un color que se copió sin la lupa), en este
+/// hilo, hasta que se cierra. No le quita el foco a nadie.
+pub fn toast(format: Format, show_name: bool, rgb: u32) {
+    // SAFETY: la ventana y la letra se crean y se destruyen en este hilo.
+    unsafe {
+        let Ok(instance) = GetModuleHandleW(None) else {
+            return;
+        };
+        let class = w!("VermarColorToast");
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(window_proc),
+            hInstance: instance.into(),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        STATE.with(|s| {
+            *s.borrow_mut() = Some(State {
+                mode: Mode::Toast(rgb),
+                origin: POINT::default(),
+                size: POINT::default(),
+                scale: 1.0,
+                font: HFONT::default(),
+                format,
+                show_name,
+                result: None,
+                on_pick: None,
+            })
+        });
+        let window = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class,
+            w!("Color copiado"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        );
+        if let Ok(hwnd) = window {
+            set_font(hwnd);
+            show_toast(hwnd, rgb);
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                DispatchMessageW(&msg);
+            }
+        }
+        if let Some(st) = STATE.with(|s| s.borrow_mut().take()) {
+            let _ = DeleteObject(st.font.into());
+        }
+    }
+}
+
+/// La escala de la pantalla donde está la ventana y la letra a ese tamaño.
+unsafe fn set_font(hwnd: HWND) {
+    // SAFETY: la letra la borra quien cierra la ventana.
+    unsafe {
+        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+        let font = CreateFontW(
+            -(15.0 * scale).round() as i32,
+            0,
+            0,
+            0,
+            600,
+            0,
+            0,
+            0,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            0,
+            w!("Segoe UI"),
+        );
+        STATE.with(|s| {
+            if let Some(st) = s.borrow_mut().as_mut() {
+                st.scale = scale;
+                st.font = font;
+            }
+        });
+    }
+}
+
 /// Muestra la capa y espera. Devuelve el color elegido (`0xRRGGBB`) o `None`.
-/// El aviso del final lo muestra en `format` (el formato en que se copia).
-pub fn pick(format: Format) -> Option<u32> {
+/// `on_pick` se llama apenas se elige, antes del aviso "copiado" (que dura un
+/// momento): así ya se puede pegar. El aviso lo muestra en `format` (el
+/// formato en que se copia) y, con `show_name`, dice cómo se llama.
+pub fn pick(format: Format, show_name: bool, on_pick: impl FnOnce(u32) + 'static) -> Option<u32> {
     // SAFETY: todo el GDI se crea y se libera en este hilo; la ventana se
     // destruye antes de salir.
     unsafe {
@@ -176,7 +269,9 @@ pub fn pick(format: Format) -> Option<u32> {
                 scale: 1.0,
                 font: HFONT::default(),
                 format,
+                show_name,
                 result: None,
+                on_pick: Some(Box::new(on_pick)),
             })
         });
 
@@ -195,29 +290,7 @@ pub fn pick(format: Format) -> Option<u32> {
             None,
         )
         .ok()?;
-        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-        let font = CreateFontW(
-            -(15.0 * scale).round() as i32,
-            0,
-            0,
-            0,
-            600,
-            0,
-            0,
-            0,
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            Default::default(),
-            0,
-            w!("Segoe UI"),
-        );
-        STATE.with(|s| {
-            if let Some(st) = s.borrow_mut().as_mut() {
-                st.scale = scale;
-                st.font = font;
-            }
-        });
+        set_font(hwnd);
         take_focus(hwnd);
 
         // 3. Bucle de mensajes hasta que se elija o se cancele.
@@ -590,7 +663,7 @@ unsafe fn paint_toast(dc: HDC, st: &State, rgb: u32, client: &RECT) {
         let old_font = SelectObject(mem, st.font.into());
         SetBkMode(mem, TRANSPARENT);
         SetTextColor(mem, to_colorref(0xF5F5F7));
-        let mut text = wide(&toast_text(st.format, rgb));
+        let mut text = wide(&toast_text(st.format, st.show_name, rgb));
         let mut tr = RECT {
             left: (dot_cx + dot_r + 12.0 * scale).round() as i32,
             top: 0,
@@ -643,18 +716,23 @@ unsafe fn finish(hwnd: HWND, result: Option<u32>) {
 }
 
 /// El texto del aviso: el color como se copió.
-fn toast_text(format: Format, rgb: u32) -> String {
-    format!("{}  copiado", format.apply(rgb))
+fn toast_text(format: Format, show_name: bool, rgb: u32) -> String {
+    let code = format.apply(rgb);
+    if show_name {
+        format!("{code} ({})  copiado", crate::name_of(rgb))
+    } else {
+        format!("{code}  copiado")
+    }
 }
 
 /// Se eligió `rgb`: suelta la captura y muestra el aviso abajo en la pantalla.
 unsafe fn show_toast(hwnd: HWND, rgb: u32) {
-    let (scale, origin, font, format) = STATE.with(|s| {
+    let (scale, origin, font, format, show_name) = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let st = s.as_mut().expect("estado de la capa");
         st.mode = Mode::Toast(rgb); // la captura se libera aquí
         st.result = Some(rgb);
-        (st.scale, st.origin, st.font, st.format)
+        (st.scale, st.origin, st.font, st.format, st.show_name)
     });
     // SAFETY: consultas y cambios sobre nuestra ventana.
     unsafe {
@@ -668,7 +746,7 @@ unsafe fn show_toast(hwnd: HWND, rgb: u32) {
         let work = info.rcWork;
         // Ancho: el del texto (los formatos largos, como OKLCH o P3, no
         // caben en el de siempre), con la muestra de color a la izquierda.
-        let text = wide(&toast_text(format, rgb));
+        let text = wide(&toast_text(format, show_name, rgb));
         let mut size = SIZE::default();
         let dc = GetDC(Some(hwnd));
         let old_font = SelectObject(dc, font.into());
@@ -829,6 +907,10 @@ unsafe fn pick_here(hwnd: HWND) {
         _ => None,
     });
     if let Some(rgb) = rgb {
+        let on_pick = STATE.with(|s| s.borrow_mut().as_mut().and_then(|st| st.on_pick.take()));
+        if let Some(on_pick) = on_pick {
+            on_pick(rgb);
+        }
         // SAFETY: cambia nuestra ventana al aviso.
         unsafe { show_toast(hwnd, rgb) };
     }

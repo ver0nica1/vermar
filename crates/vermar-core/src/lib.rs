@@ -6,6 +6,8 @@
 //! debe tener un tipo, y el motor de búsqueda puede tratar a todos los
 //! proveedores igual sin saber qué hay dentro de cada uno.
 
+use std::borrow::Cow;
+
 mod fuzzy;
 
 pub use fuzzy::Fuzzy;
@@ -53,6 +55,17 @@ pub struct NamedAction {
     pub action: Action,
     /// Atajo de teclado ("Ctrl+Shift+L", "Ctrl+Right"…), o vacío.
     pub shortcut: &'static str,
+    /// El submenú donde va ("Copiar como"), si va en uno.
+    pub submenu: Option<Submenu>,
+}
+
+/// Un submenú del panel de Ctrl+K, como los de Raycast: se ve como una fila
+/// más y al elegirlo se abre con sus acciones.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Submenu {
+    pub title: String,
+    /// El atajo que lo abre, o vacío.
+    pub shortcut: &'static str,
 }
 
 /// Un resultado que se muestra en la lista.
@@ -87,11 +100,14 @@ pub struct ResultItem {
     pub provider: usize,
     /// Título de la sección donde va ("Artistas", "Canciones"…). Si los
     /// resultados lo traen, la lista se parte en esas secciones.
-    pub section: &'static str,
+    pub section: Cow<'static, str>,
     /// Texto gris a la derecha (p. ej. la duración de una canción).
     pub accessory: String,
     /// Ícono redondo (fotos de artistas, como en Raycast).
     pub round_icon: bool,
+    /// Etiqueta a la derecha pintada de un color (`0xRRGGBB`), como las de
+    /// Raycast (p. ej. el código en "Nombres de colores").
+    pub tag: Option<(String, u32)>,
 }
 
 impl ResultItem {
@@ -109,19 +125,25 @@ impl ResultItem {
             track_usage: true,
             icon: Icon::None,
             provider: 0,
-            section: "",
+            section: Cow::Borrowed(""),
             accessory: String::new(),
             round_icon: false,
+            tag: None,
         }
     }
 
-    pub fn section(mut self, section: &'static str) -> Self {
-        self.section = section;
+    pub fn section(mut self, section: impl Into<Cow<'static, str>>) -> Self {
+        self.section = section.into();
         self
     }
 
     pub fn accessory(mut self, text: impl Into<String>) -> Self {
         self.accessory = text.into();
+        self
+    }
+
+    pub fn tag(mut self, text: impl Into<String>, rgb: u32) -> Self {
+        self.tag = Some((text.into(), rgb));
         self
     }
 
@@ -166,16 +188,44 @@ impl ResultItem {
             label: label.into(),
             action,
             shortcut: "",
+            submenu: None,
         });
         self
     }
 
+    /// Un submenú ("Copiar como" ›) con sus acciones, en ese orden.
+    pub fn submenu(
+        mut self,
+        title: impl Into<String>,
+        shortcut: &'static str,
+        actions: impl IntoIterator<Item = (String, Action)>,
+    ) -> Self {
+        let submenu = Submenu {
+            title: title.into(),
+            shortcut,
+        };
+        self.extra_actions
+            .extend(actions.into_iter().map(|(label, action)| NamedAction {
+                label,
+                action,
+                shortcut: "",
+                submenu: Some(submenu.clone()),
+            }));
+        self
+    }
+
     /// Como [`extra`](Self::extra), con un atajo de teclado ("Ctrl+L").
-    pub fn extra_key(mut self, label: impl Into<String>, action: Action, shortcut: &'static str) -> Self {
+    pub fn extra_key(
+        mut self,
+        label: impl Into<String>,
+        action: Action,
+        shortcut: &'static str,
+    ) -> Self {
         self.extra_actions.push(NamedAction {
             label: label.into(),
             action,
             shortcut,
+            submenu: None,
         });
         self
     }

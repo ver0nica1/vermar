@@ -157,7 +157,11 @@ fn num(x: f64, decimals: usize) -> String {
     } else {
         &text
     };
-    if text == "-0" { "0".into() } else { text.into() }
+    if text == "-0" {
+        "0".into()
+    } else {
+        text.into()
+    }
 }
 
 /// El tono (0–360) de un color con estos máximo, mínimo y diferencia.
@@ -238,23 +242,59 @@ fn mul(m: [[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
 
 /// sRGB lineal → XYZ (blanco D65).
 const SRGB_TO_XYZ: [[f64; 3]; 3] = [
-    [0.412_390_799_265_959_3, 0.357_584_339_383_878, 0.180_480_788_401_834_3],
-    [0.212_639_005_871_510_27, 0.715_168_678_767_756, 0.072_192_315_360_733_71],
-    [0.019_330_818_715_591_82, 0.119_194_779_794_625_98, 0.950_532_152_249_660_7],
+    [
+        0.412_390_799_265_959_3,
+        0.357_584_339_383_878,
+        0.180_480_788_401_834_3,
+    ],
+    [
+        0.212_639_005_871_510_27,
+        0.715_168_678_767_756,
+        0.072_192_315_360_733_71,
+    ],
+    [
+        0.019_330_818_715_591_82,
+        0.119_194_779_794_625_98,
+        0.950_532_152_249_660_7,
+    ],
 ];
 
 /// XYZ D65 → D50 (adaptación de Bradford), para Lab y LCH.
 const D65_TO_D50: [[f64; 3]; 3] = [
-    [1.047_929_820_840_548_8, 0.022_946_793_341_019_088, -0.050_192_229_543_135_57],
-    [0.029_627_815_688_159_344, 0.990_434_484_573_249, -0.017_073_825_029_385_14],
-    [-0.009_243_058_152_591_178, 0.015_055_144_896_577_895, 0.751_874_289_958_000_8],
+    [
+        1.047_929_820_840_548_8,
+        0.022_946_793_341_019_088,
+        -0.050_192_229_543_135_57,
+    ],
+    [
+        0.029_627_815_688_159_344,
+        0.990_434_484_573_249,
+        -0.017_073_825_029_385_14,
+    ],
+    [
+        -0.009_243_058_152_591_178,
+        0.015_055_144_896_577_895,
+        0.751_874_289_958_000_8,
+    ],
 ];
 
 /// XYZ D65 → Display P3 lineal.
 const XYZ_TO_P3: [[f64; 3]; 3] = [
-    [2.493_496_911_941_425, -0.931_383_617_919_123_9, -0.402_710_784_450_716_84],
-    [-0.829_488_969_561_574_7, 1.762_664_060_318_346_3, 0.023_624_685_841_943_577],
-    [0.035_845_830_243_784_47, -0.076_172_389_268_041_82, 0.956_884_524_007_687_2],
+    [
+        2.493_496_911_941_425,
+        -0.931_383_617_919_123_9,
+        -0.402_710_784_450_716_84,
+    ],
+    [
+        -0.829_488_969_561_574_7,
+        1.762_664_060_318_346_3,
+        0.023_624_685_841_943_577,
+    ],
+    [
+        0.035_845_830_243_784_47,
+        -0.076_172_389_268_041_82,
+        0.956_884_524_007_687_2,
+    ],
 ];
 
 /// (L 0–1, a, b) en OKLab.
@@ -295,7 +335,11 @@ fn lch(rgb: u32) -> (f64, f64, f64) {
     const K: f64 = 24389.0 / 27.0;
     let [fx, fy, fz] = [0, 1, 2].map(|i| {
         let t = xyz[i] / white[i];
-        if t > E { t.cbrt() } else { (K * t + 16.0) / 116.0 }
+        if t > E {
+            t.cbrt()
+        } else {
+            (K * t + 16.0) / 116.0
+        }
     });
     let (c, h) = polar(500.0 * (fx - fy), 200.0 * (fy - fz), 0.005);
     (116.0 * fy - 16.0, c, h)
@@ -306,9 +350,166 @@ fn display_p3(rgb: u32) -> [f64; 3] {
     mul(XYZ_TO_P3, mul(SRGB_TO_XYZ, linear_rgb(rgb))).map(gamma)
 }
 
+/// La inversa de una matriz de 3 × 3 (para volver de cada espacio a sRGB).
+fn inverse(m: [[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let [[a, b, c], [d, e, f], [g, h, i]] = m;
+    let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    [
+        [
+            (e * i - f * h) / det,
+            (c * h - b * i) / det,
+            (b * f - c * e) / det,
+        ],
+        [
+            (f * g - d * i) / det,
+            (a * i - c * g) / det,
+            (c * d - a * f) / det,
+        ],
+        [
+            (d * h - e * g) / det,
+            (b * g - a * h) / det,
+            (a * e - b * d) / det,
+        ],
+    ]
+}
+
+/// sRGB lineal (puede salirse de 0–1 si el color no cabe) → 0xRRGGBB.
+fn from_linear(rgb: [f64; 3]) -> u32 {
+    let [r, g, b] = rgb.map(|c| (gamma(c).clamp(0.0, 1.0) * 255.0).round() as u32);
+    r << 16 | g << 8 | b
+}
+
+/// Un número de CSS: `0.5`, `50%` (`percent` es lo que vale el 100 %) o
+/// `30deg`.
+fn css_number(text: &str, percent: f64) -> Option<f64> {
+    if let Some(p) = text.strip_suffix('%') {
+        return p.parse::<f64>().ok().map(|v| v / 100.0 * percent);
+    }
+    text.trim_end_matches("deg").parse().ok()
+}
+
+/// Lee los colores de CSS que escribe Vermar (y Raycast) y no son RGB ni HSL:
+/// `oklch(62.8% 0.2577 29.23)`, `lch(54.29% 106.84 40.86)`,
+/// `color(display-p3 0.9175 0.2003 0.1386)` y `hsv(…)` / `hsva(…)` /
+/// `color(hsv …)`. `text` ya viene en minúsculas.
+pub(crate) fn parse_css(text: &str) -> Option<u32> {
+    let (name, inner) = text.trim().strip_suffix(')')?.split_once('(')?;
+    let mut parts: Vec<&str> = inner
+        .split([',', ' ', '/'])
+        .filter(|p| !p.is_empty())
+        .collect();
+    let mut name = name.trim();
+    if name == "color" && !parts.is_empty() {
+        name = parts.remove(0);
+    }
+    // Tres valores, o cuatro con la transparencia (que no se usa).
+    if !matches!(parts.len(), 3 | 4) {
+        return None;
+    }
+    match name {
+        "display-p3" => {
+            let p3 =
+                [0, 1, 2].map(|i| css_number(parts[i], 1.0).map(|v| linear(v.clamp(0.0, 1.0))));
+            let p3 = [p3[0]?, p3[1]?, p3[2]?];
+            let xyz = mul(inverse(XYZ_TO_P3), p3);
+            Some(from_linear(mul(inverse(SRGB_TO_XYZ), xyz)))
+        }
+        "oklch" => {
+            let l = css_number(parts[0], 1.0)?;
+            let c = css_number(parts[1], 0.4)?;
+            let h = css_number(parts[2], 360.0)?.to_radians();
+            let (a, b) = (c * h.cos(), c * h.sin());
+            // OKLab → LMS (inverso de las matrices de Ottosson).
+            let l_ = l + 0.396_337_777_4 * a + 0.215_803_757_3 * b;
+            let m_ = l - 0.105_561_345_8 * a - 0.063_854_172_8 * b;
+            let s_ = l - 0.089_484_177_5 * a - 1.291_485_548 * b;
+            let [l3, m3, s3] = [l_.powi(3), m_.powi(3), s_.powi(3)];
+            Some(from_linear([
+                4.076_741_662_1 * l3 - 3.307_711_591_3 * m3 + 0.230_969_929_2 * s3,
+                -1.268_438_004_6 * l3 + 2.609_757_401_1 * m3 - 0.341_319_396_5 * s3,
+                -0.004_196_086_3 * l3 - 0.703_418_614_7 * m3 + 1.707_614_701 * s3,
+            ]))
+        }
+        "lch" => {
+            let l = css_number(parts[0], 100.0)?;
+            let c = css_number(parts[1], 150.0)?;
+            let h = css_number(parts[2], 360.0)?.to_radians();
+            let (a, b) = (c * h.cos(), c * h.sin());
+            const E: f64 = 216.0 / 24389.0;
+            const K: f64 = 24389.0 / 27.0;
+            let fy = (l + 16.0) / 116.0;
+            let (fx, fz) = (fy + a / 500.0, fy - b / 200.0);
+            let back = |f: f64| {
+                if f.powi(3) > E {
+                    f.powi(3)
+                } else {
+                    (116.0 * f - 16.0) / K
+                }
+            };
+            let white = [0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585];
+            let y = if l > K * E { fy.powi(3) } else { l / K };
+            let d50 = [back(fx) * white[0], y, back(fz) * white[2]];
+            let d65 = mul(inverse(D65_TO_D50), d50);
+            Some(from_linear(mul(inverse(SRGB_TO_XYZ), d65)))
+        }
+        "hsv" | "hsva" => {
+            let h = css_number(parts[0], 360.0)?;
+            let s = css_number(parts[1], 1.0)?;
+            let v = css_number(parts[2], 1.0)?;
+            // Sin %, la saturación y el valor van de 0 a 100.
+            let (s, v) = (
+                if parts[1].ends_with('%') {
+                    s
+                } else {
+                    s / 100.0
+                },
+                if parts[2].ends_with('%') {
+                    v
+                } else {
+                    v / 100.0
+                },
+            );
+            let (s, v) = (s.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+            let c = v * s;
+            let x = c * (1.0 - ((h.rem_euclid(360.0) / 60.0) % 2.0 - 1.0).abs());
+            let (r, g, b) = match (h.rem_euclid(360.0) / 60.0) as u32 {
+                0 => (c, x, 0.0),
+                1 => (x, c, 0.0),
+                2 => (0.0, c, x),
+                3 => (0.0, x, c),
+                4 => (x, 0.0, c),
+                _ => (c, 0.0, x),
+            };
+            let m = v - c;
+            let [r, g, b] = [r, g, b].map(|ch| ((ch + m) * 255.0).round() as u32);
+            Some(r << 16 | g << 8 | b)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn se_leen_de_vuelta_todos_los_formatos() {
+        let close = |a: u32, b: u32| {
+            [16, 8, 0]
+                .iter()
+                .all(|sh| ((a >> sh & 0xFF) as i32 - (b >> sh & 0xFF) as i32).abs() <= 1)
+        };
+        for c in [
+            0xFF8800, 0xFF0000, 0x122A44, 0xFFFFFF, 0x000000, 0x7FFFD4, 0x808080,
+        ] {
+            for f in [Format::Oklch, Format::Lch, Format::P3, Format::Hsva] {
+                let text = f.apply(c).to_lowercase();
+                let back = parse_css(&text).unwrap_or_else(|| panic!("no se leyó {text}"));
+                assert!(close(back, c), "{text}: {back:06X} en vez de {c:06X}");
+            }
+        }
+        assert_eq!(parse_css("color(display-p3 1 0 0)"), Some(0xFF0000));
+    }
 
     #[test]
     fn los_nombres_de_config_van_y_vuelven() {

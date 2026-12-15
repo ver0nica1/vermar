@@ -583,6 +583,14 @@ pub fn refresh() {
     window.set_wm_screen_gap(wm_gap_index(cfg.windows.screen_gap));
     window.set_wm_cycle(cfg.windows.cycle);
     set_colors_format(&window, cfg.colors.format);
+    window.set_colors_paste(cfg.colors.paste_first as i32);
+    window.set_colors_show_name(cfg.colors.show_name);
+    window.set_colors_names(
+        COLOR_NAMES
+            .iter()
+            .position(|n| *n == cfg.colors.names_per_group)
+            .unwrap_or(0) as i32,
+    );
     set_dark(theme::active(&cfg).dark);
     window.set_apps_folders(ModelRc::new(VecModel::from(
         cfg.apps
@@ -1695,12 +1703,24 @@ fn wire(window: &Settings) {
     window.on_wm_set_cycle(|on| save(|doc| config::set(doc, Some("windows"), "cycle", on)));
     let weak = window.as_weak();
     window.on_colors_set_format(move |i| {
-        let format = vermar_colors::Format::ALL[(i.max(0) as usize).min(vermar_colors::Format::ALL.len() - 1)];
+        let format = vermar_colors::Format::ALL
+            [(i.max(0) as usize).min(vermar_colors::Format::ALL.len() - 1)];
         // Al momento (sin esperar a que se relea config.toml).
         if let Some(window) = weak.upgrade() {
             set_colors_format(&window, format);
         }
         save(|doc| config::set(doc, Some("colors"), "format", format.id()));
+    });
+    window.on_colors_set_paste(|i| {
+        let action = if i == 1 { "paste" } else { "copy" };
+        save(|doc| config::set(doc, Some("colors"), "primary_action", action));
+    });
+    window.on_colors_set_show_name(|on| {
+        save(|doc| config::set(doc, Some("colors"), "show_name", on));
+    });
+    window.on_colors_set_names(|i| {
+        let n = COLOR_NAMES.get(i as usize).copied().unwrap_or(5) as i64;
+        save(|doc| config::set(doc, Some("colors"), "names_per_group", n));
     });
     window.on_set_window_compact(|compact| {
         let mode = if compact {
@@ -1798,7 +1818,9 @@ fn wire(window: &Settings) {
 /// Los espacios de Ventanas que se pueden elegir (en píxeles al 100 %).
 const WM_GAPS: [u32; 4] = [0, 4, 8, 16];
 
-/// La opción más cercana a `px` (config.toml puede tener otro número).
+/// Cuántos nombres por grupo se pueden elegir en Colores (0: todos).
+const COLOR_NAMES: [usize; 4] = [5, 10, 25, 0];
+
 /// La lista de formatos de Colores, el elegido y cómo se ve.
 fn set_colors_format(window: &Settings, format: vermar_colors::Format) {
     use vermar_colors::Format;
@@ -1809,6 +1831,7 @@ fn set_colors_format(window: &Settings, format: vermar_colors::Format) {
     window.set_colors_example(format.apply(0xFF8800).into());
 }
 
+/// La opción más cercana a `px` (config.toml puede tener otro número).
 fn wm_gap_index(px: u32) -> i32 {
     WM_GAPS
         .iter()

@@ -1395,6 +1395,13 @@ export component Settings inherits Window {
     in property <int> colors-format;
     in property <string> colors-example;
     callback colors-set-format(int);
+    // 0: Enter copia; 1: Enter pega.
+    in property <int> colors-paste;
+    callback colors-set-paste(int);
+    in-out property <bool> colors-show-name;
+    callback colors-set-show-name(bool);
+    in property <int> colors-names;
+    callback colors-set-names(int);
     in property <[ThemeTile]> dark-themes;
     in property <[ThemeTile]> light-themes;
     in property <string> themes-error;
@@ -2289,7 +2296,6 @@ export component Settings inherits Window {
                             title: "Cambiar al repetir";
                             description: "Repetir una mitad la pasa a ⅔ y después a ⅓.";
                             Toggle {
-                                y: (parent.height - self.height) / 2;
                                 checked <=> root.wm-cycle;
                                 toggled => {
                                     root.wm-set-cycle(self.checked);
@@ -2304,11 +2310,45 @@ export component Settings inherits Window {
                             title: "Formato al copiar";
                             description: "Enter y «Elegir color» copian así: " + root.colors-example;
                             Dropdown {
-                                y: (parent.height - self.height) / 2;
                                 options: root.colors-formats;
                                 current: root.colors-format;
                                 changed(i) => {
                                     root.colors-set-format(i);
+                                }
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: "Acción principal";
+                            description: "Lo que hace Enter en Organizar y Extraer colores.";
+                            Segmented {
+                                options: ["Copiar", "Pegar"];
+                                current: root.colors-paste;
+                                changed(i) => {
+                                    root.colors-set-paste(i);
+                                }
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: "Decir el nombre al elegir";
+                            description: "El aviso de «Elegir color» también dice cómo se llama.";
+                            Toggle {
+                                checked <=> root.colors-show-name;
+                                toggled => {
+                                    root.colors-set-show-name(self.checked);
+                                }
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: "Nombres por grupo";
+                            description: "Cuántos muestra cada grupo en Nombres de colores.";
+                            Segmented {
+                                options: ["5", "10", "25", "Todos"];
+                                current: root.colors-names;
+                                changed(i) => {
+                                    root.colors-set-names(i);
                                 }
                             }
                         }

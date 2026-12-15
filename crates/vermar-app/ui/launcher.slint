@@ -25,8 +25,10 @@ export struct ResultRow {
     kind: string,
     // Píldora accesoria estilo Raycast/Apple a la derecha (RAM/CPU, editor, estado…).
     badge: string,
-    // Tono de la píldora: "", "accent", "warn", "green".
+    // Tono de la píldora: "", "accent", "warn", "green" o "color" (pintada
+    // con `badge-color`, como las etiquetas de Raycast).
     badge-tone: string,
+    badge-color: color,
     // Ícono real (apps, archivos). Si `has-icon` es falso se usa `glyph` o `emoji`.
     icon: image,
     has-icon: bool,
@@ -44,7 +46,9 @@ export struct ResultRow {
     category: string,
 }
 
-// Una acción del panel Ctrl+K (estilo Raycast). `index` es su posición original.
+// Una acción del panel Ctrl+K (estilo Raycast). `index` es su posición
+// original; en un submenú ("Copiar como" ›) es negativo: −1 menos la posición
+// de su primera acción.
 export struct ActionRow {
     label: string,
     icon: string,
@@ -142,6 +146,10 @@ export struct EmojiCell {
     image: image,
     has-image: bool,
     index: int,
+    // Muestras de color (Organizar colores): el color, y la fecha debajo.
+    swatch: bool,
+    color: color,
+    subtitle: string,
 }
 
 export struct EmojiGridRow {
@@ -162,30 +170,42 @@ component CategoryIcon inherits Image {
     in property <length> size: 14px;
     width: self.size;
     height: self.size;
-    source: icon == "all" ? @image-url("icons/app.svg")
-        : icon == "pinned" ? @image-url("icons/pin.svg")
-        : icon == "logos" ? @image-url("icons/shapes.svg")
-        : icon == "fonts" ? @image-url("icons/type.svg")
-        // Tienda: íconos propios con el estilo de los de Raycast (trazo grueso,
-        // esquinas redondeadas, casi todos dentro de un cuadrado).
-        : icon == "store-all" ? @image-url("icons/store-all.svg")
-        : icon == "installed" ? @image-url("icons/store-installed.svg")
-        : icon == "productivity" ? @image-url("icons/store-productivity.svg")
-        : icon == "system" ? @image-url("icons/store-system.svg")
-        : icon == "development" ? @image-url("icons/store-development.svg")
-        : icon == "design" ? @image-url("icons/store-design.svg")
-        : icon == "media" ? @image-url("icons/store-media.svg")
-        : icon == "internet" ? @image-url("icons/store-internet.svg")
-        : icon == "recent" ? @image-url("icons/cat-recent.svg")
-        : icon == "smileys" ? @image-url("icons/emoji.svg")
-        : icon == "nature" ? @image-url("icons/cat-nature.svg")
-        : icon == "food" ? @image-url("icons/cat-food.svg")
-        : icon == "travel" ? @image-url("icons/cat-travel.svg")
-        : icon == "activity" ? @image-url("icons/cat-activity.svg")
-        : icon == "objects" ? @image-url("icons/cat-objects.svg")
-        : icon == "symbols" ? @image-url("icons/cat-symbols.svg")
-        : icon == "flags" ? @image-url("icons/cat-flags.svg")
-        : @image-url("icons/app.svg");
+    // Los íconos de Raycast (paquete @raycast/icons), los mismos de sus filtros.
+    source: icon == "all" ? @image-url("icons/filters/app-window-grid-2x2.svg")
+        : icon == "pinned" ? @image-url("icons/filters/tack.svg")
+        : icon == "logos" ? @image-url("icons/filters/tag.svg")
+        : icon == "fonts" ? @image-url("icons/filters/text.svg")
+        : icon == "store-all" ? @image-url("icons/filters/app-window-list.svg")
+        : icon == "installed" ? @image-url("icons/filters/check-circle.svg")
+        : icon == "productivity" ? @image-url("icons/filters/bolt.svg")
+        : icon == "system" ? @image-url("icons/filters/computer-chip.svg")
+        : icon == "development" ? @image-url("icons/filters/terminal.svg")
+        : icon == "design" ? @image-url("icons/filters/pencil.svg")
+        : icon == "media" ? @image-url("icons/filters/play.svg")
+        : icon == "internet" ? @image-url("icons/filters/globe-01.svg")
+        : icon == "recent" ? @image-url("icons/filters/clock.svg")
+        : icon == "smileys" ? @image-url("icons/filters/emoji.svg")
+        : icon == "nature" ? @image-url("icons/filters/leaf.svg")
+        : icon == "food" ? @image-url("icons/filters/mug.svg")
+        : icon == "travel" ? @image-url("icons/filters/airplane.svg")
+        : icon == "activity" ? @image-url("icons/filters/soccer-ball.svg")
+        : icon == "objects" ? @image-url("icons/filters/light-bulb.svg")
+        : icon == "symbols" ? @image-url("icons/filters/hashtag.svg")
+        : icon == "flags" ? @image-url("icons/filters/flag.svg")
+        : icon == "single" ? @image-url("icons/filters/check-circle.svg")
+        : icon == "multiple" ? @image-url("icons/filters/check-list.svg")
+        : icon == "size-medium" ? @image-url("icons/filters/app-window-grid-2x2.svg")
+        : icon == "size-small" ? @image-url("icons/filters/app-window-grid-3x3.svg")
+        : icon == "groups" ? @image-url("icons/filters/layers.svg")
+        : icon == "similar" ? @image-url("icons/filters/droplets.svg")
+        : icon == "artist" ? @image-url("icons/filters/person.svg")
+        : icon == "song" ? @image-url("icons/filters/music.svg")
+        : icon == "album" ? @image-url("icons/filters/cd.svg")
+        : icon == "playlist" ? @image-url("icons/filters/bullet-points.svg")
+        : icon == "podcast" ? @image-url("icons/filters/microphone.svg")
+        : icon == "episode" ? @image-url("icons/filters/headphones.svg")
+        : icon == "size-large" ? @image-url("icons/filters/grid-1.svg")
+        : @image-url("icons/filters/app-window-grid-2x2.svg");
 }
 
 // El ícono de un resultado: real, propio o emoji. Las fotos redondas
@@ -242,6 +262,19 @@ export component Launcher inherits Window {
     // Texto de ayuda y nombre de la vista de Spotify abierta.
     in property <string> view-placeholder: "Buscar en Spotify…";
     in property <string> view-title: "Spotify";
+    // Ícono de la vista abierta (abajo a la izquierda).
+    in property <string> view-glyph: "music";
+    // Cuadrícula de colores: cuántos por fila y el alto del texto de abajo.
+    in property <int> swatch-cols: 5;
+    in property <length> swatch-label: 42px;
+    // Aviso en el centro cuando no hay colores; `swatch-action` es lo que
+    // hace Enter (sobre un color, o en ese aviso).
+    in property <string> empty-title;
+    in property <string> empty-text;
+    in property <string> swatch-action;
+    // "Rueda de colores": el dibujo ocupa el lugar de la lista.
+    in property <bool> show-wheel: false;
+    in property <image> wheel;
     // Con el selector de categorías y la flecha para volver (emojis, logos, tienda).
     property <bool> picker: root.emoji-mode || root.store-mode || root.spotify-search;
     in property <StoreDetail> detail;
@@ -266,6 +299,8 @@ export component Launcher inherits Window {
     // Panel de acciones (Ctrl+K)
     in property <[ActionRow]> actions;
     in property <string> actions-title;
+    // El submenú abierto en el panel, o vacío.
+    in property <string> actions-submenu;
     in-out property <bool> actions-open: false;
     in-out property <int> action-selected: 0;
     // Texto pequeño abajo a la izquierda (errores, "Enter otra vez para confirmar").
@@ -293,6 +328,7 @@ export component Launcher inherits Window {
     callback activate(int);              // Enter sobre el resultado i
     callback run-action(int, int);       // (resultado, acción)
     callback open-actions(int);          // pedir a Rust las acciones del resultado i
+    callback open-submenu(int);          // el de la acción i (−1: volver al panel)
     callback actions-filter-edited(string);
     callback dismiss();                  // Esc: ocultar la ventana
     callback open-settings();            // Ctrl+,
@@ -342,15 +378,19 @@ export component Launcher inherits Window {
     // FONT_IMAGE_W/H de emoji.rs.
     property <bool> fonts: root.grid-kind == "fonts";
     property <bool> logos: root.grid-kind == "logos" || root.fonts;
-    property <int> grid-cols: root.fonts ? 5 : root.logos ? 6 : 8;
-    property <length> grid-gap: root.logos ? 8px : 10px;
+    // Colores: muestras grandes con el código (y la fecha) debajo, como en
+    // Raycast. Debe coincidir con `swatch_row_h` de emoji.rs.
+    property <bool> colors: root.grid-kind == "colors" && root.emoji-mode;
+    property <int> grid-cols: root.colors ? root.swatch-cols : root.fonts ? 5 : root.logos ? 6 : 8;
+    property <length> grid-gap: root.logos || root.colors ? 8px : 10px;
     property <length> grid-width: root.width - 32px;
     property <length> grid-tile: (root.grid-width - (root.grid-cols - 1) * root.grid-gap) / root.grid-cols;
-    property <length> grid-cell-h: root.logos && !root.fonts ? root.grid-tile + 26px : root.grid-tile;
-    property <length> grid-row-h: root.grid-cell-h + (root.logos && !root.fonts ? 4px : 8px);
+    property <length> grid-cell-h: root.colors ? root.grid-tile + root.swatch-label
+        : root.logos && !root.fonts ? root.grid-tile + 26px : root.grid-tile;
+    property <length> grid-row-h: root.grid-cell-h + (root.colors || (root.logos && !root.fonts) ? 4px : 8px);
     property <length> grid-image: root.logos ? 50px : 40px;
     property <string> current-action: root.detail-open ? root.detail.action
-        : root.emoji-mode ? (root.emoji-count > 0 ? (root.fonts ? "Copiar <link>" : root.logos ? "Copiar SVG" : "Pegar") : "")
+        : root.emoji-mode ? root.colors ? root.swatch-action : (root.emoji-count > 0 ? (root.fonts ? "Copiar <link>" : root.logos ? "Copiar SVG" : "Pegar") : "")
         : root.has-card && root.selected == 0 ? (root.card-kind == "media" ? root.media.action
             : root.card-kind == "translate" ? root.translate.action
             : root.card.action)
@@ -467,7 +507,7 @@ export component Launcher inherits Window {
         }
     }
 
-    function open-actions-panel() {
+    public function open-actions-panel() {
         if (root.emoji-mode) {
             if (root.emoji-count == 0) {
                 return;
@@ -492,6 +532,14 @@ export component Launcher inherits Window {
         root.open-actions(root.selected);
         root.actions-open = true;
         filter.focus();
+    }
+
+    // Muestra un submenú en el panel (o vuelve a las acciones, con −1).
+    public function enter-submenu(index: int) {
+        root.action-selected = 0;
+        filter.text = "";
+        actions-flick.content-y = 0;
+        root.open-submenu(index);
     }
 
     function close-actions-panel() {
@@ -524,6 +572,10 @@ export component Launcher inherits Window {
     function run-selected-action() {
         if (root.action-selected < root.actions.length) {
             let index = root.actions[root.action-selected].index;
+            if (index < 0) {
+                root.enter-submenu(-1 - index);
+                return;
+            }
             root.close-actions-panel();
             if (root.emoji-mode) {
                 root.emoji-activate(root.emoji-selected, index);
@@ -634,6 +686,8 @@ export component Launcher inherits Window {
                     root.close-category-dropdown();
                 } else if (root.menu-open) {
                     root.close-menu();
+                } else if (root.actions-open && root.actions-submenu != "") {
+                    root.enter-submenu(-1);
                 } else if (root.actions-open) {
                     root.close-actions-panel();
                 } else if (root.detail-open) {
@@ -694,10 +748,11 @@ export component Launcher inherits Window {
                 }
                 return accept;
             }
-            if (event.modifiers.control && !root.emoji-mode && !root.detail-open && !root.menu-open && !root.category-open) {
+            if (event.modifiers.control && (!root.emoji-mode || root.colors) && !root.detail-open && !root.menu-open && !root.category-open) {
                 if (root.key-shortcut((event.modifiers.shift ? "Ctrl+Shift+" : "Ctrl+")
                         + (event.text == Key.RightArrow ? "Right" : event.text == Key.LeftArrow ? "Left"
-                            : event.text == Key.UpArrow ? "Up" : event.text == Key.DownArrow ? "Down" : event.text))) {
+                            : event.text == Key.UpArrow ? "Up" : event.text == Key.DownArrow ? "Down"
+                            : event.text == Key.Return ? "Enter" : event.text))) {
                     return accept;
                 }
             }
@@ -751,6 +806,11 @@ export component Launcher inherits Window {
                     root.run-selected-action();
                     return accept;
                 }
+                // En un submenú, retroceso sin nada escrito vuelve al panel.
+                if (event.text == Key.Backspace && filter.text == "" && root.actions-submenu != "") {
+                    root.enter-submenu(-1);
+                    return accept;
+                }
                 // El resto lo escribe el buscador de acciones.
                 return reject;
             }
@@ -788,6 +848,8 @@ export component Launcher inherits Window {
                 if (event.text == Key.Return) {
                     if (root.emoji-count > 0) {
                         root.emoji-activate(root.emoji-selected, event.modifiers.control ? 1 : 0);
+                    } else if (root.colors && root.swatch-action != "") {
+                        root.activate(0);
                     }
                     return accept;
                 }
@@ -924,7 +986,8 @@ export component Launcher inherits Window {
                         }
                     }
                     // Selector de categoría en modo Emoji (estilo Raycast).
-                    if root.picker && !root.detail-open: Rectangle {
+                    if root.picker && !root.detail-open
+                            && (root.emoji-categories.length > 0 || root.category-open): Rectangle {
                         y: (parent.height - self.height) / 2;
                         // Como el de Raycast: solo borde, ícono, nombre y flechita.
                         height: 30px;
@@ -1914,7 +1977,7 @@ export component Launcher inherits Window {
                             self.content-y = 0px;
                         }
                     }
-                    visible: !root.emoji-mode && !parent.hidden-by-media && !root.detail-open;
+                    visible: !root.emoji-mode && !parent.hidden-by-media && !root.detail-open && !root.show-wheel;
                     width: parent.width;
                     height: parent.hidden-by-media ? 0px : parent.height;
                     for row[i] in root.results: Rectangle {
@@ -1963,7 +2026,9 @@ export component Launcher inherits Window {
                         padding-right: 16px;
                         spacing: 10px;
                         alignment: stretch;
-                        RowIcon {
+                        // Sin ícono si el resultado lo pide (como las filas de
+                        // "Convertir color" en Raycast).
+                        if row.has-icon || row.glyph != "none": RowIcon {
                             y: (parent.height - self.height) / 2;
                             data: row;
                         }
@@ -1989,11 +2054,13 @@ export component Launcher inherits Window {
                             width: min(badge-txt.preferred-width + 16px, 200px);
                             border-radius: 11px;
                             border-width: 1px;
-                            border-color: row.badge-tone == "warn" ? #ff696144
+                            border-color: row.badge-tone == "color" ? transparent
+                                : row.badge-tone == "warn" ? #ff696144
                                 : row.badge-tone == "green" ? #22c55e44
                                 : row.badge-tone == "accent" ? Theme.accent.with-alpha(0.35)
                                 : Theme.line.with-alpha(0.55);
-                            background: row.badge-tone == "warn" ? #ff3b301f
+                            background: row.badge-tone == "color" ? row.badge-color.with-alpha(0.28)
+                                : row.badge-tone == "warn" ? #ff3b301f
                                 : row.badge-tone == "green" ? #1db95422
                                 : row.badge-tone == "accent" ? Theme.accent.with-alpha(0.14)
                                 : Theme.soft;
@@ -2001,7 +2068,8 @@ export component Launcher inherits Window {
                                 text: row.badge;
                                 font-size: 11.5px;
                                 font-weight: 500;
-                                color: row.badge-tone == "warn" ? #ff7b72
+                                color: row.badge-tone == "color" ? row.badge-color
+                                    : row.badge-tone == "warn" ? #ff7b72
                                     : row.badge-tone == "green" ? #4ade80
                                     : row.badge-tone == "accent" ? Theme.accent
                                     : Theme.dim;
@@ -2110,11 +2178,12 @@ export component Launcher inherits Window {
                                     y: 0px;
                                     width: parent.width;
                                     height: root.grid-tile;
-                                    border-radius: root.logos ? 14px : 12px;
-                                    background: is-selected ? Theme.accent.with-alpha(0.15)
+                                    border-radius: root.colors ? 10px : root.logos ? 14px : 12px;
+                                    background: cell.swatch ? cell.color
+                                        : is-selected ? Theme.accent.with-alpha(0.15)
                                         : cell-area.has-hover ? Theme.selected.transparentize(0.25)
                                         : root.logos ? Theme.text.with-alpha(0.045) : Theme.soft;
-                                    border-width: is-selected ? 1.5px : 1px;
+                                    border-width: is-selected ? (cell.swatch ? 2.5px : 1.5px) : 1px;
                                     border-color: is-selected ? Theme.accent
                                         : cell-area.has-hover ? Theme.dim.with-alpha(0.5)
                                         : Theme.line.with-alpha(0.55);
@@ -2134,7 +2203,7 @@ export component Launcher inherits Window {
                                         vertical-alignment: center;
                                     }
                                     // Emoji sin imagen, o la inicial del logo mientras baja.
-                                    if !cell.has-image && !root.fonts: Text {
+                                    if !cell.has-image && !root.fonts && !cell.swatch: Text {
                                         text: cell.emoji;
                                         font-size: root.logos ? 28px : 38px;
                                         font-weight: root.logos ? 600 : 400;
@@ -2142,6 +2211,30 @@ export component Launcher inherits Window {
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
                                     }
+                                }
+                                // Colores: el código (y el nombre propio) y la fecha.
+                                if cell.swatch: Text {
+                                    y: root.grid-tile + 6px;
+                                    x: 2px;
+                                    width: parent.width - 4px;
+                                    height: 18px;
+                                    text: cell.name;
+                                    font-size: 13px;
+                                    font-weight: is-selected ? 600 : 500;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                if cell.swatch && cell.subtitle != "": Text {
+                                    y: root.grid-tile + 24px;
+                                    x: 2px;
+                                    width: parent.width - 4px;
+                                    height: 16px;
+                                    text: cell.subtitle;
+                                    font-size: 12px;
+                                    color: Theme.dim;
+                                    vertical-alignment: center;
+                                    overflow: elide;
                                 }
                                 if root.logos && !root.fonts: Text {
                                     y: root.grid-tile + 6px;
@@ -2184,8 +2277,46 @@ export component Launcher inherits Window {
                         }
                     }
                 }
+                // Sin colores: el aviso en el centro, como en Raycast.
+                if root.colors && root.emoji-count == 0 && root.empty-title != "": VerticalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    alignment: center;
+                    spacing: 6px;
+                    padding-left: 60px;
+                    padding-right: 60px;
+                    HorizontalLayout {
+                        alignment: center;
+                        padding-bottom: 10px;
+                        GlyphTile {
+                            name: root.view-glyph;
+                            size: 40px;
+                        }
+                    }
+                    Text {
+                        text: root.empty-title;
+                        font-size: 15px;
+                        font-weight: 600;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if root.empty-text != "": Text {
+                        text: root.empty-text;
+                        font-size: 13px;
+                        color: Theme.dim;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+                // "Rueda de colores": se elige con la lupa, que se abre encima.
+                if root.show-wheel: Image {
+                    width: 340px;
+                    height: 340px;
+                    source: root.wheel;
+                }
                 // Barras de desplazamiento con los colores del tema.
-                if !root.emoji-mode && !root.detail-open: ThemedScrollbar {
+                if !root.emoji-mode && !root.detail-open && !root.show-wheel: ThemedScrollbar {
                     x: parent.width - self.width;
                     height: parent.height;
                     content-height: list.content-height;
@@ -2237,14 +2368,14 @@ export component Launcher inherits Window {
                             }
                         }
                     }
-                    if root.emoji-mode && root.hint == "": GlyphTile {
+                    if root.emoji-mode && !root.colors && root.hint == "": GlyphTile {
                         y: (parent.height - self.height) / 2;
                         name: root.fonts ? "fonts" : root.logos ? "svgl" : "emoji";
                         size: 18px;
                     }
                     if root.spotify-search && root.hint == "": GlyphTile {
                         y: (parent.height - self.height) / 2;
-                        name: "music";
+                        name: root.view-glyph;
                         size: 18px;
                     }
                     if !root.emoji-mode && root.has-card && root.card-kind == "media" && root.hint == "": GlyphTile {
@@ -2254,6 +2385,7 @@ export component Launcher inherits Window {
                     }
                     Text {
                         text: root.hint != "" ? root.hint
+                            : root.colors ? root.view-title
                             : root.emoji-mode && root.emoji-selected-name != "" ? (root.fonts ? "Google Fonts — " : root.logos ? "SVG Logos — " : "Buscar emoji — ") + root.emoji-selected-name
                             : root.emoji-mode ? (root.fonts ? "Google Fonts" : root.logos ? "SVG Logos" : "Buscar emoji")
                             : root.spotify-search ? root.view-title
@@ -2529,7 +2661,7 @@ export component Launcher inherits Window {
                     x: 14px;
                     vertical-alignment: center;
                     height: parent.height;
-                    text: "Buscar acciones…";
+                    text: root.actions-submenu != "" ? root.actions-submenu + "…" : "Buscar acciones…";
                     font-size: 13px;
                     color: Theme.faint;
                 }
@@ -2600,6 +2732,12 @@ export component Launcher inherits Window {
                                 }
                                 HorizontalLayout {
                                     spacing: 4px;
+                                    if action.index < 0: Text {
+                                        text: "›";
+                                        font-size: 15px;
+                                        color: Theme.faint;
+                                        vertical-alignment: center;
+                                    }
                                     if action.modifier != "": Keycap {
                                         y: (parent.height - self.height) / 2;
                                         text: action.modifier;

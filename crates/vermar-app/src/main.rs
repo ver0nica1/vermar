@@ -64,12 +64,18 @@ struct App {
     /// Vista de Spotify abierta ("Buscar", "Tu biblioteca"): la barra
     /// muestra solo lo que se busca y se le agrega el prefijo por dentro.
     spotify_view: Cell<Option<vermar_media::View>>,
+    /// La vista de Colores abierta (Organizar colores, Favoritos…).
+    colors_view: Cell<Option<vermar_colors::View>>,
     /// Dentro de la Tienda: la barra muestra solo lo que se busca, sin "store ".
     store_view: Cell<bool>,
     /// Modo compacto sin texto: la ventana es solo la barra de búsqueda.
     collapsed: Cell<bool>,
     /// Atajos de las acciones del panel Ctrl+K abierto (mismo orden).
     action_keys: RefCell<Vec<&'static str>>,
+    /// El submenú de cada una ("Copiar como" ›), si va en uno.
+    action_submenus: RefCell<Vec<Option<vermar_core::Submenu>>>,
+    /// El submenú abierto en el panel.
+    open_submenu: RefCell<Option<String>>,
     /// Acciones del logo del panel Ctrl+K: (id del logo, acciones en orden).
     logo_actions: RefCell<(u64, Vec<vermar_svgl::LogoAction>)>,
     /// Filtro elegido en la cuadrícula de fuentes (índice en [`font_filters`]).
@@ -96,8 +102,8 @@ struct App {
     fonts: vermar_fonts::FontsControl,
     /// Lo que suena en Spotify (tarjeta de `sp `).
     spotify: vermar_media::SpotifyControl,
-    /// El formato en que Colores copia.
-    color_format: vermar_colors::ColorsControl,
+    /// Colores: el formato en que copia y la lupa de la rueda.
+    picker: vermar_colors::ColorsControl,
     /// Carátula ya cargada: (ruta, imagen), para no leerla en cada tic.
     media_art: RefCell<Option<(std::path::PathBuf, slint::Image)>>,
     /// Opacidad final (0–255), de `opacity` en config.toml.
@@ -391,7 +397,12 @@ fn main() {
     let colors_provider =
         vermar_colors::ColorsProvider::new(config::cache_dir().map(|d| d.join("colors.txt")));
     let colors_control = colors_provider.control();
-    colors_control.set_format(config.colors.format);
+    colors_control.set_options(config.colors);
+    let tray_colors = colors_control.clone();
+    tray::set_colors(move || tray_colors.tray_colors());
+    colors_control.on_event(|event| {
+        let _ = slint::invoke_from_event_loop(move || on_colors_event(event));
+    });
     providers.push(Box::new(colors_provider));
     providers.push(Box::new(vermar_wm::WindowsProvider::new(
         config::cache_dir().map(|d| d.join("ventanas")),
@@ -439,9 +450,12 @@ fn main() {
         emoji_category: Cell::new(0),
         logo_category: Cell::new(0),
         spotify_view: Cell::new(None),
+        colors_view: Cell::new(None),
         store_view: Cell::new(false),
         collapsed: Cell::new(false),
         action_keys: RefCell::new(Vec::new()),
+        action_submenus: RefCell::new(Vec::new()),
+        open_submenu: RefCell::new(None),
         logo_actions: RefCell::new((0, Vec::new())),
         font_category: Cell::new(0),
         font_actions: RefCell::new((String::new(), Vec::new())),
@@ -456,7 +470,7 @@ fn main() {
         svgl: svgl_control,
         fonts: fonts_control,
         spotify: spotify_control,
-        color_format: colors_control,
+        picker: colors_control,
         media_art: RefCell::new(None),
         opacity: Cell::new((config.opacity * 255.0).round() as u8),
         config: RefCell::new(config.clone()),
@@ -738,6 +752,19 @@ fn on_tray_event(event: tray::TrayEvent) {
             settings::open();
             Ok(())
         }
+        tray::TrayEvent::PickColor => {
+            app.picker.pick_now();
+            Ok(())
+        }
+        tray::TrayEvent::CopyColor(rgb) => {
+            app.picker.copy_from_tray(rgb);
+            Ok(())
+        }
+        tray::TrayEvent::FavoriteColors => {
+            let query = format!("{} ", vermar_colors::View::Favorites.prefix());
+            handle_outcome(&app, Ok(Outcome::SetQuery(query)));
+            Ok(())
+        }
         tray::TrayEvent::ScriptsFolder => match scripts_dir() {
             Some(dir) => {
                 let _ = std::fs::create_dir_all(&dir);
@@ -804,7 +831,15 @@ fn on_hotkey_event(event: hotkey::Event) {
             let ours = app.hwnd.borrow().map(|h| h.0 as isize);
             let settings = settings::hwnd().map(|h| h.0 as isize);
             debug_log(&format!("foreground: {hwnd:#x} (nuestra: {ours:x?})"));
-            if *app.visible.borrow() && ours != Some(hwnd) && settings != Some(hwnd) && hwnd != 0 {
+            // Con la lupa sobre "Rueda de colores" tampoco: se elige de ahí.
+            let wheel = app.colors_view.get() == Some(vermar_colors::View::Wheel)
+                && app.picker.wheel_open();
+            if *app.visible.borrow()
+                && ours != Some(hwnd)
+                && settings != Some(hwnd)
+                && hwnd != 0
+                && !wheel
+            {
                 hide(&app);
             }
         }
@@ -1038,6 +1073,23 @@ fn wire_callbacks(app: &Rc<App>) {
 
     let a = app.clone();
     app.ui.on_open_actions(move |index| {
+        a.action_keys.borrow_mut().clear();
+        a.action_submenus.borrow_mut().clear();
+        // En la cuadrícula de colores, `index` es la muestra: se usan las
+        // acciones de su resultado.
+        let index = match a.emoji_model.swatch(index.max(0) as usize) {
+            Some(swatch) if a.ui.get_emoji_mode() => {
+                let engine = a.engine.borrow();
+                *a.actions.borrow_mut() = engine.action_labels(swatch.index);
+                *a.action_keys.borrow_mut() = engine.action_shortcuts(swatch.index);
+                *a.action_submenus.borrow_mut() = engine.action_submenus(swatch.index);
+                drop(engine);
+                a.ui.set_actions_title(swatch.title.into());
+                show_actions(&a, "");
+                return;
+            }
+            _ => index,
+        };
         if a.ui.get_emoji_mode()
             && let Some(logo) = a.emoji_model.logo(index.max(0) as usize)
         {
@@ -1079,14 +1131,26 @@ fn wire_callbacks(app: &Rc<App>) {
             .to_string();
         *a.actions.borrow_mut() = engine.action_labels(index as usize);
         *a.action_keys.borrow_mut() = engine.action_shortcuts(index as usize);
+        *a.action_submenus.borrow_mut() = engine.action_submenus(index as usize);
         drop(engine);
         a.ui.set_actions_title(title.into());
         show_actions(&a, "");
     });
 
     let a = app.clone();
+    app.ui.on_open_submenu(move |index| {
+        let submenu = usize::try_from(index)
+            .ok()
+            .and_then(|i| a.action_submenus.borrow().get(i).cloned().flatten())
+            .map(|s| s.title);
+        a.ui.set_actions_submenu(submenu.as_deref().unwrap_or("").into());
+        *a.open_submenu.borrow_mut() = submenu;
+        show_action_rows(&a, "");
+    });
+
+    let a = app.clone();
     app.ui
-        .on_actions_filter_edited(move |text| show_actions(&a, &text));
+        .on_actions_filter_edited(move |text| show_action_rows(&a, &text));
 
     let a = app.clone();
     app.ui.on_dismiss(move || hide(&a));
@@ -1120,6 +1184,10 @@ fn wire_callbacks(app: &Rc<App>) {
 
     let a = app.clone();
     app.ui.on_emoji_activate(move |index, action| {
+        if let Some(swatch) = a.emoji_model.swatch(index.max(0) as usize) {
+            run(&a, swatch.index as i32, action);
+            return;
+        }
         if let Some(logo) = a.emoji_model.logo(index.max(0) as usize) {
             run_logo_action(&a, &logo, action.max(0) as usize);
             return;
@@ -1151,6 +1219,17 @@ fn wire_callbacks(app: &Rc<App>) {
     app.ui.on_emoji_category_changed(move |idx| {
         let idx = idx.max(0) as usize;
         a.ui.invoke_scroll_to_top();
+        if let Some(view) = a.colors_view.get() {
+            view.set_filter(idx);
+            let text = a.ui.get_query();
+            refresh_results(&a, &text);
+            if view == vermar_colors::View::Organize && idx == 1 {
+                a.ui.set_hint(
+                    "Ctrl+S selecciona un color; Ctrl+K, qué hacer con los seleccionados".into(),
+                );
+            }
+            return;
+        }
         if let Some(view) = a.spotify_view.get() {
             view.set_filter(idx);
             let text = a.ui.get_query();
@@ -1188,7 +1267,9 @@ fn wire_callbacks(app: &Rc<App>) {
 
     let a = app.clone();
     app.ui.on_emoji_category_filter_edited(move |text| {
-        if let Some(view) = a.spotify_view.get() {
+        if let Some(view) = a.colors_view.get() {
+            show_colors_filters(&a, view, &text);
+        } else if let Some(view) = a.spotify_view.get() {
             show_spotify_filters(&a, view, &text);
         } else if a.ui.get_store_mode() {
             a.ui.set_emoji_categories(store::filter_rows(&text));
@@ -1203,9 +1284,35 @@ fn wire_callbacks(app: &Rc<App>) {
 
     let a = app.clone();
     app.ui.on_key_shortcut(move |combo| {
-        let index = a.ui.get_selected();
+        let index = if a.ui.get_emoji_mode() {
+            match a
+                .emoji_model
+                .swatch(a.ui.get_emoji_selected().max(0) as usize)
+            {
+                Some(swatch) => swatch.index as i32,
+                None => return false,
+            }
+        } else {
+            a.ui.get_selected()
+        };
         if index < 0 {
             return false;
+        }
+        // El atajo de un submenú lo abre en el panel.
+        let submenu = a
+            .engine
+            .borrow()
+            .action_submenus(index as usize)
+            .iter()
+            .position(|s| {
+                s.as_ref().is_some_and(|s| {
+                    !s.shortcut.is_empty() && s.shortcut.eq_ignore_ascii_case(&combo)
+                })
+            });
+        if let Some(first) = submenu {
+            a.ui.invoke_open_actions_panel();
+            a.ui.invoke_enter_submenu(first as i32);
+            return true;
         }
         let keys = a.engine.borrow().action_shortcuts(index as usize);
         let Some(action) = keys
@@ -1221,6 +1328,18 @@ fn wire_callbacks(app: &Rc<App>) {
 
     let a = app.clone();
     app.ui.on_emoji_exit(move || {
+        // Desde "Editar nombre" o un grupo se vuelve a Organizar colores (como
+        // los formularios de Raycast); desde las otras vistas, al inicio.
+        if a.colors_view
+            .get()
+            .is_some_and(vermar_colors::View::is_form)
+        {
+            let back = format!("{} ", vermar_colors::View::Organize.prefix());
+            handle_outcome(&a, Ok(Outcome::SetQuery(back)));
+            return;
+        }
+        vermar_colors::View::Organize.set_filter(0);
+        set_colors_view(&a, None);
         set_spotify_view(&a, None);
         a.store_view.set(false);
         store::set_filter(0);
@@ -1383,12 +1502,15 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
         Ok(Outcome::Hide) => {
             hide(app);
             set_spotify_view(app, None);
+            vermar_colors::View::Organize.set_filter(0);
+            set_colors_view(app, None);
             app.store_view.set(false);
             app.ui.set_query(SharedString::new());
             refresh_results(app, "");
         }
         Ok(Outcome::Paste) => {
             hide(app);
+            set_colors_view(app, None);
             app.store_view.set(false);
             app.ui.set_query(SharedString::new());
             refresh_results(app, "");
@@ -1403,6 +1525,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
                 show(app, None);
             }
             set_spotify_view(app, None);
+            set_colors_view(app, None);
             app.store_view.set(false);
             app.ui
                 .invoke_set_query_text(text.as_str().into(), text.len() as i32);
@@ -1442,9 +1565,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
                     return;
                 };
                 if *app.visible.borrow() && app.ui.get_query() == query {
-                    let hint = app.ui.get_hint();
-                    refresh_results(&app, &query);
-                    app.ui.set_hint(hint);
+                    refresh_keeping_selection(&app);
                 }
             });
         }
@@ -1793,14 +1914,193 @@ fn set_spotify_view(app: &App, view: Option<vermar_media::View>) {
     if app.spotify_view.replace(view) == view {
         return;
     }
-    app.ui.set_spotify_search(view.is_some());
+    app.ui
+        .set_spotify_search(view.is_some() || app.colors_view.get().is_some());
     let Some(view) = view else {
         return;
     };
     view.set_filter(0);
     app.ui.set_view_placeholder(view.placeholder().into());
     app.ui.set_view_title(view.title().into());
+    app.ui.set_view_glyph("music".into());
     show_spotify_filters(app, view, "");
+}
+
+/// Entra a una vista de Colores (o sale con `None`): flecha para volver, su
+/// nombre abajo y en la barra solo lo que se escribe, como en Raycast.
+fn set_colors_view(app: &App, view: Option<vermar_colors::View>) {
+    if app.colors_view.replace(view) == view {
+        return;
+    }
+    app.ui
+        .set_spotify_search(view.is_some() || app.spotify_view.get().is_some());
+    if view != Some(vermar_colors::View::Wheel) && app.ui.get_show_wheel() {
+        app.ui.set_show_wheel(false);
+        app.ui.set_wheel(slint::Image::default()); // suelta su memoria
+    }
+    let Some(view) = view else {
+        return;
+    };
+    app.ui.set_view_placeholder(view.placeholder().into());
+    app.ui.set_view_title(view.title().into());
+    app.ui.set_view_glyph("eyedropper".into());
+    show_colors_filters(app, view, "");
+}
+
+/// El selector de la vista de Colores ("Ordenar por grupo / por parecido"
+/// en Nombres de colores); vacío en las que no tienen.
+fn show_colors_filters(app: &App, view: vermar_colors::View, filter: &str) {
+    let mut fuzzy = vermar_core::Fuzzy::new();
+    fuzzy.set_query(filter.trim());
+    let rows: Vec<CategoryRow> = view
+        .filters()
+        .iter()
+        .enumerate()
+        .filter(|(_, (label, _))| filter.trim().is_empty() || fuzzy.score(label).is_some())
+        .map(|(i, (label, icon))| CategoryRow {
+            label: (*label).into(),
+            icon: (*icon).into(),
+            index: i as i32,
+        })
+        .collect();
+    app.ui
+        .set_emoji_categories(ModelRc::new(VecModel::from(rows)));
+}
+
+/// "Organizar colores" y "Colores favoritos": las muestras en cuadrícula. Cada
+/// muestra es un resultado del motor (Enter y Ctrl+K usan sus acciones).
+fn refresh_color_grid(app: &App, search: &str, cols: usize) {
+    app.model.clear();
+    app.ui.set_row_tops(ModelRc::default());
+    app.ui.set_has_card(false);
+    app.ui.set_grid_kind("colors".into());
+    app.ui.set_emoji_mode(true);
+    update_live(app, Live::Off);
+
+    let mut engine = app.engine.borrow_mut();
+    let mut sections: Vec<(String, Vec<emoji::Swatch>)> = Vec::new();
+    let mut notice = None;
+    // Lo que hace Enter sobre un color (copiar o pegar, según Ajustes).
+    let mut enter = "";
+    for (index, r) in engine.search(search).iter().enumerate() {
+        let vermar_core::Icon::Color(rgb) = r.icon else {
+            notice.get_or_insert_with(|| {
+                (
+                    r.title.clone(),
+                    r.subtitle.clone(),
+                    r.primary_label.unwrap_or(""),
+                )
+            });
+            continue;
+        };
+        // Solo los colores (no las filas de cada formato del convertidor).
+        if r.key.len() != "color:RRGGBB".len() {
+            continue;
+        }
+        enter = r.primary_label.unwrap_or("");
+        let swatch = emoji::Swatch {
+            index,
+            key: r.key.clone(),
+            rgb,
+            title: r.title.clone(),
+            subtitle: r.subtitle.clone(),
+        };
+        match sections.last_mut() {
+            Some((title, items)) if title.as_str() == r.section => items.push(swatch),
+            _ => sections.push((r.section.to_string(), vec![swatch])),
+        }
+    }
+    drop(engine);
+    // La fecha debajo del código, solo donde la hay.
+    let label = match sections
+        .iter()
+        .flat_map(|s| &s.1)
+        .any(|s| !s.subtitle.is_empty())
+    {
+        true => emoji::SWATCH_LABEL,
+        false => emoji::SWATCH_LABEL_SHORT,
+    };
+    app.ui.set_swatch_cols(cols as i32);
+    app.ui.set_swatch_label(label);
+    let (tops, total) = app.emoji_model.set_swatch_sections(sections, cols, label);
+    app.ui
+        .set_emoji_row_tops(ModelRc::new(VecModel::from(tops)));
+    app.ui.set_emoji_count(total as i32);
+    update_emoji_selection(app, 0, total > 0);
+    // Sin colores, el aviso va en el centro (con lo que hace Enter, si hace algo).
+    let (title, text, action) = match notice {
+        _ if total > 0 => (String::new(), String::new(), enter),
+        Some(notice) => notice,
+        None => ("Ningún color coincide".into(), String::new(), ""),
+    };
+    app.ui.set_empty_title(title.into());
+    app.ui.set_empty_text(text.into());
+    app.ui.set_swatch_action(action.into());
+    app.ui.set_hint(SharedString::new());
+}
+
+/// "Rueda de colores": la dibuja en el lugar de la lista y, al entrar, abre
+/// la lupa encima (Enter la vuelve a abrir).
+fn show_wheel(app: &App) {
+    const SIDE: f32 = 340.0; // el tamaño en launcher.slint
+    if app.ui.get_show_wheel() {
+        return;
+    }
+    let side = (SIDE * app.ui.window().scale_factor()).round().max(1.0) as u32;
+    let pixels = vermar_colors::wheel::pixels(side);
+    app.ui.set_wheel(slint::Image::from_rgba8(
+        slint::SharedPixelBuffer::clone_from_slice(&pixels, side, side),
+    ));
+    app.ui.set_show_wheel(true);
+    // Un momento para que la ventana alcance a dibujarse: la lupa trabaja
+    // sobre una captura de lo que se ve.
+    slint::Timer::single_shot(Duration::from_millis(250), || {
+        if let Some(app) = APP.with(|a| a.borrow().clone())
+            && *app.visible.borrow()
+            && app.colors_view.get() == Some(vermar_colors::View::Wheel)
+        {
+            app.picker.pick_from_wheel();
+        }
+    });
+}
+
+/// Algo de Colores que terminó en otro hilo.
+fn on_colors_event(event: vermar_colors::Event) {
+    use vermar_colors::{Event, View};
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    match event {
+        Event::Extracted => {
+            if *app.visible.borrow() && app.colors_view.get() == Some(View::Extract) {
+                refresh_keeping_selection(&app);
+            }
+        }
+        // Ya está copiado: el launcher se va mientras sale el aviso.
+        Event::WheelPicked => handle_outcome(&app, Ok(Outcome::Hide)),
+        // Se canceló: se vuelve a la rueda, con el teclado otra vez en la barra.
+        Event::WheelClosed { picked: false } => {
+            if *app.visible.borrow()
+                && let Some(h) = *app.hwnd.borrow()
+            {
+                win::focus(h);
+            }
+            // Los avisos de cambio de foco de ese cierre todavía vienen en camino.
+            let control = app.picker.clone();
+            slint::Timer::single_shot(Duration::from_millis(300), move || control.wheel_done());
+        }
+        Event::WheelClosed { picked: true } => {
+            app.picker.wheel_done();
+            // Al irse el aviso, Windows puede darle el foco al launcher ya
+            // guardado (invisible): se lo devuelve a la ventana de antes.
+            if !*app.visible.borrow()
+                && win::foreground_window() == *app.hwnd.borrow()
+                && let Some(previous) = *app.previous.borrow()
+            {
+                win::restore_focus(previous);
+            }
+        }
+    }
 }
 
 /// Llena el selector de la vista de Spotify con los filtros que coinciden
@@ -1842,6 +2142,7 @@ fn update_collapsed(app: &App) {
     let collapsed = compact
         && app.ui.get_query().trim().is_empty()
         && app.spotify_view.get().is_none()
+        && app.colors_view.get().is_none()
         && !app.ui.get_emoji_mode()
         && !app.ui.get_store_mode()
         && !app.ui.get_detail_open();
@@ -1870,6 +2171,35 @@ fn refresh_results_inner(app: &App, text: &str) {
         app.ui
             .invoke_set_query_text(rest.as_str().into(), rest.len() as i32);
         return refresh_results_inner(app, &rest);
+    }
+    // Las vistas de Colores, igual: `color ` (o un comando) entra y en la
+    // barra queda solo lo que se busca.
+    if app.colors_view.get().is_none()
+        && tools::is_active(&app.config.borrow(), "colors")
+        && let Some((view, rest)) = vermar_colors::view_of(text.trim_start())
+    {
+        set_colors_view(app, Some(view));
+        let rest = rest.to_string();
+        app.ui
+            .invoke_set_query_text(rest.as_str().into(), rest.len() as i32);
+        return refresh_results_inner(app, &rest);
+    }
+    if let Some(view) = app.colors_view.get() {
+        if let Some((label, icon)) = view.filters().get(view.filter()) {
+            app.ui.set_emoji_category(view.filter() as i32);
+            app.ui.set_emoji_category_label((*label).into());
+            app.ui.set_emoji_category_icon((*icon).into());
+        }
+        let inner = format!("{} {text}", view.prefix());
+        if view.grid() {
+            refresh_color_grid(app, &inner, view.columns());
+        } else {
+            refresh_list(app, &inner, text);
+        }
+        if view == vermar_colors::View::Wheel {
+            show_wheel(app);
+        }
+        return;
     }
     if let Some(view) = app.spotify_view.get() {
         let filter = view.filter();
@@ -2055,8 +2385,8 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
         let mut last = "";
         for (i, r) in results.iter().enumerate().skip(offset) {
             if !r.section.is_empty() && r.section != last {
-                sections.push((i, r.section));
-                last = r.section;
+                sections.push((i, &r.section));
+                last = &r.section;
             }
         }
     } else if !query.is_empty() {
@@ -2093,8 +2423,9 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
                 title,
                 subtitle,
                 kind: r.kind,
-                badge,
-                badge_tone,
+                badge_color: r.tag.as_ref().map_or(0, |(_, rgb)| *rgb),
+                badge_tone: if r.tag.is_some() { "color" } else { badge_tone },
+                badge: r.tag.as_ref().map_or(badge, |(text, _)| text.clone()),
                 icon: r.icon.clone(),
                 action: engine::label_of(r).to_string(),
                 accessory: r.accessory.clone(),
@@ -2212,13 +2543,6 @@ fn format_row_visuals(
             r.kind.to_string(),
             "accent",
         );
-    }
-
-    // Colores (`color ` o `#hex`): `rgb(...)` en subtítulo y `hsl(...)` en píldora.
-    if r.key.starts_with("color:")
-        && let Some((rgb, hsl)) = r.subtitle.split_once(" · ")
-    {
-        return (r.title.clone(), rgb.to_string(), hsl.to_string(), "");
     }
 
     // Controles de Spotify (`sp `): estado en píldora verde/neutra.
@@ -2487,6 +2811,25 @@ fn update_live(app: &App, live: Live) {
 /// lista, aunque se haya movido; si no, la que quedó en su lugar) ni el aviso
 /// de abajo (p. ej. "Otra vez para confirmar").
 fn refresh_keeping_selection(app: &App) {
+    // En la cuadrícula de colores se sigue a la muestra (por su clave).
+    if app.ui.get_emoji_mode() && app.ui.get_grid_kind() == "colors" {
+        let selected = app.ui.get_emoji_selected().max(0) as usize;
+        let key = app.emoji_model.swatch(selected).map(|s| s.key);
+        let hint = app.ui.get_hint();
+        let text = app.ui.get_query();
+        refresh_results(app, &text);
+        let count = app.ui.get_emoji_count().max(0) as usize;
+        if count > 0 {
+            let index = key
+                .and_then(|key| app.emoji_model.swatch_with_key(&key))
+                .unwrap_or(selected.min(count - 1));
+            update_emoji_selection(app, index, true);
+        }
+        if !hint.is_empty() {
+            app.ui.set_hint(hint);
+        }
+        return;
+    }
     let selected = app.ui.get_selected().max(0) as usize;
     let key = app
         .engine
@@ -2499,7 +2842,13 @@ fn refresh_keeping_selection(app: &App) {
     refresh_results(app, &text);
     let count = app.engine.borrow().results().len();
     let index = key
-        .and_then(|key| app.engine.borrow().results().iter().position(|r| r.key == key))
+        .and_then(|key| {
+            app.engine
+                .borrow()
+                .results()
+                .iter()
+                .position(|r| r.key == key)
+        })
         .unwrap_or(selected);
     if count > 0 {
         app.ui.set_selected(index.min(count - 1) as i32);
@@ -2533,6 +2882,35 @@ fn mode_label(mode: Option<&str>) -> &'static str {
 /// Ícono, grupo y tono destructivo para una acción de Ctrl+K (estilo Raycast).
 fn action_style(label: &str, index: usize) -> (&'static str, u8, bool) {
     let lower = label.to_lowercase();
+    // Colores: en el orden y los grupos de Raycast.
+    if lower.contains("grupo") {
+        return match lower.split(' ').next() {
+            Some("borrar") => ("trash", 21, true),
+            Some("renombrar") => ("pencil", 21, false),
+            Some("copiar") => ("clipboard", 21, false),
+            Some("sacar") => ("close", 21, false),
+            Some("nuevo") => ("plus", 21, false),
+            _ => ("folder", 21, false),
+        };
+    }
+    if lower.contains("selecc") {
+        return match lower.split(' ').next() {
+            Some("copiar") => ("clipboard", 20, false),
+            Some("seleccionar") => ("check", 20, false),
+            _ => ("close", 20, false),
+        };
+    }
+    if lower.contains("favorito") {
+        return match lower.split(' ').next() {
+            Some("quitar") => ("star-off", 19, false),
+            Some("subir") => ("arrow-up", 19, false),
+            Some("bajar") => ("arrow-down", 19, false),
+            _ => ("star", 19, false),
+        };
+    }
+    if lower.contains("editar nombre") {
+        return ("pencil", 1, false);
+    }
     if lower.contains("borrar")
         || lower.contains("eliminar")
         || lower.contains("forzar cierre")
@@ -2660,6 +3038,7 @@ fn shortcut_keys(shortcut: &'static str) -> (&'static str, &'static str, &'stati
         "Left" => "←",
         "Up" => "↑",
         "Down" => "↓",
+        "Enter" => "↵",
         other => other,
     };
     (
@@ -2669,46 +3048,82 @@ fn shortcut_keys(shortcut: &'static str) -> (&'static str, &'static str, &'stati
     )
 }
 
-/// Llena el panel Ctrl+K con las acciones que coinciden con `filter`.
+/// Abre el panel Ctrl+K con las acciones de `app.actions` (sin submenú).
 fn show_actions(app: &App, filter: &str) {
+    app.open_submenu.borrow_mut().take();
+    app.ui.set_actions_submenu(SharedString::new());
+    show_action_rows(app, filter);
+}
+
+/// Llena el panel con las acciones que coinciden con `filter`: las del
+/// submenú abierto, o todas. Los submenús son una sola fila con `›`; al
+/// buscar, sus acciones salen sueltas ("Copiar como › OKLCH").
+fn show_action_rows(app: &App, filter: &str) {
     let filter = filter.trim();
     let mut fuzzy = vermar_core::Fuzzy::new();
     fuzzy.set_query(filter);
     let mut last_group: Option<u8> = None;
-    let rows: Vec<ActionRow> = app
-        .actions
-        .borrow()
-        .iter()
-        .enumerate()
-        .filter(|(_, label)| filter.is_empty() || fuzzy.score(label).is_some())
-        .map(|(i, label)| {
-            // Enter = la principal; Ctrl+Enter = la segunda; las demás, su
-            // atajo propio si tienen ("Ctrl+Shift+L").
-            let own = app.action_keys.borrow().get(i).copied().unwrap_or("");
-            let (modifier, modifier2, key) = if !own.is_empty() {
-                shortcut_keys(own)
-            } else {
-                match i {
-                    0 => ("", "", "↵"),
-                    1 => ("Ctrl", "", "↵"),
-                    _ => ("", "", ""),
-                }
-            };
-            let (icon, group, destructive) = action_style(label, i);
-            let separator_before = i > 0 && last_group.is_some_and(|g| g != group);
-            last_group = Some(group);
-            ActionRow {
-                label: label.as_str().into(),
-                icon: icon.into(),
-                modifier: modifier.into(),
-                modifier2: modifier2.into(),
-                key: key.into(),
-                index: i as i32,
-                separator_before,
-                destructive,
+    let actions = app.actions.borrow();
+    let submenus = app.action_submenus.borrow();
+    let open = app.open_submenu.borrow();
+    let mut rows: Vec<ActionRow> = Vec::new();
+    let mut last_submenu = "";
+    for (i, label) in actions.iter().enumerate() {
+        let submenu = submenus.get(i).and_then(Option::as_ref);
+        let title = submenu.map_or("", |s| s.title.as_str());
+        // (lo que dice, su número, su atajo y con qué se elige su ícono)
+        let (shown, index, own, style) = if let Some(open) = &*open {
+            if title != open {
+                continue;
             }
-        })
-        .collect();
+            let style = if label.starts_with("Nuevo") {
+                label
+            } else {
+                title
+            };
+            (label.clone(), i as i32, "", style)
+        } else if let Some(submenu) = submenu {
+            if filter.is_empty() {
+                // Una fila por submenú: la de su primera acción.
+                if std::mem::replace(&mut last_submenu, title) == title {
+                    continue;
+                }
+                (title.to_string(), -1 - i as i32, submenu.shortcut, title)
+            } else {
+                (format!("{title} › {label}"), i as i32, "", title)
+            }
+        } else {
+            let own = app.action_keys.borrow().get(i).copied().unwrap_or("");
+            (label.clone(), i as i32, own, label.as_str())
+        };
+        if !filter.is_empty() && fuzzy.score(&shown).is_none() {
+            continue;
+        }
+        // Enter = la principal; Ctrl+Enter = la segunda; las demás, su
+        // atajo propio si tienen ("Ctrl+Shift+L").
+        let (modifier, modifier2, key) = if !own.is_empty() {
+            shortcut_keys(own)
+        } else {
+            match i {
+                0 => ("", "", "↵"),
+                1 => ("Ctrl", "", "↵"),
+                _ => ("", "", ""),
+            }
+        };
+        let (icon, group, destructive) = action_style(style, i);
+        let separator_before = i > 0 && last_group.is_some_and(|g| g != group);
+        last_group = Some(group);
+        rows.push(ActionRow {
+            label: shown.into(),
+            icon: icon.into(),
+            modifier: modifier.into(),
+            modifier2: modifier2.into(),
+            key: key.into(),
+            index,
+            separator_before,
+            destructive,
+        });
+    }
     app.ui.set_actions(ModelRc::new(VecModel::from(rows)));
 }
 
