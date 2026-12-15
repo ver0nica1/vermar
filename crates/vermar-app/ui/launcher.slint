@@ -696,7 +696,8 @@ export component Launcher inherits Window {
             }
             if (event.modifiers.control && !root.emoji-mode && !root.detail-open && !root.menu-open && !root.category-open) {
                 if (root.key-shortcut((event.modifiers.shift ? "Ctrl+Shift+" : "Ctrl+")
-                        + (event.text == Key.RightArrow ? "Right" : event.text == Key.LeftArrow ? "Left" : event.text))) {
+                        + (event.text == Key.RightArrow ? "Right" : event.text == Key.LeftArrow ? "Left"
+                            : event.text == Key.UpArrow ? "Up" : event.text == Key.DownArrow ? "Down" : event.text))) {
                     return accept;
                 }
             }

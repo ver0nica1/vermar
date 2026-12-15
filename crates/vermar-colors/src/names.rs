@@ -180,6 +180,37 @@ pub fn by_name(text: &str) -> Option<u32> {
         .map(|(c, _, _)| *c)
 }
 
+/// Un color con nombre: (color, nombre en español, nombre en CSS).
+pub(crate) type Named = (u32, &'static str, &'static str);
+
+/// Los colores con nombre cuyo nombre (en español o en CSS) contiene `text`,
+/// ordenados por su nombre en español. Con `text` vacío, todos.
+pub(crate) fn search(text: &str) -> Vec<Named> {
+    let wanted = simple(text);
+    let compact = wanted.replace(' ', "");
+    let mut found: Vec<Named> = NAMES
+        .iter()
+        .copied()
+        .filter(|(_, name, css)| simple(name).contains(&wanted) || css.contains(&compact))
+        .collect();
+    found.sort_by_key(|(_, name, _)| simple(name));
+    found
+}
+
+/// Los `n` colores con nombre más parecidos a `rgb`, del más parecido al menos.
+pub(crate) fn nearest(rgb: u32, n: usize) -> Vec<Named> {
+    let [l, a, b] = oklab(rgb);
+    let mut all: Vec<(_, Named)> = NAMES
+        .iter()
+        .map(|named| {
+            let [l2, a2, b2] = oklab(named.0);
+            ((l - l2).powi(2) + (a - a2).powi(2) + (b - b2).powi(2), *named)
+        })
+        .collect();
+    all.sort_by(|x, y| x.0.total_cmp(&y.0));
+    all.into_iter().take(n).map(|(_, named)| named).collect()
+}
+
 /// En minúsculas, sin tildes y sin espacios de sobra.
 fn simple(text: &str) -> String {
     text.trim()
@@ -221,6 +252,16 @@ mod tests {
         assert_eq!(by_name("darkgrey"), Some(0xA9A9A9));
         assert_eq!(by_name("grey"), Some(0x808080));
         assert_eq!(by_name("hola"), None);
+    }
+
+    #[test]
+    fn busca_y_ordena_por_parecido() {
+        let azules = search("azul");
+        assert!(azules.len() > 5);
+        assert!(azules.iter().all(|(_, name, _)| name.to_lowercase().contains("azul")));
+        assert_eq!(search("steel blue")[0].2, "steelblue");
+        assert_eq!(search("").len(), NAMES.len());
+        assert_eq!(nearest(0xFF7F51, 3)[0].2, "coral");
     }
 
     #[test]

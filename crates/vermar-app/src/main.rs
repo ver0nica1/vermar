@@ -1431,7 +1431,9 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
                 show(app, None);
             }
             let query = app.ui.get_query();
-            refresh_results(app, &query);
+            // La misma fila sigue elegida aunque se haya movido (p. ej. un
+            // color que se sube en Favoritos).
+            refresh_keeping_selection(app);
             app.ui.set_hint(msg.into());
             // Las apps a las que se les pidió cerrarse tardan un poco: se
             // vuelve a mirar en un momento, si la búsqueda sigue igual.
@@ -2482,7 +2484,8 @@ fn update_live(app: &App, live: Live) {
 }
 
 /// Vuelve a buscar lo mismo, sin perder la fila seleccionada (si sigue en la
-/// lista) ni el aviso de abajo (p. ej. "Otra vez para confirmar").
+/// lista, aunque se haya movido; si no, la que quedó en su lugar) ni el aviso
+/// de abajo (p. ej. "Otra vez para confirmar").
 fn refresh_keeping_selection(app: &App) {
     let selected = app.ui.get_selected().max(0) as usize;
     let key = app
@@ -2494,15 +2497,12 @@ fn refresh_keeping_selection(app: &App) {
     let hint = app.ui.get_hint();
     let text = app.ui.get_query();
     refresh_results(app, &text);
-    if let Some(key) = key
-        && let Some(i) = app
-            .engine
-            .borrow()
-            .results()
-            .iter()
-            .position(|r| r.key == key)
-    {
-        app.ui.set_selected(i as i32);
+    let count = app.engine.borrow().results().len();
+    let index = key
+        .and_then(|key| app.engine.borrow().results().iter().position(|r| r.key == key))
+        .unwrap_or(selected);
+    if count > 0 {
+        app.ui.set_selected(index.min(count - 1) as i32);
     }
     if !hint.is_empty() {
         app.ui.set_hint(hint);
@@ -2658,6 +2658,8 @@ fn shortcut_keys(shortcut: &'static str) -> (&'static str, &'static str, &'stati
     let key = match parts.pop().unwrap_or("") {
         "Right" => "→",
         "Left" => "←",
+        "Up" => "↑",
+        "Down" => "↓",
         other => other,
     };
     (

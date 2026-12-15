@@ -207,8 +207,8 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         id: "colors",
-        name: "Elegir color",
-        description: "Elige un color de cualquier parte de la pantalla y cópialo en HEX, RGB, HSL, OKLCH, LCH, Display P3 y más. También convierte un color escrito a todos esos formatos.",
+        name: "Colores",
+        description: "Elige un color de cualquier parte de la pantalla y cópialo en HEX, RGB, HSL, OKLCH, LCH, Display P3 y más. Guarda tus colores y tus favoritos, convierte un color escrito a todos esos formatos y busca colores por su nombre.",
         glyph: "eyedropper",
         providers: &["colors"],
         keys: &[],
@@ -217,8 +217,10 @@ pub const TOOLS: &[Tool] = &[
             category: store::DESIGN,
             commands: &[
                 ("Elegir color", "Comando"),
-                ("Colores guardados", "color"),
-                ("Convertir un color", "color #ff8800"),
+                ("Organizar colores", "color"),
+                ("Colores favoritos", "color favoritos"),
+                ("Convertir color", "color convertir"),
+                ("Nombres de colores", "color nombres"),
             ],
             keywords: "color colores picker gotero hex rgb hsl oklch lch p3 convertir nombre diseño",
         }),
