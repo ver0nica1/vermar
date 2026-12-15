@@ -44,7 +44,7 @@ base_currency = "COP"
 # Opacidad de la ventana: 1.0 = opaca, 0.98 = ligeramente transparente.
 opacity = 1.0
 
-# Herramientas apagadas (el interruptor «Activa» de cada una en Ajustes).
+# Herramientas apagadas en Ajustes o desinstaladas de la Tienda (escribe "tienda").
 # Ejemplo: disabled_tools = ["spotify", "svgl"]
 disabled_tools = []
 
@@ -194,7 +194,7 @@ pub struct Config {
     pub snippets: Vec<(String, String)>,
     /// Ajustes por resultado, por su clave (`apps:…`, `system:0`…).
     pub items: BTreeMap<String, ItemConfig>,
-    /// Herramientas apagadas (ids de `tools.rs`).
+    /// Herramientas apagadas o desinstaladas (ids de `tools.rs`).
     pub disabled_tools: Vec<String>,
     /// Conexión opcional a la API web de Spotify (para detectar la playlist activa).
     pub spotify: SpotifyConfig,

@@ -71,6 +71,7 @@ resultados de ese modo. Sin el espacio (`s` sola) se sigue buscando normal.
 | `svgl ` (o `logo `) | Cuadrícula de logos de [svgl.app](https://svgl.app), como en Raycast: 6 por fila con su nombre, por categoría, con "Fijados" y "Usados recientemente" arriba y un filtro de categorías arriba a la derecha. `svgl git` busca. Enter copia el SVG; `Ctrl+K`: la otra variante (clara u oscura), el logo con nombre, guardarlo en Descargas, copiar la dirección, abrir el sitio o fijarlo |
 | `gf ` (o `fuentes `, `fonts `) | Cuadrícula de [Google Fonts](https://fonts.google.com), como en Raycast: 5 fichas grandes por fila, cada una con el nombre de la familia escrito con esa misma fuente, por categoría (Sans serif, Serif, Display, Manuscritas, Monoespaciadas) y de la más usada a la menos, con "Fijadas" y "Usadas recientemente" arriba y un filtro de categorías. `gf roboto` busca (también por diseñador). Enter copia el `<link>` para tu página; `Ctrl+K`: el `@import`, la regla `font-family`, el nombre, la dirección del CSS, guardar los `.ttf` en Descargas, verla en Google Fonts o fijarla |
 | `sp ` (o `spotify `) | **Ahora suena** en Spotify: carátula, canción, artista y una barra de progreso que avanza sola. Enter (o el botón verde) pausa o sigue; debajo, siguiente, anterior, aleatorio, repetir, copiar la canción y abrir Spotify. `sp bad bunny` abre esa búsqueda en la app de Spotify |
+| `store ` (o `tienda `) | **Tienda**: las herramientas que se instalan aparte (Spotify, Colores, SVG Logos…). Filtro de categorías arriba a la derecha (`Ctrl+P`), Enter abre la página de detalle y ahí Enter instala o desinstala |
 | `e corazón` | Emoji por nombre en español (los más usados) o en inglés (todos). Enter lo pega |
 | `s ` | Todos tus snippets. También aparecen al escribir su palabra clave sin prefijo |
 
@@ -148,16 +149,28 @@ Vermar y simula `Ctrl+V`. Si esa ventana ya no existe, el texto queda en el port
 
 ### Herramientas y Tienda
 
-Como en Raycast, hay dos cosas distintas:
+Como en Raycast, hay dos clases de herramientas (todas vienen dentro del programa):
 
-- **Herramientas**: lo que trae Vermar (Calculadora, Portapapeles, Colores, Spotify…). Vienen
-  dentro del programa y no se instalan ni se desinstalan: cada una se **prende o se apaga** con
-  el interruptor de su página en Ajustes (o en la bienvenida). Apagarla la detiene al instante:
-  sus resultados y comandos desaparecen y deja de trabajar en segundo plano (el portapapeles
-  deja de guardar lo que copias, el índice de archivos se suelta de la memoria). Se guarda en
-  `config.toml`: `disabled_tools = ["spotify", "svgl"]`. Las aplicaciones no se pueden apagar.
-- **Tienda**: las extensiones que se instalan aparte. Todavía no hay ninguna, así que la Tienda
-  (`store ` o `tienda `) no aparece hasta que Vermar pueda correr extensiones.
+- **Incluidas**: Aplicaciones, Calculadora, Sistema, Búsqueda web, Portapapeles, Buscar
+  archivos, Snippets, Emoji, Scripts, Ventanas, Configuración de Windows y Notas. Son parte de
+  la app: no están en la Tienda y se **prenden o se apagan** con el interruptor de su página en
+  Ajustes. Las aplicaciones no se pueden apagar.
+- **De la Tienda**: Spotify, SVG Logos, Google Fonts, Elegir color, Cerrar procesos, Proyectos
+  y Traducir (en Raycast son extensiones). Se **instalan o desinstalan** en la Tienda, y en
+  Ajustes solo aparecen las instaladas; ahí el menú ⋯ tiene "Ver en la Tienda" y "Desinstalar".
+
+Apagar o desinstalar una herramienta la detiene al instante: sus resultados y comandos
+desaparecen y deja de trabajar en segundo plano (el portapapeles deja de guardar lo que copias,
+el índice de archivos se suelta de la memoria). Se guarda en `config.toml`:
+`disabled_tools = ["spotify", "svgl"]`. En la bienvenida, cada una tiene su interruptor.
+
+La **Tienda** se abre con `tienda ` (o `store `, o buscando "Tienda"):
+
+- **Filtro** arriba a la derecha (o `Ctrl+P`): "Todas", "Instaladas" o una categoría
+  (Productividad, Sistema, Desarrollo, Diseño, Multimedia, Internet).
+- **Enter** abre la página de detalle: qué hace y sus comandos con el prefijo que usan. Ahí
+  **Enter instala o desinstala**; `Esc` o la flecha vuelven a la lista. Desde la lista también:
+  `Ctrl+K` → Instalar / Desinstalar.
 
 ### Spotify
 

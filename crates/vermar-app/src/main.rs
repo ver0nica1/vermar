@@ -919,7 +919,10 @@ fn show(app: &App, pressed_at: Option<Instant>) {
 
 fn hide(app: &App) {
     *app.visible.borrow_mut() = false;
-    app.ui.set_detail_open(false);
+    if app.ui.get_detail_open() {
+        app.ui.set_detail_open(false);
+        store::detail_closed();
+    }
     debug_log("hide");
     if app.hwnd.borrow().is_some() {
         fade(app, false); // desaparece y se guarda
@@ -1001,9 +1004,15 @@ fn wire_callbacks(app: &Rc<App>) {
         boottrace::mark(&format!("escribir ({} letras)", text.chars().count()));
         boottrace::doing("escribir");
         // Escribir vuelve de la página de detalle a la lista.
-        a.ui.set_detail_open(false);
+        if a.ui.get_detail_open() {
+            a.ui.set_detail_open(false);
+            store::detail_closed();
+        }
         refresh_results(&a, &text);
     });
+
+    app.ui.on_detail_activate(store::detail_activate);
+    app.ui.on_detail_closed(store::detail_closed);
 
     let a = app.clone();
     app.ui.on_activate(move |index| run(&a, index, 0));
@@ -1351,6 +1360,16 @@ fn run(app: &App, index: i32, action: i32) {
         .borrow_mut()
         .activate(index as usize, action as usize);
     handle_outcome(app, result);
+}
+
+/// Abre el launcher en la Tienda, en la página de la herramienta `index`
+/// («Ver en la Tienda» del menú ⋯ de Ajustes).
+pub fn open_store_page(index: usize) {
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    handle_outcome(&app, Ok(Outcome::SetQuery("tienda ".into())));
+    store::show_details(index);
 }
 
 /// Qué hacer después de ejecutar un resultado (desde la lista o un atajo).

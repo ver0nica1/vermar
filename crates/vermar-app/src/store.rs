@@ -1,13 +1,14 @@
-//! La Tienda (como la Store de Raycast): las extensiones que se pueden
-//! instalar aparte.
+//! La Tienda (como la Store de Raycast): lo que se instala aparte.
 //!
-//! Lo que viene con Vermar (Calculadora, Portapapeles…) no está aquí: se
-//! prende o se apaga en Ajustes (ver [`crate::tools`]). Mientras el catálogo
-//! de extensiones esté vacío, la Tienda no aparece: ni el comando «Tienda» ni
-//! los prefijos `store ` / `tienda `.
+//! Hoy son las herramientas de Vermar que en Raycast serían extensiones
+//! (Spotify, Colores, SVG Logos…; las que tienen [`StoreInfo`]). Vienen
+//! dentro del `.exe`: instalar una la prende y desinstalarla la apaga (ver
+//! [`crate::tools`]). Lo que es parte de la app (Calculadora, Portapapeles…)
+//! no está aquí: se prende o se apaga en Ajustes.
 //!
 //! `store ` (o `tienda `) muestra la lista con un filtro de categorías arriba
-//! a la derecha (como en Raycast). Enter abre la página de detalle.
+//! a la derecha (como en Raycast). Enter abre la página de detalle; ahí
+//! Enter instala o desinstala.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -15,37 +16,9 @@ use std::time::Duration;
 use slint::{ModelRc, SharedString, VecModel};
 use vermar_core::{Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix};
 
+use crate::config::Config;
+use crate::tools::{self, StoreInfo, TOOLS, Tool};
 use crate::{APP, CategoryRow, StoreDetail, StoreLine};
-
-/// Una extensión del catálogo de la Tienda.
-pub struct Extension {
-    pub id: String,
-    pub name: String,
-    /// Una línea (debajo del nombre en la lista).
-    pub summary: String,
-    /// La descripción de la página de detalle.
-    pub description: String,
-    /// Índice en [`CATEGORIES`].
-    pub category: usize,
-    /// Ícono (ver `GlyphTile` en `ui/common.slint`).
-    pub glyph: String,
-    /// (comando, cómo se usa) para la página de detalle.
-    pub commands: Vec<(String, String)>,
-    /// Palabras extra para encontrarla en la Tienda.
-    pub keywords: String,
-    pub installed: bool,
-}
-
-/// Las extensiones de la Tienda. Todavía no hay ninguna: llegan cuando
-/// Vermar pueda correr extensiones.
-pub fn catalog() -> Vec<Extension> {
-    Vec::new()
-}
-
-/// ¿Hay algo que mostrar en la Tienda?
-fn available() -> bool {
-    !catalog().is_empty()
-}
 
 /// Marcas de `kind` que la fila de la tienda dibuja como ícono en vez de
 /// texto (deben coincidir con launcher.slint).
@@ -61,12 +34,31 @@ pub const CATEGORIES: [(&str, &str); 6] = [
     ("Multimedia", "media"),
     ("Internet", "internet"),
 ];
+pub const SYSTEM: usize = 1;
+pub const DEVELOPMENT: usize = 2;
+pub const DESIGN: usize = 3;
+pub const MEDIA: usize = 4;
+pub const INTERNET: usize = 5;
+
+/// Lo que hay en la Tienda: (índice en [`TOOLS`], herramienta, lo de la Tienda).
+fn catalog() -> impl Iterator<Item = (usize, &'static Tool, &'static StoreInfo)> {
+    TOOLS
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| t.store.as_ref().map(|s| (i, t, s)))
+}
+
+/// La herramienta `index` de [`TOOLS`], si está en la Tienda.
+fn store_tool(index: usize) -> Option<(&'static Tool, &'static StoreInfo)> {
+    let tool = TOOLS.get(index)?;
+    Some((tool, tool.store.as_ref()?))
+}
 
 /// Ícono de la categoría de una fila de la Tienda (`store:<id>`), o vacío.
 pub fn category_icon_of(key: &str) -> &'static str {
     key.strip_prefix("store:")
-        .and_then(|id| catalog().into_iter().find(|e| e.id == id))
-        .and_then(|e| CATEGORIES.get(e.category))
+        .and_then(|id| catalog().find(|(_, t, _)| t.id == id))
+        .and_then(|(_, _, info)| CATEGORIES.get(info.category))
         .map_or("", |(_, icon)| icon)
 }
 
@@ -127,21 +119,18 @@ pub fn filter_rows(text: &str) -> ModelRc<CategoryRow> {
 
 pub const PREFIX: &str = "store";
 const LONG_PREFIX: &str = "tienda";
-/// Acciones: `DETAILS + i` para la extensión `i` del catálogo.
+/// Acciones: `DETAILS + i` y `TOGGLE + i` para la herramienta `i` de [`TOOLS`].
 const DETAILS: u32 = 0;
+const TOGGLE: u32 = 1000;
 const OPEN: u32 = 9999;
 
-/// Lo que se busca dentro de la Tienda, si `raw` entra a ella.
 pub fn filter_of(raw: &str) -> Option<&str> {
-    if !available() {
-        return None;
-    }
     strip_prefix(raw, LONG_PREFIX).or_else(|| strip_prefix(raw, PREFIX))
 }
 
 fn open_item() -> ResultItem {
     ResultItem::new("store:open", "Tienda", Action::Custom(OPEN))
-        .subtitle("Instala extensiones")
+        .subtitle("Instala o quita extensiones")
         .kind("Comando")
         .primary_label("Abrir")
         .icon(Icon::Builtin("store"))
@@ -160,8 +149,7 @@ impl Provider for StoreProvider {
 
     fn query(&mut self, query: &mut Query, out: &mut Vec<ResultItem>) {
         let Some(text) = filter_of(query.raw) else {
-            if available()
-                && !query.text.is_empty()
+            if !query.text.is_empty()
                 && let Some(s) = query
                     .fuzzy
                     .best_score(["Tienda", "store tienda extensiones instalar desinstalar"])
@@ -170,14 +158,19 @@ impl Provider for StoreProvider {
             }
             return;
         };
+        let Some(app) = APP.with(|a| a.borrow().clone()) else {
+            return;
+        };
+        let config = app.config.borrow().clone();
         let filter = filter();
         let mut fuzzy = Fuzzy::new();
         fuzzy.set_query(text);
-        for (i, ext) in catalog().iter().enumerate() {
+        for (n, (i, tool, info)) in catalog().enumerate() {
+            let installed = tools::is_active(&config, tool.id);
             let shown = match filter {
                 0 => true,
-                1 => ext.installed,
-                f => ext.category == f - 2,
+                1 => installed,
+                f => info.category == f - 2,
             };
             if !shown {
                 continue;
@@ -185,93 +178,167 @@ impl Provider for StoreProvider {
             let s = if text.is_empty() {
                 0
             } else {
-                match fuzzy.best_score([ext.name.as_str(), ext.summary.as_str(), ext.keywords.as_str()]) {
+                match fuzzy.best_score([tool.name, info.summary, info.keywords]) {
                     Some(s) => s,
                     None => continue,
                 }
             };
             out.push(
                 ResultItem::new(
-                    format!("store:{}", ext.id),
-                    ext.name.clone(),
+                    format!("store:{}", tool.id),
+                    tool.name,
                     Action::Custom(DETAILS + i as u32),
                 )
-                .subtitle(ext.summary.clone())
+                .subtitle(info.summary)
                 // Sin texto: la fila muestra un ícono (launcher.slint): un
                 // chulo en un círculo verde si está instalada y una flecha gris
                 // hacia abajo si se puede instalar.
-                .kind(if ext.installed {
+                .kind(if installed {
                     STORE_INSTALLED
                 } else {
                     STORE_INSTALL
                 })
                 .primary_label("Ver detalles")
                 .no_usage()
-                .icon(Icon::Builtin("store"))
+                .icon(Icon::Builtin(tool.glyph))
                 // El orden del catálogo (o el de la búsqueda, si escribiste algo).
-                .score(score::TOP + s * 100 + (100 - i as u32)),
+                .score(score::TOP + s * 100 + (100 - n as u32))
+                .extra(
+                    if installed { "Desinstalar" } else { "Instalar" },
+                    Action::Custom(TOGGLE + i as u32),
+                ),
             );
         }
     }
 
     fn commands(&mut self, out: &mut Vec<ResultItem>) {
-        if available() {
-            out.push(open_item().subtitle("Vermar"));
-        }
+        out.push(open_item().subtitle("Vermar"));
     }
 
     fn resolve(&mut self, key: &str) -> Option<ResultItem> {
-        (key == "store:open" && available()).then(|| open_item().subtitle("Vermar"))
+        (key == "store:open").then(|| open_item().subtitle("Vermar"))
     }
 
     fn run_custom(&mut self, _item: &ResultItem, id: u32) -> Result<Outcome, String> {
         if id == OPEN {
             return Ok(Outcome::SetQuery(format!("{PREFIX} ")));
         }
-        // Toca la interfaz: después de soltar el motor (que está ejecutando
-        // esta acción).
-        let index = (id - DETAILS) as usize;
-        slint::Timer::single_shot(Duration::ZERO, move || show_details(index));
+        // Lo demás toca la interfaz y config.toml: después de soltar el motor
+        // (que está ejecutando esta acción).
+        let (toggle, index) = if id >= TOGGLE {
+            (true, (id - TOGGLE) as usize)
+        } else {
+            (false, (id - DETAILS) as usize)
+        };
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if toggle {
+                toggle_tool(index);
+            } else {
+                show_details(index);
+            }
+        });
         Ok(Outcome::Message(String::new()))
     }
 }
 
 // ---------------------------------------------------------------------------
-// Página de detalle
+// Página de detalle e instalar
 // ---------------------------------------------------------------------------
 
-fn detail_of(ext: &Extension) -> StoreDetail {
-    let rows: Vec<StoreLine> = ext
+thread_local! {
+    /// Herramienta de la página de detalle abierta (índice en [`TOOLS`]).
+    static DETAIL: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+fn detail_of(config: &Config, index: usize) -> Option<StoreDetail> {
+    let (tool, info) = store_tool(index)?;
+    let installed = tools::is_active(config, tool.id);
+    let rows: Vec<StoreLine> = info
         .commands
         .iter()
         .map(|(title, how)| StoreLine {
-            title: title.into(),
-            how: how.into(),
+            title: (*title).into(),
+            how: (*how).into(),
         })
         .collect();
-    StoreDetail {
-        name: ext.name.as_str().into(),
-        summary: ext.summary.as_str().into(),
-        description: ext.description.as_str().into(),
-        category: CATEGORIES[ext.category].0.into(),
-        glyph: ext.glyph.as_str().into(),
-        installed: ext.installed,
+    Some(StoreDetail {
+        name: tool.name.into(),
+        summary: info.summary.into(),
+        description: tool.description.into(),
+        category: CATEGORIES[info.category].0.into(),
+        glyph: tool.glyph.into(),
+        installed,
         core: false,
         commands: ModelRc::new(VecModel::from(rows)),
-        // Instalar y desinstalar llegan con las extensiones.
-        action: SharedString::new(),
-    }
+        action: if installed { "Desinstalar" } else { "Instalar" }.into(),
+    })
 }
 
-/// Abre la página de detalle de la extensión `index` del catálogo.
+/// Abre la página de detalle de la herramienta `index` de [`TOOLS`].
 pub fn show_details(index: usize) {
     let Some(app) = APP.with(|a| a.borrow().clone()) else {
         return;
     };
-    let Some(ext) = catalog().into_iter().nth(index) else {
+    let Some(detail) = detail_of(&app.config.borrow(), index) else {
         return;
     };
-    app.ui.set_detail(detail_of(&ext));
+    DETAIL.with(|d| d.set(Some(index)));
+    app.ui.set_detail(detail);
     app.ui.set_detail_open(true);
     app.ui.set_hint(SharedString::new());
+}
+
+/// Se cerró la página de detalle (Esc o la flecha).
+pub fn detail_closed() {
+    DETAIL.with(|d| d.set(None));
+}
+
+/// Enter en la página de detalle: instalar o desinstalar.
+pub fn detail_activate() {
+    if let Some(index) = DETAIL.with(Cell::get) {
+        toggle_tool(index);
+    }
+}
+
+/// Instala o desinstala la herramienta `index` de [`TOOLS`].
+fn toggle_tool(index: usize) {
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    let Some((tool, _)) = store_tool(index) else {
+        return;
+    };
+    let installed = tools::is_active(&app.config.borrow(), tool.id);
+    set_installed(index, !installed);
+}
+
+/// Deja la herramienta `index` de [`TOOLS`] instalada (`on`) o no. Muestra el
+/// resultado abajo en el launcher (y en Ajustes, si están abiertos, se ve el
+/// cambio).
+pub fn set_installed(index: usize, on: bool) {
+    let Some((tool, _)) = store_tool(index) else {
+        return;
+    };
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    if tools::is_active(&app.config.borrow(), tool.id) == on {
+        return;
+    }
+    // La lista se vuelve a armar: que quede elegida la misma fila.
+    let selected = app.ui.get_selected();
+    let message = match tools::set_active(index, on) {
+        Ok(()) if on => format!("{} instalada", tool.name),
+        Ok(()) => format!("{} desinstalada", tool.name),
+        Err(e) => format!("No se pudo guardar: {e}"),
+    };
+    // La página de detalle (si está abierta) muestra el estado nuevo.
+    if DETAIL.with(Cell::get) == Some(index)
+        && let Some(detail) = detail_of(&app.config.borrow(), index)
+    {
+        app.ui.set_detail(detail);
+    }
+    let rows = slint::Model::row_count(&app.ui.get_results()) as i32;
+    app.ui.set_selected(selected.min(rows - 1).max(0));
+    app.ui.set_hint(message.into());
 }

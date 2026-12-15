@@ -1,18 +1,23 @@
-//! Las herramientas que vienen con Vermar (como lo que trae Raycast incluido).
+//! Las herramientas de Vermar. Todas vienen dentro del `.exe`, pero hay dos
+//! clases, como en Raycast:
 //!
-//! Vienen dentro del `.exe`: no se instalan ni se desinstalan, se prenden o se
-//! apagan con el interruptor «Activa» de su página en Ajustes (o en la
-//! bienvenida). Una apagada deja de trabajar: sus resultados y comandos
+//! - **Incluidas** (Calculadora, Portapapeles…): son parte de la app. No están
+//!   en la Tienda; se prenden o se apagan con el interruptor «Activa» de su
+//!   página en Ajustes.
+//! - **De la Tienda** (Spotify, Colores…; las que tienen [`StoreInfo`]): son
+//!   como extensiones. Se instalan y desinstalan en la Tienda
+//!   ([`crate::store`]), y en Ajustes solo se ven las instaladas.
+//!
+//! Una apagada o desinstalada deja de trabajar: sus resultados y comandos
 //! desaparecen y no hace nada en segundo plano (el historial del portapapeles
-//! deja de guardar, el índice de archivos se libera). Las apagadas se guardan
-//! en `disabled_tools` de config.toml.
-//!
-//! Lo que se instala aparte (las extensiones) está en la Tienda: [`crate::store`].
+//! deja de guardar, el índice de archivos se libera). Se guardan en
+//! `disabled_tools` de config.toml (para la bienvenida son lo mismo: el
+//! interruptor de cada herramienta).
 
 use std::collections::HashSet;
 
 use crate::config::{self, Config};
-use crate::{APP, App, live};
+use crate::{APP, App, live, store};
 
 /// Una herramienta de Vermar.
 pub struct Tool {
@@ -26,8 +31,22 @@ pub struct Tool {
     pub providers: &'static [&'static str],
     /// Comandos sueltos de otro proveedor (p. ej. las notas, en el de Vermar).
     pub keys: &'static [&'static str],
+    /// Si se instala desde la Tienda: lo que muestra ahí. `None`: incluida.
+    pub store: Option<StoreInfo>,
     /// Parte de Vermar que no se puede apagar.
     pub core: bool,
+}
+
+/// Lo que la Tienda muestra de una herramienta que se instala desde ahí.
+pub struct StoreInfo {
+    /// Una línea (debajo del nombre en la lista).
+    pub summary: &'static str,
+    /// Índice en [`store::CATEGORIES`].
+    pub category: usize,
+    /// (comando, cómo se usa) para la página de detalle.
+    pub commands: &'static [(&'static str, &'static str)],
+    /// Palabras extra para encontrarla en la Tienda.
+    pub keywords: &'static str,
 }
 
 pub const TOOLS: &[Tool] = &[
@@ -38,6 +57,7 @@ pub const TOOLS: &[Tool] = &[
         glyph: "app",
         providers: &["apps"],
         keys: &[],
+        store: None,
         core: true,
     },
     Tool {
@@ -47,6 +67,7 @@ pub const TOOLS: &[Tool] = &[
         glyph: "calculator",
         providers: &["calc"],
         keys: &[],
+        store: None,
         core: false,
     },
     Tool {
@@ -56,6 +77,7 @@ pub const TOOLS: &[Tool] = &[
         glyph: "power",
         providers: &["system"],
         keys: &[],
+        store: None,
         core: false,
     },
     Tool {
@@ -65,6 +87,7 @@ pub const TOOLS: &[Tool] = &[
         glyph: "web",
         providers: &["web"],
         keys: &[],
+        store: None,
         core: false,
     },
     Tool {
@@ -74,6 +97,7 @@ pub const TOOLS: &[Tool] = &[
         glyph: "clipboard",
         providers: &["clipboard"],
         keys: &[],
+        store: None,
         core: false,
     },
     Tool {
@@ -83,6 +107,7 @@ pub const TOOLS: &[Tool] = &[
         glyph: "folder",
         providers: &["files"],
         keys: &[],
+        store: None,
         core: false,
     },
     Tool {
@@ -92,6 +117,7 @@ pub const TOOLS: &[Tool] = &[
         glyph: "text",
         providers: &["snippets"],
         keys: &[],
+        store: None,
         core: false,
     },
     Tool {
@@ -101,6 +127,7 @@ pub const TOOLS: &[Tool] = &[
         glyph: "emoji",
         providers: &["emoji"],
         keys: &[],
+        store: None,
         core: false,
     },
     Tool {
@@ -110,6 +137,7 @@ pub const TOOLS: &[Tool] = &[
         glyph: "script",
         providers: &["scripts"],
         keys: &[],
+        store: None,
         core: false,
     },
     Tool {
@@ -119,6 +147,12 @@ pub const TOOLS: &[Tool] = &[
         glyph: "process",
         providers: &["processes"],
         keys: &[],
+        store: Some(StoreInfo {
+            summary: "Cierra apps abiertas",
+            category: store::SYSTEM,
+            commands: &[("Cerrar procesos", "k")],
+            keywords: "procesos kill matar cerrar tareas memoria cpu",
+        }),
         core: false,
     },
     Tool {
@@ -128,6 +162,7 @@ pub const TOOLS: &[Tool] = &[
         glyph: "sliders",
         providers: &["winsettings"],
         keys: &[],
+        store: None,
         core: false,
     },
     Tool {
@@ -137,6 +172,7 @@ pub const TOOLS: &[Tool] = &[
         glyph: "window",
         providers: &["wm"],
         keys: &[],
+        store: None,
         core: false,
     },
     Tool {
@@ -146,6 +182,12 @@ pub const TOOLS: &[Tool] = &[
         glyph: "translate",
         providers: &["translate"],
         keys: &[],
+        store: Some(StoreInfo {
+            summary: "Traduce mientras escribes",
+            category: store::INTERNET,
+            commands: &[("Traducir", "tr")],
+            keywords: "traducir traductor idiomas ingles google translate",
+        }),
         core: false,
     },
     Tool {
@@ -155,6 +197,12 @@ pub const TOOLS: &[Tool] = &[
         glyph: "code",
         providers: &["projects"],
         keys: &[],
+        store: Some(StoreInfo {
+            summary: "Abre tus proyectos recientes",
+            category: store::DEVELOPMENT,
+            commands: &[("Proyectos recientes", "code")],
+            keywords: "vscode visual studio code cursor windsurf proyectos editor",
+        }),
         core: false,
     },
     Tool {
@@ -164,6 +212,12 @@ pub const TOOLS: &[Tool] = &[
         glyph: "eyedropper",
         providers: &["colors"],
         keys: &[],
+        store: Some(StoreInfo {
+            summary: "Toma un color de la pantalla",
+            category: store::DESIGN,
+            commands: &[("Elegir color", "Comando"), ("Colores guardados", "color")],
+            keywords: "color colores picker gotero hex rgb diseño",
+        }),
         core: false,
     },
     Tool {
@@ -173,6 +227,12 @@ pub const TOOLS: &[Tool] = &[
         glyph: "svgl",
         providers: &["svgl"],
         keys: &[],
+        store: Some(StoreInfo {
+            summary: "Logos de marcas en SVG",
+            category: store::DESIGN,
+            commands: &[("SVG Logos", "svgl")],
+            keywords: "logos svg marcas iconos svgl",
+        }),
         core: false,
     },
     Tool {
@@ -182,6 +242,12 @@ pub const TOOLS: &[Tool] = &[
         glyph: "fonts",
         providers: &["google-fonts"],
         keys: &[],
+        store: Some(StoreInfo {
+            summary: "Fuentes de Google Fonts con vista previa",
+            category: store::DESIGN,
+            commands: &[("Buscar fuentes", "gf")],
+            keywords: "google fonts fuentes tipografia tipografías letras css link import web",
+        }),
         core: false,
     },
     Tool {
@@ -191,6 +257,31 @@ pub const TOOLS: &[Tool] = &[
         glyph: "music",
         providers: &["spotify"],
         keys: &[],
+        store: Some(StoreInfo {
+            summary: "Lo que suena y sus controles",
+            category: store::MEDIA,
+            commands: &[
+                ("Ahora suena", "sp"),
+                ("Buscar canciones, artistas y álbumes", "sp texto"),
+                ("Tu biblioteca", "sp biblioteca"),
+                ("Cola de reproducción", "sp cola"),
+                ("Elegir dispositivo", "sp dispositivos"),
+                ("Letra de la canción", "sp letra"),
+                (
+                    "Agregar / quitar la canción de una playlist",
+                    "sp agregar · sp quitar",
+                ),
+                ("Volumen", "sp vol 40"),
+                ("Reproducir o pausar, siguiente, anterior", "Comando"),
+                ("Aleatorio, repetir, volver a empezar", "Comando"),
+                ("Adelantar / atrasar 15 segundos", "Comando"),
+                ("Subir / bajar volumen, volumen 0–100 %", "Comando"),
+                ("Me gusta / ya no me gusta", "Comando"),
+                ("Copiar enlace / artista y título", "Comando"),
+                ("Iniciar radio de la canción", "Comando"),
+            ],
+            keywords: "spotify musica canciones reproductor player",
+        }),
         core: false,
     },
     Tool {
@@ -200,6 +291,7 @@ pub const TOOLS: &[Tool] = &[
         glyph: "note",
         providers: &[],
         keys: &["vermar:notes", "vermar:notes-new", "vermar:notes-search"],
+        store: None,
         core: false,
     },
 ];
@@ -238,7 +330,8 @@ pub fn tool_name_of(provider: &str, key: &str) -> Option<&'static str> {
         .map(|t| t.name)
 }
 
-/// ¿Está prendida? Las que son parte de Vermar siempre lo están.
+/// ¿Está prendida (o instalada, si es de la Tienda)? Las que son parte de
+/// Vermar siempre lo están.
 pub fn is_active(config: &Config, id: &str) -> bool {
     TOOLS.iter().any(|t| t.id == id && t.core) || !config.disabled_tools.iter().any(|t| t == id)
 }
@@ -264,8 +357,9 @@ pub fn apply(app: &App) {
     }
 }
 
-/// Prende (`on`) o apaga la herramienta `index` (el interruptor «Activa» de
-/// su página en Ajustes, o el de la bienvenida). Se aplica al instante.
+/// Prende (`on`) o apaga la herramienta `index`: el interruptor «Activa» de
+/// su página en Ajustes, el de la bienvenida, o instalar y desinstalar en la
+/// Tienda. Se aplica al instante.
 pub fn set_active(index: usize, on: bool) -> Result<(), String> {
     let Some(tool) = TOOLS.get(index).filter(|t| !t.core) else {
         return Ok(());
@@ -302,6 +396,11 @@ mod tests {
         for tool in TOOLS {
             assert!(ids.insert(tool.id), "id repetido: {}", tool.id);
             assert!(tool.core || !tool.providers.is_empty() || !tool.keys.is_empty());
+            if let Some(info) = &tool.store {
+                assert!(!tool.core, "{} es parte de Vermar y está en la Tienda", tool.id);
+                assert!(info.category < store::CATEGORIES.len());
+                assert!(!info.commands.is_empty(), "{} sin comandos", tool.id);
+            }
         }
     }
 

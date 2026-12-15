@@ -19,6 +19,9 @@ export struct ToolNav {
     id: string,
     name: string,
     glyph: string,
+    // Se ve en el menú: las incluidas siempre; las de la Tienda, si están
+    // instaladas.
+    installed: bool,
     // Prendida (las apagadas se ven atenuadas en el menú).
     active: bool,
 }
@@ -30,6 +33,8 @@ export struct ToolPage {
     glyph: string,
     active: bool,
     core: bool,
+    // De la Tienda: se desinstala (menú ⋯) en vez de apagarse.
+    store: bool,
 }
 
 // Una app en la sección Aplicaciones (o un comando en Comandos y scripts).
@@ -863,6 +868,30 @@ component WindowButton inherits Rectangle {
     }
 }
 
+// Una opción del menú ⋯ de una herramienta.
+component MenuRow inherits Rectangle {
+    in property <string> text;
+    in property <bool> danger;
+    callback clicked();
+    height: 32px;
+    border-radius: 7px;
+    background: ta.has-hover ? Theme.selected : transparent;
+    Text {
+        x: 10px;
+        text: root.text;
+        font-size: 13px;
+        color: root.danger ? Theme.danger : Theme.text;
+        vertical-alignment: center;
+        height: parent.height;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 // Dispara la ventana flotante de grabación de atajo desde una fila de tabla.
 component HotkeyRowTrigger inherits Rectangle {
     in property <[string]> keys;
@@ -1357,6 +1386,8 @@ export component Settings inherits Window {
     in property <[ItemSetting]> tool-commands;
     callback open-tool(int);
     callback tool-set-active(bool);
+    callback tool-uninstall();
+    callback tool-open-store();
 
     public function go(page: int) {
         root.close-hotkey-modal();
@@ -1554,13 +1585,17 @@ export component Settings inherits Window {
                         width: parent.width;
                         spacing: 2px;
                         alignment: start;
-                        for nav[i] in root.tools: NavItem {
-                            title: nav.name;
-                            glyph: nav.glyph;
-                            dimmed: !nav.active;
-                            selected: root.search == "" && root.page == 10 + i;
-                            clicked => {
-                                root.go(10 + i);
+                        // Las de la Tienda sin instalar no se ven; siguen en la
+                        // lista para que cada página tenga su número.
+                        for nav[i] in root.tools: VerticalLayout {
+                            if nav.installed: NavItem {
+                                title: nav.name;
+                                glyph: nav.glyph;
+                                dimmed: !nav.active;
+                                selected: root.search == "" && root.page == 10 + i;
+                                clicked => {
+                                    root.go(10 + i);
+                                }
                             }
                         }
                     }
@@ -1631,8 +1666,63 @@ export component Settings inherits Window {
                             }
                         }
                     }
-                    // Prendida o apagada.
-                    if root.search == "" && root.page >= 10 && !root.tool.core: VerticalLayout {
+                    // Menú ⋯: ver en la Tienda y desinstalar.
+                    if root.search == "" && root.page >= 10 && root.tool.store: VerticalLayout {
+                        alignment: center;
+                        more-btn := Rectangle {
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 8px;
+                            background: more-ta.has-hover || more-ta.pressed ? Theme.soft : transparent;
+                            Image {
+                                source: @image-url("icons/more.svg");
+                                width: 17px;
+                                height: 17px;
+                                colorize: Theme.dim;
+                            }
+                            more-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    tool-menu.show();
+                                }
+                            }
+                            tool-menu := PopupWindow {
+                                x: parent.width - 190px;
+                                y: parent.height + 6px;
+                                width: 190px;
+                                height: 80px;
+                                Rectangle {
+                                    background: Theme.background;
+                                    border-radius: 10px;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    drop-shadow-blur: 18px;
+                                    drop-shadow-offset-y: 6px;
+                                    drop-shadow-color: Theme.shadow-panel;
+                                    VerticalLayout {
+                                        padding: 5px;
+                                        spacing: 2px;
+                                        MenuRow {
+                                            text: "Ver en la Tienda";
+                                            clicked => {
+                                                root.tool-open-store();
+                                            }
+                                        }
+                                        MenuRow {
+                                            text: "Desinstalar";
+                                            danger: true;
+                                            clicked => {
+                                                root.tool-uninstall();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // Prendida o apagada (las incluidas; las de la Tienda se
+                    // desinstalan con el menú ⋯).
+                    if root.search == "" && root.page >= 10 && !root.tool.core && !root.tool.store: VerticalLayout {
                         alignment: center;
                         Toggle {
                             checked: root.tool.active;

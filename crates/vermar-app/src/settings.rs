@@ -1426,6 +1426,31 @@ fn wire(window: &Settings) {
             show_status(&format!("No se pudo guardar: {e}"), true);
         }
     });
+    let weak = window.as_weak();
+    window.on_tool_uninstall(move || {
+        let Some(i) = CURRENT_TOOL.with(|c| c.get()) else {
+            return;
+        };
+        crate::store::set_installed(i, false);
+        // Ya no está en el menú: se vuelve a General.
+        if let Some(window) = weak.upgrade() {
+            window.invoke_go(0);
+        }
+        if let Some(tool) = crate::tools::TOOLS.get(i) {
+            show_status(
+                &format!(
+                    "{} se desinstaló. Puedes volver a instalarla desde la Tienda.",
+                    tool.name
+                ),
+                false,
+            );
+        }
+    });
+    window.on_tool_open_store(|| {
+        if let Some(i) = CURRENT_TOOL.with(|c| c.get()) {
+            crate::open_store_page(i);
+        }
+    });
     window.on_deepl_save(|key| deepl_save(key.to_string()));
     window.on_deepl_remove(|| {
         crate::secret::remove(DEEPL);
@@ -1785,6 +1810,7 @@ fn refresh_tools(window: &Settings, cfg: &config::Config) {
             id: t.id.into(),
             name: t.name.into(),
             glyph: t.glyph.into(),
+            installed: t.store.is_none() || is_active(cfg, t.id),
             active: is_active(cfg, t.id),
         })
         .collect();
@@ -1798,6 +1824,7 @@ fn refresh_tools(window: &Settings, cfg: &config::Config) {
         glyph: tool.glyph.into(),
         active: is_active(cfg, tool.id),
         core: tool.core,
+        store: tool.store.is_some(),
     });
 }
 

@@ -253,6 +253,7 @@ fn refresh(window: &WelcomeWindow) {
             id: t.id.into(),
             name: t.name.into(),
             glyph: t.glyph.into(),
+            installed: t.store.is_none() || tools::is_active(&cfg, t.id),
             active: tools::is_active(&cfg, t.id),
         })
         .collect();
