@@ -596,7 +596,7 @@ struct Inner {
     /// Llegó algo nuevo (catálogo o una vista previa): el launcher redibuja.
     changed: AtomicBool,
     /// Aviso para la barra de abajo (p. ej. al terminar una descarga).
-    notice: Mutex<Option<String>>,
+    notice: Mutex<Option<Result<String, String>>>,
     dark: AtomicBool,
     jobs: Mutex<Sender<Job>>,
     dir: Option<PathBuf>,
@@ -671,7 +671,7 @@ impl FontsControl {
     }
 
     /// El aviso pendiente (p. ej. "Roboto quedó en Descargas"), si hay.
-    pub fn take_notice(&self) -> Option<String> {
+    pub fn take_notice(&self) -> Option<Result<String, String>> {
         Inner::lock(&self.inner.notice).take()
     }
 
@@ -1052,9 +1052,9 @@ fn work(rx: Arc<Mutex<Receiver<Job>>>, inner: Arc<Inner>) {
                 let notice = match download_family(&font) {
                     Ok(dir) => {
                         let _ = std::process::Command::new("explorer").arg(&dir).spawn();
-                        format!("«{}» quedó en Descargas", font.family)
+                        Ok(format!("«{}» quedó en Descargas", font.family))
                     }
-                    Err(e) => format!("No se pudo bajar «{}»: {e}", font.family),
+                    Err(e) => Err(format!("No se pudo bajar «{}»: {e}", font.family)),
                 };
                 *Inner::lock(&inner.notice) = Some(notice);
             }

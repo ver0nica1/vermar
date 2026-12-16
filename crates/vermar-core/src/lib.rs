@@ -108,6 +108,8 @@ pub struct ResultItem {
     /// Etiqueta a la derecha pintada de un color (`0xRRGGBB`), como las de
     /// Raycast (p. ej. el código en "Nombres de colores").
     pub tag: Option<(String, u32)>,
+    /// Texto atenuado (los renglones de la letra que ya pasaron).
+    pub dim: bool,
 }
 
 impl ResultItem {
@@ -128,6 +130,7 @@ impl ResultItem {
             section: Cow::Borrowed(""),
             accessory: String::new(),
             round_icon: false,
+            dim: false,
             tag: None,
         }
     }
@@ -144,6 +147,11 @@ impl ResultItem {
 
     pub fn tag(mut self, text: impl Into<String>, rgb: u32) -> Self {
         self.tag = Some((text.into(), rgb));
+        self
+    }
+
+    pub fn dim(mut self, dim: bool) -> Self {
+        self.dim = dim;
         self
     }
 
@@ -268,6 +276,14 @@ pub enum Outcome {
     /// Como `Message`, pero además vuelve a buscar (p. ej. después de cerrar
     /// una app, para que salga de la lista).
     Refresh(String),
+    /// Como `Message`, pero de atención: no se hizo, o falta confirmar ("Enter
+    /// otra vez para forzar el cierre"). Sale en amarillo.
+    Warn(String),
+    /// `Warn`, y además vuelve a buscar.
+    WarnRefresh(String),
+    /// Va en camino ("Agregando a…"): gira hasta que el proveedor avise cómo
+    /// salió.
+    Working(String),
     /// Ocultar la ventana y pegar (Ctrl+V) en la ventana anterior. El
     /// proveedor ya dejó lo que hay que pegar en el portapapeles.
     Paste,

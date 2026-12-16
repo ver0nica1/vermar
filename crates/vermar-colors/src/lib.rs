@@ -1711,7 +1711,7 @@ impl Provider for ColorsProvider {
                     return Ok(Outcome::Message(String::new()));
                 };
                 if name.is_empty() && self.history.get().title(rgb).is_none() {
-                    return Ok(Outcome::Message(
+                    return Ok(Outcome::Warn(
                         "Escribe el nombre y presiona Enter".into(),
                     ));
                 }

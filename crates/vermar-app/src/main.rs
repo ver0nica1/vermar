@@ -106,6 +106,10 @@ struct App {
     picker: vermar_colors::ColorsControl,
     /// Carátula ya cargada: (ruta, imagen), para no leerla en cada tic.
     media_art: RefCell<Option<(std::path::PathBuf, slint::Image)>>,
+    /// Las fotos de las playlists de "Ahora suena", ya achicadas.
+    media_tags: RefCell<Vec<(String, slint::Image)>>,
+    /// El aviso de abajo que se ve (cada uno tiene su número).
+    toast_id: Cell<u64>,
     /// Opacidad final (0–255), de `opacity` en config.toml.
     opacity: Cell<u8>,
     /// Lo que dice config.toml ahora (se actualiza en vivo, ver live.rs).
@@ -472,6 +476,8 @@ fn main() {
         spotify: spotify_control,
         picker: colors_control,
         media_art: RefCell::new(None),
+        media_tags: RefCell::new(Vec::new()),
+        toast_id: Cell::new(0),
         opacity: Cell::new((config.opacity * 255.0).round() as u8),
         config: RefCell::new(config.clone()),
         config_file,
@@ -959,6 +965,7 @@ fn show(app: &App, pressed_at: Option<Instant>) {
 
 fn hide(app: &App) {
     *app.visible.borrow_mut() = false;
+    clear_toast(app);
     if app.ui.get_detail_open() {
         app.ui.set_detail_open(false);
         store::detail_closed();
@@ -1356,13 +1363,16 @@ fn wire_callbacks(app: &Rc<App>) {
     });
 
     let a = app.clone();
+    app.ui.on_toast_dismiss(move || clear_toast(&a));
+
+    let a = app.clone();
     app.ui.on_media_command(move |cmd| {
         let np = a.spotify.now();
         match cmd.as_str() {
             "copy" => {
                 let song = np.song();
                 if !song.is_empty() && vermar_clipboard::set_text(&song).is_ok() {
-                    a.ui.set_hint(format!("Copiado: {song}").into());
+                    toast(&a, Toast::Success, format!("Se copió «{song}»"));
                 }
             }
             "open" => {
@@ -1459,7 +1469,7 @@ fn run_menu(app: &App, index: i32) {
         _ => Ok(()),
     };
     if let Err(e) = result {
-        app.ui.set_hint(format!("Error: {e}").into());
+        toast(app, Toast::Failure, e);
     }
 }
 
@@ -1494,6 +1504,96 @@ pub fn open_store_page(index: usize) {
     };
     handle_outcome(&app, Ok(Outcome::SetQuery("tienda ".into())));
     store::show_details(index);
+}
+
+/// Los avisos de la barra de abajo, como los de Raycast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Toast {
+    /// Salió bien: un punto verde.
+    Success,
+    /// Va en camino: un anillo que gira, hasta que llegue otro aviso.
+    Working,
+    /// Atención (amarillo): no se hizo, o falta confirmar.
+    Warning,
+    /// Falló (rojo).
+    Failure,
+}
+
+/// Muestra un aviso abajo; se quita solo en unos segundos.
+pub(crate) fn toast(app: &App, kind: Toast, text: impl Into<String>) {
+    let text: String = text.into();
+    let mut letters = text.chars();
+    let Some(first) = letters.next() else {
+        return;
+    };
+    let text: String = first.to_uppercase().chain(letters).collect();
+    // Si venía girando, el color entra poco a poco (va antes que el tipo: la
+    // animación se decide con este valor).
+    let working = app.ui.get_toast_on() && app.ui.get_toast_kind() == "pending";
+    app.ui.set_toast_morph(working && kind != Toast::Working);
+    let (name, seconds) = match kind {
+        Toast::Success => ("success", 3),
+        Toast::Working => ("pending", 60),
+        Toast::Warning => ("warning", 4),
+        Toast::Failure => ("failure", 6),
+    };
+    app.ui.set_toast_kind(name.into());
+    app.ui.set_toast_text(text.into());
+    app.ui.set_toast_on(true);
+    let id = app.toast_id.get() + 1;
+    app.toast_id.set(id);
+    if kind == Toast::Working {
+        watch_toast(id);
+    }
+    slint::Timer::single_shot(Duration::from_secs(seconds), move || {
+        if let Some(app) = APP.with(|a| a.borrow().clone())
+            && app.toast_id.get() == id
+        {
+            clear_toast(&app);
+        }
+    });
+}
+
+/// `Ok`: salió bien; `Err`: falló.
+pub(crate) fn toast_result(app: &App, result: Result<String, String>) {
+    match result {
+        Ok(text) => toast(app, Toast::Success, text),
+        Err(text) => toast(app, Toast::Failure, text),
+    }
+}
+
+fn clear_toast(app: &App) {
+    app.toast_id.set(app.toast_id.get() + 1);
+    app.ui.set_toast_on(false);
+}
+
+/// Mientras el aviso `id` gira, mira si ya se sabe cómo salió (aunque hayas
+/// pasado a otra vista).
+fn watch_toast(id: u64) {
+    slint::Timer::single_shot(Duration::from_millis(100), move || {
+        let Some(app) = APP.with(|a| a.borrow().clone()) else {
+            return;
+        };
+        if app.toast_id.get() == id {
+            take_notices(&app);
+            if app.toast_id.get() == id {
+                watch_toast(id);
+            }
+        }
+    });
+}
+
+/// Cómo salió lo que se hizo en segundo plano (Spotify, bajar una fuente).
+fn take_notices(app: &App) {
+    match app.spotify.take_notice() {
+        Some(Ok(Outcome::Warn(text))) => toast(app, Toast::Warning, text),
+        Some(Ok(Outcome::Message(text))) => toast(app, Toast::Success, text),
+        Some(Err(text)) => toast(app, Toast::Failure, text),
+        _ => {}
+    }
+    if let Some(result) = app.fonts.take_notice() {
+        toast_result(app, result);
+    }
 }
 
 /// Qué hacer después de ejecutar un resultado (desde la lista o un atajo).
@@ -1535,7 +1635,19 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             if !*app.visible.borrow() {
                 show(app, None);
             }
-            app.ui.set_hint(msg.into())
+            app.ui.set_hint(SharedString::new());
+            toast(app, Toast::Success, msg);
+        }
+        Ok(kind @ (Outcome::Warn(_) | Outcome::Working(_))) => {
+            if !*app.visible.borrow() {
+                show(app, None);
+            }
+            app.ui.set_hint(SharedString::new());
+            match kind {
+                Outcome::Working(msg) => toast(app, Toast::Working, msg),
+                Outcome::Warn(msg) => toast(app, Toast::Warning, msg),
+                _ => {}
+            }
         }
         Ok(Outcome::Confirm(c)) => {
             // Desde un atajo con la ventana oculta: se muestra para preguntar.
@@ -1549,7 +1661,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             app.ui.set_confirm_icon(c.icon.into());
             app.ui.invoke_open_confirm();
         }
-        Ok(Outcome::Refresh(msg)) => {
+        Ok(outcome @ (Outcome::Refresh(_) | Outcome::WarnRefresh(_))) => {
             if !*app.visible.borrow() {
                 show(app, None);
             }
@@ -1557,7 +1669,12 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             // La misma fila sigue elegida aunque se haya movido (p. ej. un
             // color que se sube en Favoritos).
             refresh_keeping_selection(app);
-            app.ui.set_hint(msg.into());
+            app.ui.set_hint(SharedString::new());
+            match outcome {
+                Outcome::Refresh(msg) => toast(app, Toast::Success, msg),
+                Outcome::WarnRefresh(msg) => toast(app, Toast::Warning, msg),
+                _ => {}
+            }
             // Las apps a las que se les pidió cerrarse tardan un poco: se
             // vuelve a mirar en un momento, si la búsqueda sigue igual.
             slint::Timer::single_shot(Duration::from_millis(1500), move || {
@@ -1571,7 +1688,8 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
         }
         Err(e) => {
             if *app.visible.borrow() {
-                app.ui.set_hint(format!("Error: {e}").into());
+                app.ui.set_hint(SharedString::new());
+                toast(app, Toast::Failure, e);
             } else {
                 tray::notify("Vermar", &e);
             }
@@ -1712,9 +1830,9 @@ fn run_logo_action(app: &App, logo: &vermar_svgl::LogoCell, action: usize) {
                 let text = app.ui.get_query();
                 refresh_results(app, &text);
             }
-            app.ui.set_hint(message.into());
+            toast(app, Toast::Success, message);
         }
-        Err(e) => app.ui.set_hint(format!("Error: {e}").into()),
+        Err(e) => toast(app, Toast::Failure, e),
     }
 }
 
@@ -1861,9 +1979,14 @@ fn run_font_action(app: &App, family: &str, action: usize) {
                 let text = app.ui.get_query();
                 refresh_results(app, &text);
             }
-            app.ui.set_hint(message.into());
+            // Bajar una fuente tarda: gira hasta que avise.
+            let kind = match kind {
+                FontAction::Download => Toast::Working,
+                _ => Toast::Success,
+            };
+            toast(app, kind, message);
         }
-        Err(e) => app.ui.set_hint(format!("Error: {e}").into()),
+        Err(e) => toast(app, Toast::Failure, e),
     }
 }
 
@@ -1920,6 +2043,7 @@ fn set_spotify_view(app: &App, view: Option<vermar_media::View>) {
         return;
     };
     view.set_filter(0);
+    app.spotify.open_view(view);
     app.ui.set_view_placeholder(view.placeholder().into());
     app.ui.set_view_title(view.title().into());
     app.ui.set_view_glyph("music".into());
@@ -2163,9 +2287,14 @@ fn update_collapsed(app: &App) {
 }
 
 fn refresh_results_inner(app: &App, text: &str) {
-    // "Buscar" y "Tu biblioteca" de Spotify escriben su prefijo: se entra a
-    // la vista y en la barra queda solo lo que se busca.
-    if let Some((view, rest)) = vermar_media::view_of(text.trim_start()) {
+    // Los comandos de Spotify escriben el prefijo de su vista (y `sp ` es
+    // "Ahora suena"): se entra a ella y en la barra queda solo lo que se busca.
+    // Ya en una vista, escribir "sp " es parte de lo que se busca.
+    if tools::is_active(&app.config.borrow(), "spotify")
+        && app.colors_view.get().is_none()
+        && let Some((view, rest)) = vermar_media::view_of(text.trim_start())
+        && (app.spotify_view.get().is_none() || view != vermar_media::View::Now)
+    {
         set_spotify_view(app, Some(view));
         let rest = rest.to_string();
         app.ui
@@ -2202,11 +2331,11 @@ fn refresh_results_inner(app: &App, text: &str) {
         return;
     }
     if let Some(view) = app.spotify_view.get() {
-        let filter = view.filter();
-        let (label, icon) = view.filters()[filter];
-        app.ui.set_emoji_category(filter as i32);
-        app.ui.set_emoji_category_label(label.into());
-        app.ui.set_emoji_category_icon(icon.into());
+        if let Some((label, icon)) = view.filters().get(view.filter()) {
+            app.ui.set_emoji_category(view.filter() as i32);
+            app.ui.set_emoji_category_label((*label).into());
+            app.ui.set_emoji_category_icon((*icon).into());
+        }
         if app.ui.get_store_mode() {
             app.ui.set_store_mode(false);
         }
@@ -2430,6 +2559,7 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
                 action: engine::label_of(r).to_string(),
                 accessory: r.accessory.clone(),
                 round: r.round_icon,
+                dim: r.dim,
                 category: store::category_icon_of(&r.key),
                 // Ctrl+1..9 para los primeros nueve (contando la tarjeta);
                 // en la búsqueda de Spotify no (ahí va la duración).
@@ -2683,7 +2813,6 @@ fn media_card(app: &App, item: &vermar_core::ResultItem) -> MediaCard {
         repeat_active: np.repeat.is_some_and(|r| r != vermar_media::Repeat::Off),
         repeat_track: np.repeat == Some(vermar_media::Repeat::Track),
         repeat_label: np.repeat.map(|r| r.label()).unwrap_or("").into(),
-        playlist_name: np.playlist.as_deref().unwrap_or("").into(),
         action: engine::label_of(item).into(),
         ..Default::default()
     };
@@ -2702,15 +2831,82 @@ fn media_card(app: &App, item: &vermar_core::ResultItem) -> MediaCard {
             card.has_art = true;
         }
     }
-    if let Some(path) = np.playlist_art.as_ref().filter(|_| np.running)
-        && let Ok(image) = slint::Image::load_from_path(path)
-    {
-        let side = (18.0 * scale).round() as u32;
-        card.playlist_art = imgscale::fit(&image, side, side, true);
-        card.has_playlist_art = true;
+    if np.running && !np.title.is_empty() {
+        media_account(app, &np, &mut card, scale);
     }
     set_media_progress(&mut card, &np);
     card
+}
+
+/// Lo que dice la cuenta en la tarjeta: si te gusta la canción y en cuáles
+/// de tus playlists está.
+fn media_account(app: &App, np: &vermar_media::NowPlaying, card: &mut MediaCard, scale: f32) {
+    let connected = matches!(app.spotify.auth_status(), vermar_media::AuthStatus::Connected(_));
+    let about = app.spotify.about(np);
+    // Primero la playlist que está sonando, aunque no sea tuya.
+    let mut tags: Vec<(String, Option<String>)> = Vec::new();
+    if let Some(name) = &np.playlist {
+        let art = np.playlist_art.as_ref().map(|p| p.to_string_lossy().into_owned());
+        tags.push((name.clone(), art));
+    }
+    let checking = about.as_ref().is_none_or(|a| a.checking);
+    let liked = about.as_ref().and_then(|a| a.liked);
+    for tag in about.map(|a| a.playlists).unwrap_or_default() {
+        if !tags.iter().any(|(name, _)| *name == tag.0) {
+            tags.push(tag);
+        }
+    }
+    if connected {
+        card.liked = match liked {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None if checking => "checking",
+            None => "unknown",
+        }
+        .into();
+        card.playlists_note = match (checking, liked) {
+            (true, _) => "Revisando…",
+            (false, Some(_)) => "Ninguna",
+            _ => "No se sabe",
+        }
+        .into();
+    }
+    // Se reparten en renglones según lo que ocupa cada una, más o menos.
+    const WIDTH: f32 = 250.0;
+    let side = (18.0 * scale).round() as u32;
+    let mut cache = app.media_tags.borrow_mut();
+    let mut lines: Vec<Vec<PlaylistTag>> = Vec::new();
+    let mut used = WIDTH;
+    for (name, path) in tags {
+        let width = (name.chars().count() as f32 * 6.8 + 44.0).min(240.0);
+        if used + width > WIDTH {
+            lines.push(Vec::new());
+            used = 0.0;
+        }
+        used += width;
+        let mut tag = PlaylistTag { name: name.into(), ..Default::default() };
+        if let Some(path) = path {
+            let key = format!("{side}:{path}");
+            if !cache.iter().any(|(k, _)| *k == key)
+                && let Ok(image) = slint::Image::load_from_path(std::path::Path::new(&path))
+            {
+                if cache.len() >= 24 {
+                    cache.remove(0);
+                }
+                cache.push((key.clone(), imgscale::fit(&image, side, side, true)));
+            }
+            if let Some((_, image)) = cache.iter().find(|(k, _)| *k == key) {
+                tag.art = image.clone();
+                tag.has_art = true;
+            }
+        }
+        if let Some(line) = lines.last_mut() {
+            line.push(tag);
+        }
+    }
+    let lines: Vec<ModelRc<PlaylistTag>> =
+        lines.into_iter().map(|l| ModelRc::new(VecModel::from(l))).collect();
+    card.playlists = ModelRc::new(VecModel::from(lines));
 }
 
 /// Barra y tiempos de la tarjeta según la posición de ahora.
@@ -2764,12 +2960,20 @@ fn update_live(app: &App, live: Live) {
             if slow {
                 app.spotify.refresh();
             }
-            if app.spotify.take_changed() && !app.ui.get_actions_open() && !app.ui.get_menu_open() {
+            // Con el panel de acciones o el menú abiertos no se toca la lista:
+            // se pone al día al cerrarlos.
+            let free = !app.ui.get_actions_open() && !app.ui.get_menu_open();
+            let lyrics = app.spotify_view.get() == Some(vermar_media::View::Lyrics);
+            take_notices(&app);
+            if free && (app.spotify.take_changed() || (lyrics && app.spotify.lyric_moved())) {
                 refresh_keeping_selection(&app);
             } else if slow && app.ui.get_has_card() && app.ui.get_card_kind() == "media" {
                 let mut card = app.ui.get_media();
                 set_media_progress(&mut card, &app.spotify.now());
                 app.ui.set_media(card);
+            }
+            if free && lyrics {
+                follow_lyrics(&app);
             }
             return;
         }
@@ -2795,9 +2999,7 @@ fn update_live(app: &App, live: Live) {
                     app.emoji_model.refresh_images();
                 }
             }
-            if let Some(notice) = app.fonts.take_notice() {
-                app.ui.set_hint(notice.into());
-            }
+            take_notices(&app);
             return;
         }
         // Con el panel de acciones o el menú abiertos no se toca la lista.
@@ -2805,6 +3007,23 @@ fn update_live(app: &App, live: Live) {
             refresh_keeping_selection(&app);
         }
     });
+}
+
+/// La letra sigue a la canción: el renglón que suena queda elegido y en el
+/// centro, hasta que muevas la selección.
+fn follow_lyrics(app: &App) {
+    let engine = app.engine.borrow();
+    let results = engine.results();
+    let selected = results.get(app.ui.get_selected().max(0) as usize);
+    let Some(key) = app.spotify.follow_lyrics(selected.map(|r| r.key.as_str())) else {
+        return;
+    };
+    let index = results.iter().position(|r| r.key == key);
+    drop(engine);
+    if let Some(index) = index {
+        app.ui.set_selected(index as i32);
+        app.ui.invoke_center_selected();
+    }
 }
 
 /// Vuelve a buscar lo mismo, sin perder la fila seleccionada (si sigue en la
@@ -2926,6 +3145,12 @@ fn action_style(label: &str, index: usize) -> (&'static str, u8, bool) {
     }
     // Spotify: un ícono que dice qué hace cada acción y grupos como en
     // Raycast (me gusta · canciones · radio/playlist/dispositivo · …).
+    if lower.contains("seguir la letra") {
+        return ("text", 13, false);
+    }
+    if lower.contains("en internet") {
+        return ("web", 2, false);
+    }
     if lower.contains("ya no me gusta") {
         return ("heart-off", 11, false);
     }

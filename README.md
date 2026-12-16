@@ -183,22 +183,31 @@ La **Tienda** se abre con `tienda ` (o `store `, o buscando "Tienda"):
 
 ### Spotify
 
-Como "Spotify Player" de Raycast, pero sin cuenta de desarrollador ni clave: usa el control
-multimedia de Windows (el de la ventanita del volumen) **dirigido solo a la sesión de
-Spotify**, así no pausa un video del navegador. Funciona con la app de escritorio (la del
-sitio de Spotify o la de la Tienda) y no necesita internet.
+Como "Spotify Player" de Raycast. Lo básico no pide cuenta ni clave: usa el control multimedia de
+Windows (el de la ventanita del volumen) **dirigido solo a la sesión de Spotify**, así no pausa
+un video del navegador. Funciona con la app de escritorio (la del sitio de Spotify o la de la
+Tienda).
 
-- `sp ` muestra la tarjeta **Ahora suena** y los controles. Mientras se ve, se vuelve a leer
-  Spotify cada medio segundo: si cambia la canción o la pausas desde otro lado, se actualiza.
-- Los comandos **Spotify: reproducir o pausar**, **Spotify: siguiente canción**, **Spotify:
-  canción anterior** y **Spotify: ahora suena** salen en la búsqueda normal; dales un atajo en
-  Ajustes → Comandos y scripts. Con Spotify cerrado, reproducir lo abre.
-- Aleatorio y repetir aparecen solo si Spotify los informa a Windows.
-- Las carátulas quedan en `%LOCALAPPDATA%\vermar\spotify` (las 8 últimas).
+Cada comando abre su propia vista, con flecha para volver:
 
-Lo que necesitaría la API web de Spotify (con una cuenta de desarrollador y conectar tu
-cuenta): ver los resultados de búsqueda dentro del launcher, "me gusta", agregar a una lista,
-tu biblioteca o elegir el dispositivo. Por eso `sp texto` abre la búsqueda en la app.
+- **Ahora suena** (`sp `): la portada, los datos de la canción, si te gusta, en cuáles de tus
+  playlists está y los controles. Se actualiza sola. Al escribir ahí se busca en Spotify;
+  `vol 40` pone el volumen.
+- **Buscar** y **Tu biblioteca**: con filtros arriba (canciones, artistas, álbumes…).
+- **Cola de reproducción**: lo que suena y lo que viene. Enter en una canción salta hasta ella sin
+  perder el resto de la cola.
+- **Letra**: marca el renglón que va y sigue la canción; Enter salta a ese momento. Si mueves la
+  selección deja de seguirla (`Ctrl+Shift+A` la vuelve a seguir). Viene de LRCLIB, sin cuenta.
+- **Elegir dispositivo**: Enter pasa la música a otro.
+- **Agregar a una playlist**: con un visto en las que ya tienen la canción; Enter la agrega, y si
+  ya está solo te avisa. **Quitar de una playlist** muestra solo las que la tienen.
+
+También hay comandos para reproducir o pausar, siguiente, anterior, aleatorio, repetir, volumen,
+me gusta… (dales un atajo en Ajustes → Comandos y scripts).
+
+Buscar, la biblioteca, la cola, los dispositivos, las playlists y "me gusta" necesitan conectar tu
+cuenta en Ajustes → Spotify. Reproducir algo de una lista, la cola y los dispositivos son solo para
+Premium (así lo pide Spotify). Las carátulas quedan en `%LOCALAPPDATA%\vermar\spotify`.
 
 ### Notas
 

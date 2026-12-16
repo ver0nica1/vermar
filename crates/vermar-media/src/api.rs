@@ -1,7 +1,10 @@
 //! Los comandos de Spotify que necesitan la cuenta conectada (la API web):
 //! me gusta, agregar o quitar de una playlist, buscar, tu biblioteca, la
-//! cola, los dispositivos y reproducir algo. Y la letra de la canción, que
-//! viene de LRCLIB (lrclib.net, gratis y sin cuenta).
+//! cola, los dispositivos y reproducir algo.
+//!
+//! Desde febrero de 2026 Spotify solo acepta, para guardar y quitar,
+//! `/me/library` y `/playlists/{id}/items` (antes `/me/tracks` y
+//! `/playlists/{id}/tracks`, que ahora responden "Forbidden").
 //!
 //! Cada llamada crea su cliente y lee los tokens guardados; sin cuenta
 //! conectada no sale ninguna petición.
@@ -60,10 +63,12 @@ pub struct Entry {
     pub url: String,
     /// La carátula más pequeña (para descargar y mostrar en la fila).
     pub image: Option<String>,
-    /// Dispositivo: ¿es el activo? Playlist: ¿se puede editar?
+    /// Dispositivo: ¿es el activo? Cola: ¿es lo que suena?
     pub flag: bool,
     /// Lo que va a la derecha: la duración de una canción o un episodio.
     pub detail: String,
+    /// Playlist: su versión (cambia cuando cambian sus canciones).
+    pub snapshot: String,
 }
 
 /// La canción que suena según la cuenta.
@@ -211,37 +216,67 @@ impl Api {
     /// Me gusta (la guarda en "Tus me gusta"). Devuelve el título.
     pub fn like(&self) -> Result<String, ApiError> {
         let t = self.current_or_err()?;
-        self.call(Method::Put, &format!("/me/tracks?ids={}", t.id), None)?;
+        self.call(Method::Put, &library_path(&t.uri), None)?;
         Ok(t.title)
     }
 
     /// Ya no me gusta (la quita de "Tus me gusta"). Devuelve el título.
     pub fn unlike(&self) -> Result<String, ApiError> {
         let t = self.current_or_err()?;
-        self.call(Method::Delete, &format!("/me/tracks?ids={}", t.id), None)?;
+        self.call(Method::Delete, &library_path(&t.uri), None)?;
         Ok(t.title)
     }
 
-    /// La canción que suena a la playlist `id`. Devuelve el título.
-    pub fn add_current_to_playlist(&self, playlist: &str) -> Result<String, ApiError> {
-        let t = self.current_or_err()?;
-        self.call(
-            Method::Post,
-            &format!("/playlists/{playlist}/tracks"),
-            Some(json!({ "uris": [t.uri] })),
-        )?;
-        Ok(t.title)
+    /// Agrega `uri` a la playlist. Devuelve su versión nueva.
+    pub fn add_to_playlist(&self, playlist: &str, uri: &str) -> Result<String, ApiError> {
+        let body = json!({ "uris": [uri] });
+        let json = self.call(Method::Post, &format!("/playlists/{playlist}/items"), Some(body))?;
+        Ok(snapshot(json.as_ref()))
     }
 
-    /// Quita la canción que suena de la playlist `id`. Devuelve el título.
-    pub fn remove_current_from_playlist(&self, playlist: &str) -> Result<String, ApiError> {
-        let t = self.current_or_err()?;
-        self.call(
-            Method::Delete,
-            &format!("/playlists/{playlist}/tracks"),
-            Some(json!({ "tracks": [{ "uri": t.uri }] })),
-        )?;
-        Ok(t.title)
+    /// Quita `uri` de la playlist (todas las veces que esté). Devuelve su
+    /// versión nueva.
+    pub fn remove_from_playlist(&self, playlist: &str, uri: &str) -> Result<String, ApiError> {
+        let body = json!({ "items": [{ "uri": uri }] });
+        let json = self.call(Method::Delete, &format!("/playlists/{playlist}/items"), Some(body))?;
+        Ok(snapshot(json.as_ref()))
+    }
+
+    /// Los `spotify:track:…` de una playlist, de a 100. Para antes si
+    /// `stop` dice que sí (`Ok(None)`).
+    pub fn playlist_uris(
+        &self,
+        playlist: &str,
+        stop: impl Fn() -> bool,
+    ) -> Result<Option<Vec<String>>, ApiError> {
+        let mut uris = Vec::new();
+        for page in 0.. {
+            if stop() {
+                return Ok(None);
+            }
+            let json = self.get(&format!(
+                "/playlists/{playlist}/items?limit=100&offset={}&fields=items(item(uri)),next",
+                page * 100
+            ))?;
+            let items = json["items"].as_array().cloned().unwrap_or_default();
+            uris.extend(items.iter().filter_map(|i| i["item"]["uri"].as_str().map(str::to_string)));
+            if json["next"].is_null() || items.is_empty() {
+                break;
+            }
+        }
+        Ok(Some(uris))
+    }
+
+    /// Pausa o sigue, esté donde esté sonando (solo Premium).
+    pub fn toggle_playback(&self) -> Result<(), ApiError> {
+        let playing = self.get("/me/player")?["is_playing"].as_bool() == Some(true);
+        let path = if playing { "/me/player/pause" } else { "/me/player/play" };
+        self.call(Method::Put, path, None).map(|_| ())
+    }
+
+    /// Salta a la siguiente (solo Premium).
+    pub fn skip_next(&self) -> Result<(), ApiError> {
+        self.call(Method::Post, "/me/player/next", None).map(|_| ())
     }
 
     /// Ir a una posición (solo Premium; se usa si Windows no pudo).
@@ -291,49 +326,6 @@ impl Api {
         Ok(out)
     }
 
-    /// Tu biblioteca: Tus me gusta, tus playlists, álbumes guardados y los
-    /// artistas que sigues.
-    pub fn library(&self) -> Result<Vec<Entry>, ApiError> {
-        let mut out = vec![Entry {
-            kind: "liked".into(),
-            title: "Tus me gusta".into(),
-            subtitle: "Canciones que te gustan".into(),
-            uri: String::new(),
-            url: "https://open.spotify.com/collection/tracks".into(),
-            image: None,
-            flag: false,
-            detail: String::new(),
-        }];
-        let playlists = self.get("/me/playlists?limit=50")?;
-        out.extend(
-            playlists["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|i| !i.is_null())
-                .map(|i| entry(i, "playlist")),
-        );
-        if let Ok(albums) = self.get("/me/albums?limit=30") {
-            out.extend(
-                albums["items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|i| entry(&i["album"], "album")),
-            );
-        }
-        if let Ok(artists) = self.get("/me/following?type=artist&limit=30") {
-            out.extend(
-                artists["artists"]["items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|i| entry(i, "artist")),
-            );
-        }
-        Ok(out)
-    }
-
     /// Tu biblioteca completa, como en Raycast y en este orden: Tus me gusta
     /// (como playlist), tus playlists, álbumes, artistas, las canciones que
     /// te gustan, podcasts y episodios guardados.
@@ -348,6 +340,7 @@ impl Api {
             url: "https://open.spotify.com/collection/tracks".into(),
             image: None,
             flag: false,
+            snapshot: String::new(),
             detail: liked
                 .as_ref()
                 .and_then(|l| l["total"].as_u64())
@@ -391,9 +384,15 @@ impl Api {
         Ok(out)
     }
 
-    /// Guarda una canción en "Tus me gusta" (por su id).
-    pub fn save_track(&self, id: &str) -> Result<(), ApiError> {
-        self.call(Method::Put, &format!("/me/tracks?ids={id}"), None).map(|_| ())
+    /// ¿Está en "Tus me gusta"?
+    pub fn saved(&self, uri: &str) -> Result<bool, ApiError> {
+        let path = format!("/me/library/contains?uris={}", web::url_encode(uri));
+        Ok(self.get(&path)?[0].as_bool() == Some(true))
+    }
+
+    /// Guarda una canción en "Tus me gusta".
+    pub fn save_track(&self, uri: &str) -> Result<(), ApiError> {
+        self.call(Method::Put, &library_path(uri), None).map(|_| ())
     }
 
     /// Pone algo en la cola, para que suene después (solo Premium).
@@ -420,11 +419,7 @@ impl Api {
                     && (i["owner"]["id"].as_str() == Some(my_id.as_str())
                         || i["collaborative"].as_bool() == Some(true))
             })
-            .map(|i| {
-                let mut e = entry(i, "playlist");
-                e.flag = true;
-                e
-            })
+            .map(|i| entry(i, "playlist"))
             .collect())
     }
 
@@ -433,7 +428,8 @@ impl Api {
         let json = self.get("/me/player/queue")?;
         let mut out = Vec::new();
         if !json["currently_playing"].is_null() {
-            let mut now = entry(&json["currently_playing"], "track");
+            let item = &json["currently_playing"];
+            let mut now = entry(item, item["type"].as_str().unwrap_or("track"));
             now.flag = true;
             out.push(now);
         }
@@ -442,6 +438,7 @@ impl Api {
                 .as_array()
                 .into_iter()
                 .flatten()
+                .filter(|i| !i.is_null())
                 .map(|i| entry(i, i["type"].as_str().unwrap_or("track"))),
         );
         Ok(out)
@@ -454,6 +451,8 @@ impl Api {
             .as_array()
             .into_iter()
             .flatten()
+            // Algunos parlantes salen en la lista pero no se dejan controlar.
+            .filter(|d| d["id"].is_string() && d["is_restricted"].as_bool() != Some(true))
             .map(|d| Entry {
                 kind: "device".into(),
                 title: d["name"].as_str().unwrap_or("Dispositivo").to_string(),
@@ -463,6 +462,7 @@ impl Api {
                 image: None,
                 flag: d["is_active"].as_bool().unwrap_or(false),
                 detail: String::new(),
+                snapshot: String::new(),
             })
             .collect())
     }
@@ -512,6 +512,14 @@ impl Api {
     pub fn thumbnail(&self, url: &str) -> Option<PathBuf> {
         thumbnail(&self.agent, &self.dir, url)
     }
+}
+
+fn library_path(uri: &str) -> String {
+    format!("/me/library?uris={}", web::url_encode(uri))
+}
+
+fn snapshot(json: Option<&Value>) -> String {
+    json.and_then(|j| j["snapshot_id"].as_str()).unwrap_or("").to_string()
 }
 
 /// "Artista 1, Artista 2".
@@ -564,6 +572,7 @@ fn entry(item: &Value, kind: &str) -> Entry {
         url: item["external_urls"]["spotify"].as_str().unwrap_or("").to_string(),
         image: smallest_image(item),
         flag: false,
+        snapshot: snapshot(Some(item)),
         detail: if kind == "playlist" {
             // Cuántas canciones tiene ("tracks" o, en la API nueva, "items").
             item["tracks"]["total"]
@@ -637,69 +646,6 @@ fn thumbnail(agent: &ureq::Agent, dir: &Path, url: &str) -> Option<PathBuf> {
 fn fnv(text: &str) -> u64 {
     text.bytes()
         .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
-}
-
-// --- Letra (LRCLIB) -------------------------------------------------------
-
-/// La letra de una canción, renglón por renglón (sin los tiempos). `Ok(vec![])`
-/// si no se encontró.
-pub fn lyrics(title: &str, artist: &str, album: &str, seconds: u64) -> Result<Vec<String>, String> {
-    let agent = web::make_agent();
-    // El artista que da Windows puede traer varios: "A, B" → se busca por "A".
-    let main_artist = artist.split([',', '&']).next().unwrap_or(artist).trim();
-    let mut url = format!(
-        "https://lrclib.net/api/get?track_name={}&artist_name={}",
-        web::url_encode(title),
-        web::url_encode(main_artist)
-    );
-    if !album.is_empty() {
-        url.push_str(&format!("&album_name={}", web::url_encode(album)));
-    }
-    if seconds > 0 {
-        url.push_str(&format!("&duration={seconds}"));
-    }
-    let fetch = |url: &str| -> Result<Option<Value>, String> {
-        let mut resp = agent
-            .get(url)
-            .header("User-Agent", "Vermar (launcher para Windows)")
-            .call()
-            .map_err(|e| format!("No se pudo buscar la letra: {e}"))?;
-        if resp.status().as_u16() == 404 {
-            return Ok(None);
-        }
-        let text = resp.body_mut().read_to_string().unwrap_or_default();
-        Ok(serde_json::from_str(&text).ok())
-    };
-    let mut found = fetch(&url)?;
-    if found.is_none() {
-        // Sin coincidencia exacta (álbum o duración distintos): la primera
-        // de la búsqueda.
-        let search = format!(
-            "https://lrclib.net/api/search?track_name={}&artist_name={}",
-            web::url_encode(title),
-            web::url_encode(main_artist)
-        );
-        found = fetch(&search)?.and_then(|v| v.as_array().and_then(|a| a.first().cloned()));
-    }
-    let Some(song) = found else {
-        return Ok(Vec::new());
-    };
-    if song["instrumental"].as_bool() == Some(true) {
-        return Ok(vec!["(Instrumental)".into()]);
-    }
-    let plain = song["plainLyrics"].as_str().map(str::to_string).or_else(|| {
-        song["syncedLyrics"].as_str().map(|s| {
-            s.lines()
-                .map(|l| l.split_once(']').map(|(_, t)| t.trim()).unwrap_or(l))
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-    });
-    Ok(plain
-        .unwrap_or_default()
-        .lines()
-        .map(|l| l.trim().to_string())
-        .collect())
 }
 
 #[cfg(test)]

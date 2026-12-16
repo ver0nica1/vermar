@@ -1,0 +1,89 @@
+import { Theme } from "common.slint";
+
+// El aviso de la barra de abajo, como el de Raycast: mientras algo va en camino
+// gira un anillo; al terminar se vuelve un punto con resplandor y su color se
+// extiende por la barra. Con el mouse encima sale una X para quitarlo.
+export component Toast inherits Rectangle {
+    in property <bool> on;
+    in property <string> text;
+    // "pending", "success", "warning" o "failure".
+    in property <string> kind;
+    // Venía girando: el color entra poco a poco. Si no, sale ya con él.
+    in property <bool> morph;
+    // Hasta dónde puede llegar el texto (después van las acciones).
+    in property <length> limit;
+    callback dismiss();
+
+    property <color> tone: root.kind == "success" ? (Theme.is-dark ? #59d499 : #00ac5d)
+        : root.kind == "warning" ? (Theme.is-dark ? #ffc531 : #f8a300)
+        : root.kind == "failure" ? (Theme.is-dark ? #ff6363 : #e5484d)
+        : Theme.dim;
+    // Cuánto color hay en la barra y cuánto se ve el punto (0 a 1).
+    property <float> glow: root.kind == "pending" ? 0 : 1;
+    property <float> dot: root.kind == "pending" ? 0 : 1;
+    animate glow { duration: root.morph ? 2s : 0ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    animate dot { duration: root.morph ? 800ms : 0ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    property <float> shown: root.on ? 1 : 0;
+    animate shown { duration: 200ms; }
+
+    // El color: más fuerte abajo a la izquierda y se pierde hacia la derecha.
+    if root.shown > 0 && root.kind != "pending": Rectangle {
+        background: @linear-gradient(20deg,
+            root.tone.with-alpha(0.20 * root.glow * root.shown) 0%,
+            root.tone.with-alpha(0.177 * root.glow * root.shown) 15%,
+            root.tone.with-alpha(0.126 * root.glow * root.shown) 34%,
+            root.tone.with-alpha(0.074 * root.glow * root.shown) 52%,
+            root.tone.with-alpha(0.018 * root.glow * root.shown) 70%,
+            root.tone.with-alpha(0.0) 78%,
+            root.tone.with-alpha(0.0) 100%);
+    }
+
+    // Al quitarse, el texto se va de una y vuelve el nombre de la vista.
+    if root.on: box := Rectangle {
+        x: 0px;
+        width: min(root.limit, label.x + label.preferred-width + 10px);
+        property <bool> close: area.has-hover;
+
+        if root.dot < 1 && !box.close: Image {
+            x: 13px;
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            opacity: root.shown * (1 - root.dot);
+            source: Theme.spinner(Math.mod(animation-tick() / 1ms, 800) / 800 * 24, Theme.scale);
+            colorize: root.tone;
+        }
+        if root.dot > 0 && !box.close: Image {
+            x: 1px;
+            y: (parent.height - self.height) / 2;
+            width: 40px;
+            height: 40px;
+            opacity: root.shown * root.dot;
+            source: @image-url("icons/toast-dot.svg");
+            colorize: root.tone;
+        }
+        if box.close: Image {
+            x: 15px;
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            source: @image-url("icons/close.svg");
+            colorize: Theme.dim;
+        }
+        label := Text {
+            x: 35px;
+            width: parent.width - self.x;
+            height: parent.height;
+            text: root.text;
+            font-size: 12px;
+            color: Theme.text;
+            opacity: root.shown;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.dismiss(); }
+        }
+    }
+}

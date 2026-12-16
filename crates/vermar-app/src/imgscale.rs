@@ -189,6 +189,35 @@ fn canonical_tile_name(name: &str) -> &'static str {
     }
 }
 
+/// El anillo que gira en los avisos: el paso `step` de 24 (una vuelta). El
+/// renderizador por software no rota imágenes, así que se dibuja cada paso (la
+/// primera vez) y se guardan los de la escala actual.
+pub fn spinner(step: i32, scale: f32) -> Image {
+    const STEPS: i32 = 24;
+    thread_local! {
+        static FRAMES: std::cell::RefCell<(u32, Vec<Option<Image>>)> =
+            const { std::cell::RefCell::new((0, Vec::new())) };
+    }
+    let side = (16.0 * scale).round().max(1.0) as u32;
+    let step = step.rem_euclid(STEPS) as usize;
+    FRAMES.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.0 != side {
+            *f = (side, vec![None; STEPS as usize]);
+        }
+        f.1[step]
+            .get_or_insert_with(|| {
+                // Un cuarto del círculo (radio 6: 37,7 de largo) sobre el anillo tenue.
+                let svg = format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.8"><circle cx="8" cy="8" r="6" stroke-opacity="0.22"/><circle cx="8" cy="8" r="6" stroke-linecap="round" stroke-dasharray="9.4 28.3" transform="rotate({} 8 8)"/></svg>"##,
+                    step as i32 * 360 / STEPS
+                );
+                render_svg_bytes(svg.as_bytes(), side).unwrap_or_default()
+            })
+            .clone()
+    })
+}
+
 /// Ícono propio estilo Apple/Raycast rasterizado con `resvg` al tamaño físico
 /// exacto (`logical × scale`), evitando el reescalado borroso de Slint software.
 pub fn tile_icon(name: &str, logical: f32, scale: f32) -> Image {

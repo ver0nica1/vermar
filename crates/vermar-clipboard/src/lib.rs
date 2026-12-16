@@ -279,7 +279,7 @@ impl Provider for ClipboardProvider {
                     Ok(Outcome::SetQuery(format!("{PREFIX} ")))
                 } else {
                     self.clear_requested = Some(Instant::now());
-                    Ok(Outcome::Message(
+                    Ok(Outcome::Warn(
                         "Elige «Borrar todo el historial» otra vez para confirmar".into(),
                     ))
                 }

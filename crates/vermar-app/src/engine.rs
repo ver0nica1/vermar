@@ -16,6 +16,8 @@ use crate::usage::Usage;
 
 /// Máximo de resultados que se muestran; más que esto nadie los mira.
 const MAX_RESULTS: usize = 50;
+/// Lo mismo, en las vistas con secciones propias.
+const MAX_VIEW: usize = 1000;
 /// Cuántas sugerencias se muestran con la barra vacía.
 const MAX_SUGGESTIONS: usize = 6;
 
@@ -217,7 +219,10 @@ impl Engine {
         // Orden descendente por puntaje. `sort_by_key` es estable: con empate
         // se respeta el orden de los proveedores.
         self.results.sort_by_key(|r| std::cmp::Reverse(r.score));
-        self.results.truncate(MAX_RESULTS);
+        // Una vista con sus propias secciones (la letra, tu biblioteca…) se ve
+        // completa.
+        let view = self.claimant.is_some() && self.results.iter().any(|r| !r.section.is_empty());
+        self.results.truncate(if view { MAX_VIEW } else { MAX_RESULTS });
         &self.results
     }
 

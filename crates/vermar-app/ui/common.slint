@@ -64,6 +64,8 @@ export global Theme {
     // Escala física activa de la ventana y rasterización 1:1 de íconos vectoriales.
     in-out property <float> scale: 0.0;
     pure callback tile-icon(string, length, float) -> image;
+    // El anillo que gira, en uno de sus 24 pasos.
+    pure callback spinner(int, float) -> image;
 
     // Logo de Vermar preparado al tamaño físico exacto para cada escala de pantalla.
     // Logos al tamaño exacto en que se dibujan (achicar uno más grande lo

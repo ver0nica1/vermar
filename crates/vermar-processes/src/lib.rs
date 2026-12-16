@@ -439,7 +439,7 @@ impl Provider for ProcessesProvider {
             _ => {}
         }
         let Some(g) = self.find(item).cloned() else {
-            return Ok(Outcome::Message(format!(
+            return Ok(Outcome::Warn(format!(
                 "«{}» ya no está abierto",
                 item.title
             )));
@@ -458,20 +458,20 @@ impl Provider for ProcessesProvider {
                 let asked = sample::close_windows(&g.pids) > 0
                     || (g.background && sample::close_hidden_windows(&g.pids) > 0);
                 if !asked {
-                    return Ok(Outcome::Message(
+                    return Ok(Outcome::Warn(
                         "Sin ventanas: Ctrl+Enter dos veces para forzar el cierre".into(),
                     ));
                 }
                 self.sample.taken = None;
                 self.pending = Some((g.key.clone(), Instant::now()));
-                Ok(Outcome::Refresh(
+                Ok(Outcome::WarnRefresh(
                     "Enter otra vez para forzar el cierre".into(),
                 ))
             }
             FORCE => {
                 if !self.is_pending(&g.key) {
                     self.pending = Some((g.key.clone(), Instant::now()));
-                    return Ok(Outcome::Message("Otra vez para forzar el cierre".into()));
+                    return Ok(Outcome::Warn("Otra vez para forzar el cierre".into()));
                 }
                 self.force(&g)
             }

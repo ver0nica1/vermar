@@ -422,6 +422,8 @@ pub struct RowSpec {
     pub accessory: String,
     /// Ícono redondo (fotos de artistas).
     pub round: bool,
+    /// Texto atenuado.
+    pub dim: bool,
     /// Tienda: ícono de la categoría de la herramienta, o vacío.
     pub category: &'static str,
 }
@@ -534,6 +536,7 @@ impl Model for ResultsModel {
             shortcut: spec.shortcut.as_str().into(),
             accessory: spec.accessory.as_str().into(),
             round: spec.round,
+            dim: spec.dim,
             category: spec.category.into(),
             icon: icon.image,
             has_icon: icon.has_image,

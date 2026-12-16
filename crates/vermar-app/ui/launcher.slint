@@ -7,6 +7,7 @@ import { Palette, ListView } from "std-widgets.slint";
 // dentro del .exe y vale para todas las ventanas.
 import "fonts/InterVariable.ttf";
 import { Theme, Keycap, Pill, GlyphTile, ActionIcon, ThemedScrollbar } from "common.slint";
+import { Toast } from "toast.slint";
 import { Settings } from "settings.slint";
 import { WelcomeWindow } from "welcome.slint";
 import { NotesWindow, NoteBlock, NoteRow, NoteAction } from "notes.slint";
@@ -42,6 +43,8 @@ export struct ResultRow {
     accessory: string,
     // Ícono redondo (fotos de artistas, como en Raycast).
     round: bool,
+    // Texto atenuado (los renglones de la letra que ya pasaron).
+    dim: bool,
     // Tienda: ícono de la categoría de la herramienta (como en Raycast), o vacío.
     category: string,
 }
@@ -100,6 +103,13 @@ export struct StoreDetail {
     action: string,
 }
 
+// Una playlist con su foto, en "Ahora suena".
+export struct PlaylistTag {
+    name: string,
+    art: image,
+    has-art: bool,
+}
+
 // Tarjeta "Ahora suena" de Spotify (`sp `).
 export struct MediaCard {
     title: string,
@@ -123,9 +133,12 @@ export struct MediaCard {
     progress: float,
     elapsed: string,
     total: string,
-    playlist-name: string,
-    playlist-art: image,
-    has-playlist-art: bool,
+    // "yes", "no", "checking", "unknown" o vacío (sin cuenta).
+    liked: string,
+    // Tus playlists que tienen la canción, ya repartidas en renglones.
+    playlists: [[PlaylistTag]],
+    // Cuando no hay ninguna que mostrar ("Ninguna", "Revisando…").
+    playlists-note: string,
     action: string,
 }
 
@@ -210,6 +223,82 @@ component CategoryIcon inherits Image {
 
 // El ícono de un resultado: real, propio o emoji. Las fotos redondas
 // (artistas) ya llegan recortadas en círculo y suavizadas desde Rust.
+// Un dato de "Ahora suena": el nombre en gris y debajo su valor.
+component MediaFact inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    // "Te gusta": un corazón al lado ("yes", "no"…).
+    in property <string> liked;
+    spacing: 2px;
+    Text {
+        text: root.label;
+        font-size: 11px;
+        color: Theme.faint;
+    }
+    HorizontalLayout {
+        spacing: 5px;
+        if root.liked == "yes" || root.liked == "no": Image {
+            y: (parent.height - self.height) / 2;
+            width: 17px;
+            height: 17px;
+            source: root.liked == "yes" ? @image-url("icons/heart.svg") : @image-url("icons/heart-off.svg");
+            colorize: root.liked == "yes" ? #ff6363 : Theme.dim;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.value;
+            font-size: 13px;
+            font-weight: 500;
+            color: Theme.text;
+            wrap: word-wrap;
+            overflow: elide;
+            max-height: 34px;
+        }
+    }
+}
+
+// Una playlist con su foto (etiqueta de "Ahora suena").
+component PlaylistChip inherits Rectangle {
+    in property <PlaylistTag> tag;
+    height: 26px;
+    width: min(chip.preferred-width, 240px);
+    border-radius: 7px;
+    background: Theme.soft;
+    chip := HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 9px;
+        spacing: 7px;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 18px;
+            height: 18px;
+            border-radius: 4px;
+            clip: true;
+            background: root.tag.has-art ? transparent : #1db954;
+            if root.tag.has-art: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.tag.art;
+                image-fit: cover;
+            }
+            if !root.tag.has-art: Image {
+                width: 11px;
+                height: 11px;
+                source: @image-url("icons/music.svg");
+                colorize: white;
+            }
+        }
+        Text {
+            text: root.tag.name;
+            font-size: 12px;
+            font-weight: 500;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
 component RowIcon inherits Rectangle {
     in property <ResultRow> data;
     width: 24px;
@@ -225,7 +314,22 @@ component RowIcon inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    if !data.has-icon && data.emoji == "": GlyphTile {
+    // Letra: un punto, o reproducir / pausa en verde en el renglón que va.
+    // El punto es una imagen de 24 px (siempre píxeles enteros): un círculo
+    // dibujado quedaba ovalado en algunas filas.
+    if data.glyph == "@dot": Image {
+        width: 24px;
+        height: 24px;
+        source: @image-url("icons/dot.svg");
+        colorize: data.dim ? Theme.faint.with-alpha(0.5) : Theme.faint;
+    }
+    if data.glyph == "@play" || data.glyph == "@pause": Image {
+        width: 16px;
+        height: 16px;
+        source: data.glyph == "@play" ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");
+        colorize: #1db954;
+    }
+    if !data.has-icon && data.emoji == "" && data.glyph != "@dot" && data.glyph != "@play" && data.glyph != "@pause": GlyphTile {
         name: data.glyph;
         size: 24px;
     }
@@ -305,6 +409,13 @@ export component Launcher inherits Window {
     in-out property <int> action-selected: 0;
     // Texto pequeño abajo a la izquierda (errores, "Enter otra vez para confirmar").
     in property <string> hint: "";
+    // El aviso de lo que se acaba de hacer (ver toast.slint). Va por encima
+    // de `hint`, que es el texto de ayuda de la vista.
+    in-out property <bool> toast-on: false;
+    in property <string> toast-text;
+    in-out property <string> toast-kind: "success";
+    in property <bool> toast-morph: false;
+    callback toast-dismiss();
 
     // Diálogo de confirmación en medio de la ventana (como "Shut Down" en
     // Raycast). Rust lo abre con `confirm-open` y responde a los callbacks.
@@ -441,6 +552,18 @@ export component Launcher inherits Window {
         } else if (bottom > -list.content-y + list.visible-height) {
             list.content-y = -(bottom - list.visible-height);
         }
+    }
+
+    // Deja el renglón seleccionado en el centro (al seguir la letra).
+    public function center-selected() {
+        let i = root.selected - root.offset;
+        let last = root.results.length - 1;
+        if (i < 0 || i > last) {
+            return;
+        }
+        let end = root.row-tops[last] + root.row-h + (root.results[last].header != "" ? root.header-h : 0px);
+        let wanted = root.row-tops[i] - (list.visible-height - root.row-h) / 2;
+        list.content-y = -max(0px, min(wanted, end - list.visible-height));
     }
 
     function move-selection(delta: int) {
@@ -740,7 +863,7 @@ export component Launcher inherits Window {
                 }
                 return accept;
             }
-            if (root.picker && event.modifiers.control && (event.text == "p" || event.text == "P")) {
+            if (root.picker && (root.category-open || root.emoji-categories.length > 0) && event.modifiers.control && (event.text == "p" || event.text == "P")) {
                 if (root.category-open) {
                     root.close-category-dropdown();
                 } else {
@@ -1161,130 +1284,69 @@ export component Launcher inherits Window {
 
                     // --- Columna derecha: metadatos + playlist (si aplica) + controles minimalistas Apple ---
                     Rectangle {
-                        horizontal-stretch: 40;
+                        // Ancho fijo: un nombre largo no corre la línea del medio.
+                        width: 324px;
                         VerticalLayout {
                             padding-left: 20px;
                             padding-right: 20px;
-                            padding-top: 16px;
-                            padding-bottom: 14px;
-                            spacing: 10px;
+                            padding-top: 14px;
+                            padding-bottom: 6px;
+                            spacing: 5px;
 
-                            VerticalLayout {
-                                spacing: 2px;
-                                Text {
-                                    text: "Canción";
-                                    font-size: 11px;
-                                    color: Theme.faint;
-                                }
-                                Text {
-                                    text: root.media.running ? root.media.title : "—";
-                                    font-size: 13px;
-                                    font-weight: 500;
-                                    color: Theme.text;
-                                    wrap: word-wrap;
-                                    overflow: elide;
-                                    max-height: 34px;
-                                }
-                            }
-                            VerticalLayout {
-                                spacing: 2px;
-                                Text {
-                                    text: "Duración";
-                                    font-size: 11px;
-                                    color: Theme.faint;
-                                }
-                                Text {
-                                    text: root.media.total != "" ? root.media.total : "—";
-                                    font-size: 13px;
-                                    font-weight: 500;
-                                    color: Theme.text;
-                                }
-                            }
-                            VerticalLayout {
-                                spacing: 2px;
-                                Text {
-                                    text: "Artista";
-                                    font-size: 11px;
-                                    color: Theme.faint;
-                                }
-                                Text {
-                                    text: root.media.artist != "" ? root.media.artist : "—";
-                                    font-size: 13px;
-                                    font-weight: 500;
-                                    color: Theme.text;
-                                    overflow: elide;
-                                }
-                            }
-                            VerticalLayout {
-                                spacing: 2px;
-                                Text {
-                                    text: "Álbum";
-                                    font-size: 11px;
-                                    color: Theme.faint;
-                                }
-                                Text {
-                                    text: root.media.album != "" ? root.media.album : "—";
-                                    font-size: 13px;
-                                    font-weight: 500;
-                                    color: Theme.text;
-                                    wrap: word-wrap;
-                                    overflow: elide;
-                                    max-height: 34px;
-                                }
-                            }
-                            // Solo se muestra si se reproduce desde una playlist (con su foto, estilo Raycast).
-                            if root.media.playlist-name != "": VerticalLayout {
-                                spacing: 4px;
-                                Text {
-                                    text: "En playlist";
-                                    font-size: 11px;
-                                    color: Theme.faint;
-                                }
-                                HorizontalLayout {
+                            // Los datos, como en Raycast. Si no caben, se desplazan:
+                            // la barra y los controles de abajo siempre se ven.
+                            facts := Flickable {
+                                vertical-stretch: 1;
+                                min-height: 60px;
+                                content-width: self.width;
+                                content-height: facts-list.preferred-height;
+                                facts-list := VerticalLayout {
+                                    width: facts.width;
                                     alignment: start;
-                                    Rectangle {
-                                        height: 26px;
-                                        width: min(pl-row.preferred-width, 240px);
-                                        border-radius: 7px;
-                                        background: Theme.soft;
-                                        pl-row := HorizontalLayout {
-                                            padding-left: 5px;
-                                            padding-right: 9px;
-                                            spacing: 7px;
-                                            Rectangle {
-                                                y: (parent.height - self.height) / 2;
-                                                width: 18px;
-                                                height: 18px;
-                                                border-radius: 4px;
-                                                clip: true;
-                                                background: root.media.has-playlist-art ? transparent : #1db954;
-                                                if root.media.has-playlist-art: Image {
-                                                    width: parent.width;
-                                                    height: parent.height;
-                                                    source: root.media.playlist-art;
-                                                    image-fit: cover;
-                                                }
-                                                if !root.media.has-playlist-art: Image {
-                                                    width: 11px;
-                                                    height: 11px;
-                                                    source: @image-url("icons/music.svg");
-                                                    colorize: white;
-                                                }
-                                            }
-                                            Text {
-                                                text: root.media.playlist-name;
-                                                font-size: 12px;
-                                                font-weight: 500;
-                                                color: Theme.text;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                            }
+                                    spacing: 10px;
+                                    MediaFact {
+                                        label: "Canción";
+                                        value: root.media.running ? root.media.title : "—";
+                                    }
+                                    MediaFact {
+                                        label: "Duración";
+                                        value: root.media.total != "" ? root.media.total : "—";
+                                    }
+                                    MediaFact {
+                                        label: "Artista";
+                                        value: root.media.artist != "" ? root.media.artist : "—";
+                                    }
+                                    MediaFact {
+                                        label: "Álbum";
+                                        value: root.media.album != "" ? root.media.album : "—";
+                                    }
+                                    if root.media.liked != "": MediaFact {
+                                        label: "Te gusta";
+                                        liked: root.media.liked;
+                                        value: root.media.liked == "yes" ? "Sí"
+                                            : root.media.liked == "no" ? "No"
+                                            : root.media.liked == "checking" ? "Revisando…"
+                                            : "No se sabe";
+                                    }
+                                    if root.media.playlists.length == 0 && root.media.playlists-note != "": MediaFact {
+                                        label: "En playlists";
+                                        value: root.media.playlists-note;
+                                    }
+                                    if root.media.playlists.length > 0: VerticalLayout {
+                                        spacing: 4px;
+                                        Text {
+                                            text: "En playlists";
+                                            font-size: 11px;
+                                            color: Theme.faint;
+                                        }
+                                        for line in root.media.playlists: HorizontalLayout {
+                                            alignment: start;
+                                            spacing: 5px;
+                                            for tag in line: PlaylistChip { tag: tag; }
                                         }
                                     }
                                 }
                             }
-
-                            Rectangle { vertical-stretch: 1; }
 
                             // Barra de progreso minimalista + controles de reproducción estilo Apple.
                             if root.media.running && root.media.total != "": Rectangle {
@@ -2035,10 +2097,11 @@ export component Launcher inherits Window {
                         Text {
                             text: row.title;
                             font-size: 13px;
-                            color: Theme.text;
+                            color: row.dim ? Theme.faint : Theme.text;
                             vertical-alignment: center;
                             overflow: elide;
-                            max-width: 360px;
+                            // Sin subtítulo (la letra…) puede usar el resto.
+                            max-width: row.subtitle == "" ? 560px : 360px;
                         }
                         Text {
                             text: row.subtitle;
@@ -2337,9 +2400,23 @@ export component Launcher inherits Window {
                 height: root.collapsed ? 0px : 1px;
                 background: Theme.line;
             }
-            Rectangle {
+            footer := Rectangle {
                 height: root.collapsed ? 0px : 40px;
                 visible: !root.collapsed;
+                // Lo de la izquierda le deja el lugar al aviso, y vuelve
+                // apareciendo poco a poco.
+                property <float> left-shown: root.toast-on ? 0 : 1;
+                animate left-shown { duration: root.toast-on ? 0ms : 200ms; }
+                Toast {
+                    width: parent.width;
+                    height: parent.height;
+                    on: root.toast-on;
+                    text: root.toast-text;
+                    kind: root.toast-kind;
+                    morph: root.toast-morph;
+                    limit: left-text.x + left-text.width;
+                    dismiss => { root.toast-dismiss(); }
+                }
                 HorizontalLayout {
                     padding-left: root.pad - 8px;
                     padding-right: root.pad - 4px;
@@ -2350,6 +2427,7 @@ export component Launcher inherits Window {
                         width: 28px;
                         height: 28px;
                         border-radius: 6px;
+                        opacity: footer.left-shown;
                         background: root.menu-open ? Theme.selected : menu-area.has-hover ? Theme.soft : transparent;
                         Image {
                             width: 16px;
@@ -2358,6 +2436,7 @@ export component Launcher inherits Window {
                             colorize: root.menu-open || menu-area.has-hover ? Theme.text : Theme.dim;
                         }
                         menu-area := TouchArea {
+                            enabled: !root.toast-on;
                             mouse-cursor: pointer;
                             clicked => {
                                 if (root.menu-open) {
@@ -2372,18 +2451,22 @@ export component Launcher inherits Window {
                         y: (parent.height - self.height) / 2;
                         name: root.fonts ? "fonts" : root.logos ? "svgl" : "emoji";
                         size: 18px;
+                        opacity: footer.left-shown;
                     }
                     if root.spotify-search && root.hint == "": GlyphTile {
                         y: (parent.height - self.height) / 2;
                         name: root.view-glyph;
                         size: 18px;
+                        opacity: footer.left-shown;
                     }
-                    if !root.emoji-mode && root.has-card && root.card-kind == "media" && root.hint == "": GlyphTile {
+                    if !root.emoji-mode && !root.spotify-search && root.has-card && root.card-kind == "media" && root.hint == "": GlyphTile {
                         y: (parent.height - self.height) / 2;
                         name: "music";
                         size: 18px;
+                        opacity: footer.left-shown;
                     }
-                    Text {
+                    left-text := Text {
+                        opacity: footer.left-shown;
                         text: root.hint != "" ? root.hint
                             : root.colors ? root.view-title
                             : root.emoji-mode && root.emoji-selected-name != "" ? (root.fonts ? "Google Fonts — " : root.logos ? "SVG Logos — " : "Buscar emoji — ") + root.emoji-selected-name
@@ -2402,6 +2485,8 @@ export component Launcher inherits Window {
                     }
                     if root.current-action != "": HorizontalLayout {
                         spacing: 6px;
+                        // Lo libre es del texto de la izquierda.
+                        horizontal-stretch: 0;
                         alignment: end;
                         Text {
                             text: root.current-action;

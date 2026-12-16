@@ -328,9 +328,9 @@ pub fn set_installed(index: usize, on: bool) {
     // La lista se vuelve a armar: que quede elegida la misma fila.
     let selected = app.ui.get_selected();
     let message = match tools::set_active(index, on) {
-        Ok(()) if on => format!("{} instalada", tool.name),
-        Ok(()) => format!("{} desinstalada", tool.name),
-        Err(e) => format!("No se pudo guardar: {e}"),
+        Ok(()) if on => Ok(format!("{} instalada", tool.name)),
+        Ok(()) => Ok(format!("{} desinstalada", tool.name)),
+        Err(e) => Err(format!("No se pudo guardar: {e}")),
     };
     // La página de detalle (si está abierta) muestra el estado nuevo.
     if DETAIL.with(Cell::get) == Some(index)
@@ -340,5 +340,5 @@ pub fn set_installed(index: usize, on: bool) {
     }
     let rows = slint::Model::row_count(&app.ui.get_results()) as i32;
     app.ui.set_selected(selected.min(rows - 1).max(0));
-    app.ui.set_hint(message.into());
+    crate::toast_result(&app, message);
 }

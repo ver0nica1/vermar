@@ -417,6 +417,7 @@ macro_rules! set_logos {
         let s = $scale;
         let g = $component.global::<crate::Theme>();
         g.on_tile_icon(|name, size, scale| crate::imgscale::tile_icon(&name, size, scale));
+        g.on_spinner(crate::imgscale::spinner);
         g.set_scale(s);
         g.set_logo_16(crate::imgscale::vermar_logo(16.0, s, true));
         g.set_logo_20(crate::imgscale::vermar_logo(20.0, s, true));
