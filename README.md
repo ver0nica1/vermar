@@ -53,7 +53,8 @@ Ejemplos de lo que puedes escribir:
 | `50 eur en usd` | Conversión entre cualquier par de monedas |
 | `yt lofi` | Busca "lofi" en YouTube |
 | `docs.rs` | Abre el sitio |
-| `apagar`, `bloquear`, `vaciar papelera` | Comandos del sistema (los peligrosos piden Enter dos veces) |
+| `apagar`, `bloquear`, `vaciar papelera` | Comandos del sistema (los peligrosos preguntan antes) |
+| `subir volumen`, `silenciar`, `volumen 40` | El volumen del equipo, el de Windows (el de Spotify va con `sp vol 40`) |
 
 ### Modos con prefijo
 
@@ -117,7 +118,7 @@ HSL, HSLA, HSVA, OKLCH, LCH y Display P3. El que copian Enter y Elegir color se 
 Ajustes → Colores → "Formato al copiar" (`[colors] format = "oklch"` en `config.toml`);
 HEX si no eligiste otro. Ahí también se elige si Enter copia o pega (`primary_action = "paste"`),
 si el aviso dice el nombre del color (`show_name = true`) y cuántos nombres por grupo se
-muestran (`names_per_group`, 0 para todos). Clic derecho en el ícono de la bandeja → Colores:
+muestran (`names_per_group`, 0 para todos). Si es de lo que más usas, clic derecho en el ícono de la bandeja → Colores:
 la lupa y tus favoritos y recientes, para copiarlos sin abrir Vermar. El nombre de cada color es el del color con nombre de CSS más
 parecido, en español. Esc o clic derecho cancela; las flechas mueven el cursor
 de a un píxel (con Shift, de a 10). Mientras eliges, la pantalla queda "congelada" en una
@@ -192,18 +193,33 @@ Cada comando abre su propia vista, con flecha para volver:
 
 - **Ahora suena** (`sp `): la portada, los datos de la canción, si te gusta, en cuáles de tus
   playlists está y los controles. Se actualiza sola. Al escribir ahí se busca en Spotify;
-  `vol 40` pone el volumen.
-- **Buscar** y **Tu biblioteca**: con filtros arriba (canciones, artistas, álbumes…).
+  `vol 40` pone el volumen de Spotify (el de su barra, no el de Windows; pide cuenta Premium).
+- **Buscar** y **Tu biblioteca**: con filtros arriba (canciones, artistas, álbumes…). Los
+  artistas, álbumes y podcasts se ven en cuadrícula, con su portada. `Ctrl+Shift+A` abre lo
+  elegido: las canciones de un álbum o una playlist, los álbumes de un artista, los episodios de un
+  podcast o el álbum de una canción. Una canción de ahí sigue con las demás al terminar, y la
+  flecha te devuelve a donde estabas. En un artista, `Ctrl+Y` muestra sus canciones populares; en
+  un álbum, `Ctrl+Shift+S` lo guarda en tu biblioteca. Con la barra vacía, Buscar muestra tus
+  búsquedas recientes.
+- **Solo reproducir**: escribes algo y Enter pone la primera canción que sale.
+- **Empezar DJ**: abre el DJ de Spotify y lo pone a sonar (si Spotify no lo permite, queda abierto).
 - **Cola de reproducción**: lo que suena y lo que viene. Enter en una canción salta hasta ella sin
   perder el resto de la cola.
 - **Letra**: marca el renglón que va y sigue la canción; Enter salta a ese momento. Si mueves la
-  selección deja de seguirla (`Ctrl+Shift+A` la vuelve a seguir). Viene de LRCLIB, sin cuenta.
+  selección deja de seguirla (`Ctrl+Shift+A` la vuelve a seguir). Si la letra no trae
+  los tiempos, sale entera para leerla. Viene de LRCLIB, sin cuenta.
 - **Elegir dispositivo**: Enter pasa la música a otro.
 - **Agregar a una playlist**: con un visto en las que ya tienen la canción; Enter la agrega, y si
   ya está solo te avisa. **Quitar de una playlist** muestra solo las que la tienen.
 
 También hay comandos para reproducir o pausar, siguiente, anterior, aleatorio, repetir, volumen,
-me gusta… (dales un atajo en Ajustes → Comandos y scripts).
+me gusta, copiar el código para insertar la canción en una página… (dales un atajo en Ajustes →
+Comandos y scripts).
+
+Si es de lo que más usas, clic derecho en el ícono junto al reloj → Spotify: lo que suena y sus controles, sin abrir Vermar.
+
+En Ajustes → Spotify se elige si Vermar se cierra al usar una acción, si la búsqueda es solo de
+música, qué sale primero al buscar y con qué filtro abre Tu biblioteca.
 
 Buscar, la biblioteca, la cola, los dispositivos, las playlists y "me gusta" necesitan conectar tu
 cuenta en Ajustes → Spotify. Reproducir algo de una lista, la cola y los dispositivos son solo para
@@ -319,7 +335,11 @@ Vermar pone un ícono junto al reloj. En Windows 11 los íconos nuevos quedan oc
 de la flecha `^`; arrástralo a la barra si quieres verlo siempre.
 
 - **Clic**: abre Vermar.
-- **Clic derecho**: Ajustes…, Carpeta de scripts, Iniciar con Windows (marca/desmarca) y Salir.
+- **Clic derecho**: un menú corto con las tres herramientas que más usas, Carpeta de scripts,
+  Ajustes… y Salir. Spotify y Colores se usan ahí mismo, en un submenú; las demás se abren en
+  Vermar. Cuenta más lo que usas ahora que lo de hace semanas, y al principio salen
+  Portapapeles, Notas y Emoji. También se maneja con las flechas, Enter y Esc (la flecha
+  izquierda vuelve del submenú).
 
 Los mismos comandos existen en la barra: escribe `ajustes`, `inicio con windows` o `salir`.
 

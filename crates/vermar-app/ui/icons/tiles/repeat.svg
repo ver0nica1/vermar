@@ -22,7 +22,7 @@
     <rect width="128" height="128" fill="url(#bg)"/>
   <rect width="128" height="128" fill="url(#g_glow)"/>
     <rect width="128" height="68" fill="url(#gloss)"/>
-    <path d="M32 54 V46 C32 40 37 36 43 36 H94 M96 74 V82 C96 88 91 92 85 92 H34" fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round"/><polyline points="82,25 96,36 82,47" fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/><polyline points="46,81 32,92 46,103" fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M32 54 V46 C32 40 37 36 43 36 H94 M96 74 V82 C96 88 91 92 85 92 H34" fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round"/><path d="M82 25L93.547 32.068C96.818 34.07 96.818 37.93 93.547 39.932L82 47" fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M46 81L34.453 88.068C31.182 90.07 31.182 93.93 34.453 95.932L46 103" fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
   <path d="M 64 3.5 C 118 3.5 124.5 10 124.5 64 C 124.5 118 118 124.5 64 124.5 C 10 124.5 3.5 118 3.5 64 C 3.5 10 10 3.5 64 3.5 Z" fill="none" stroke="url(#rim)" stroke-width="2.2"/>
 </svg>

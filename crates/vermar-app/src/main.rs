@@ -20,6 +20,7 @@ mod store;
 mod theme;
 mod tools;
 mod tray;
+mod traymenu;
 mod usage;
 mod watch;
 mod welcome;
@@ -64,6 +65,8 @@ struct App {
     /// Vista de Spotify abierta ("Buscar", "Tu biblioteca"): la barra
     /// muestra solo lo que se busca y se le agrega el prefijo por dentro.
     spotify_view: Cell<Option<vermar_media::View>>,
+    /// Las vistas de Spotify por las que pasaste, para volver a la anterior.
+    spotify_trail: RefCell<Vec<SpotifyStep>>,
     /// La vista de Colores abierta (Organizar colores, Favoritos…).
     colors_view: Cell<Option<vermar_colors::View>>,
     /// Dentro de la Tienda: la barra muestra solo lo que se busca, sin "store ".
@@ -396,14 +399,13 @@ fn main() {
                 });
             });
     let spotify_control = spotify_provider.control();
+    spotify_control.on_notify(|text| tray::notify("Spotify", text));
     providers.push(Box::new(spotify_provider));
     providers.push(Box::new(store::StoreProvider));
     let colors_provider =
         vermar_colors::ColorsProvider::new(config::cache_dir().map(|d| d.join("colors.txt")));
     let colors_control = colors_provider.control();
     colors_control.set_options(config.colors);
-    let tray_colors = colors_control.clone();
-    tray::set_colors(move || tray_colors.tray_colors());
     colors_control.on_event(|event| {
         let _ = slint::invoke_from_event_loop(move || on_colors_event(event));
     });
@@ -454,6 +456,7 @@ fn main() {
         emoji_category: Cell::new(0),
         logo_category: Cell::new(0),
         spotify_view: Cell::new(None),
+        spotify_trail: RefCell::new(Vec::new()),
         colors_view: Cell::new(None),
         store_view: Cell::new(false),
         collapsed: Cell::new(false),
@@ -748,7 +751,12 @@ fn on_tray_event(event: tray::TrayEvent) {
         return;
     };
     let result = match event {
+        tray::TrayEvent::Menu(x, y) => {
+            traymenu::open((x, y));
+            Ok(())
+        }
         tray::TrayEvent::Open => {
+            win::leave_taskbar();
             if !*app.visible.borrow() {
                 show(&app, None);
             }
@@ -771,6 +779,17 @@ fn on_tray_event(event: tray::TrayEvent) {
             handle_outcome(&app, Ok(Outcome::SetQuery(query)));
             Ok(())
         }
+        tray::TrayEvent::Spotify(vermar_media::menu::SETTINGS) => {
+            settings::open_page(settings::spotify_page());
+            Ok(())
+        }
+        tray::TrayEvent::Spotify(id) => match app.spotify.menu_run(id) {
+            Ok(outcome @ Outcome::SetQuery(_)) => {
+                handle_outcome(&app, Ok(outcome));
+                Ok(())
+            }
+            result => result.map(|_| ()),
+        },
         tray::TrayEvent::ScriptsFolder => match scripts_dir() {
             Some(dir) => {
                 let _ = std::fs::create_dir_all(&dir);
@@ -778,15 +797,10 @@ fn on_tray_event(event: tray::TrayEvent) {
             }
             None => Err("no se encontró %APPDATA%".into()),
         },
-        tray::TrayEvent::ToggleAutostart => {
-            let on = !autostart::is_enabled();
-            live::save(|doc| config::set(doc, None, "start_at_login", on)).map(|_| {
-                if on {
-                    tray::notify("Vermar arrancará al iniciar sesión", "");
-                } else {
-                    tray::notify("Vermar ya no arrancará al iniciar sesión", "");
-                }
-            })
+        tray::TrayEvent::Tool(key) => {
+            let result = app.engine.borrow_mut().run_key(key);
+            handle_outcome(&app, result);
+            Ok(())
         }
         tray::TrayEvent::Quit => {
             let _ = slint::quit_event_loop();
@@ -822,6 +836,13 @@ fn on_hotkey_event(event: hotkey::Event) {
                 *app.previous.borrow_mut() = current;
             }
             let result = app.engine.borrow_mut().run_key(&key);
+            // El volumen se oye: con el launcher cerrado no se abre a decirlo.
+            if key.starts_with("system:")
+                && matches!(result, Ok(Outcome::Message(_) | Outcome::Refresh(_)))
+                && !*app.visible.borrow()
+            {
+                return;
+            }
             handle_outcome(&app, result);
         }
         hotkey::Event::MainRegistered(Ok(())) => {
@@ -831,6 +852,7 @@ fn on_hotkey_event(event: hotkey::Event) {
         }
         hotkey::Event::MainRegistered(Err(e)) => live::hotkey_failed(&app, &e),
         hotkey::Event::ForegroundChanged(hwnd) => {
+            win::note_foreground(hwnd);
             // Si el usuario hace clic en otra ventana, nos ocultamos (como
             // Raycast). La ventana de ajustes no cuenta: así se ven los cambios
             // en el launcher mientras los haces.
@@ -1345,6 +1367,9 @@ fn wire_callbacks(app: &Rc<App>) {
             handle_outcome(&a, Ok(Outcome::SetQuery(back)));
             return;
         }
+        if spotify_back(&a) {
+            return;
+        }
         vermar_colors::View::Organize.set_filter(0);
         set_colors_view(&a, None);
         set_spotify_view(&a, None);
@@ -1602,6 +1627,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
         Ok(Outcome::Hide) => {
             hide(app);
             set_spotify_view(app, None);
+            app.spotify_trail.borrow_mut().clear();
             vermar_colors::View::Organize.set_filter(0);
             set_colors_view(app, None);
             app.store_view.set(false);
@@ -1624,12 +1650,16 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             if !*app.visible.borrow() {
                 show(app, None);
             }
+            remember_spotify_view(app, &text);
             set_spotify_view(app, None);
             set_colors_view(app, None);
             app.store_view.set(false);
             app.ui
                 .invoke_set_query_text(text.as_str().into(), text.len() as i32);
             refresh_results(app, &text);
+            // La lista de antes pudo quedar bajada.
+            app.ui.invoke_scroll_to_top();
+            app.ui.invoke_show_selected();
         }
         Ok(Outcome::Message(msg)) => {
             if !*app.visible.borrow() {
@@ -2042,12 +2072,72 @@ fn set_spotify_view(app: &App, view: Option<vermar_media::View>) {
     let Some(view) = view else {
         return;
     };
-    view.set_filter(0);
+    view.set_filter(view.first_filter());
     app.spotify.open_view(view);
-    app.ui.set_view_placeholder(view.placeholder().into());
-    app.ui.set_view_title(view.title().into());
+    let (title, placeholder) = app.spotify.view_texts(view);
+    app.ui.set_view_placeholder(placeholder.into());
+    app.ui.set_view_title(title.into());
     app.ui.set_view_glyph("music".into());
     show_spotify_filters(app, view, "");
+}
+
+/// Una vista de Spotify por la que pasaste, tal como la dejaste.
+struct SpotifyStep {
+    view: vermar_media::View,
+    filter: usize,
+    text: SharedString,
+    selected: i32,
+    /// Lo que estaba abierto (el álbum, la playlist…).
+    opened: Option<vermar_media::Entry>,
+}
+
+/// Se va a entrar a `query`: si es de una vista de Spotify a otra, se anota
+/// la que se deja.
+fn remember_spotify_view(app: &App, query: &str) {
+    let mut trail = app.spotify_trail.borrow_mut();
+    match (app.spotify_view.get(), vermar_media::view_of(query)) {
+        (Some(view), Some(_)) => trail.push(SpotifyStep {
+            view,
+            filter: view.filter(),
+            text: app.ui.get_query(),
+            selected: match app.ui.get_emoji_mode() {
+                true => app.ui.get_emoji_selected(),
+                false => app.ui.get_selected(),
+            },
+            opened: app.spotify.opened(),
+        }),
+        _ => trail.clear(),
+    }
+}
+
+/// Vuelve a la vista de Spotify anterior, como estaba. `false`: no hay.
+fn spotify_back(app: &App) -> bool {
+    if app.spotify_view.get().is_none() {
+        return false;
+    }
+    let Some(step) = app.spotify_trail.borrow_mut().pop() else {
+        return false;
+    };
+    set_spotify_view(app, None);
+    app.spotify.open_next(step.opened);
+    set_spotify_view(app, Some(step.view));
+    step.view.set_filter(step.filter);
+    app.ui
+        .invoke_set_query_text(step.text.clone(), step.text.len() as i32);
+    refresh_results(app, &step.text);
+    app.ui.invoke_scroll_to_top();
+    if app.ui.get_emoji_mode() {
+        if step.selected > 0 && step.selected < app.ui.get_emoji_count() {
+            update_emoji_selection(app, step.selected as usize, true);
+        }
+        return true;
+    }
+    let count = app.engine.borrow().results().len() as i32;
+    if step.selected > 0 && step.selected < count {
+        app.ui.set_selected(step.selected);
+    }
+    app.ui.invoke_show_selected();
+    true
 }
 
 /// Entra a una vista de Colores (o sale con `None`): flecha para volver, su
@@ -2128,6 +2218,7 @@ fn refresh_color_grid(app: &App, search: &str, cols: usize) {
             rgb,
             title: r.title.clone(),
             subtitle: r.subtitle.clone(),
+            cover: None,
         };
         match sections.last_mut() {
             Some((title, items)) if title.as_str() == r.section => items.push(swatch),
@@ -2161,6 +2252,77 @@ fn refresh_color_grid(app: &App, search: &str, cols: usize) {
     app.ui.set_empty_text(text.into());
     app.ui.set_swatch_action(action.into());
     app.ui.set_hint(SharedString::new());
+}
+
+/// Artistas, álbumes y podcasts de Spotify: las portadas en cuadrícula. Como
+/// en Colores, cada una es un resultado del motor. Deja elegida la primera.
+fn refresh_cover_grid(app: &App, search: &str) {
+    fill_cover_grid(app, search);
+    let any = app.ui.get_emoji_count() > 0;
+    update_emoji_selection(app, 0, any);
+    app.ui.set_hint(SharedString::new());
+}
+
+/// Pone las portadas sin tocar lo elegido ni lo bajado que esté la lista.
+fn fill_cover_grid(app: &App, search: &str) {
+    app.model.clear();
+    app.ui.set_row_tops(ModelRc::default());
+    app.ui.set_has_card(false);
+    app.ui.set_sheet_open(false);
+    app.ui.set_grid_kind("covers".into());
+    app.ui.set_emoji_mode(true);
+
+    let mut engine = app.engine.borrow_mut();
+    let mut sections: Vec<(String, Vec<emoji::Swatch>)> = Vec::new();
+    let mut notice = (String::new(), String::new(), String::new());
+    let mut enter = String::new();
+    for (index, r) in engine.search(search).iter().enumerate() {
+        if !r.key.starts_with("spotify:row:") {
+            let label = r.primary_label.unwrap_or("").to_string();
+            notice = (r.title.clone(), r.subtitle.clone(), label);
+            continue;
+        }
+        enter = engine::label_of(r).to_string();
+        let swatch = emoji::Swatch {
+            index,
+            key: r.key.clone(),
+            rgb: 0,
+            title: r.title.clone(),
+            subtitle: r.subtitle.clone(),
+            cover: Some(match &r.icon {
+                vermar_core::Icon::Image(path) => Some(path.into()),
+                _ => None,
+            }),
+        };
+        match sections.last_mut() {
+            Some((title, items)) if title.as_str() == r.section => items.push(swatch),
+            _ => sections.push((r.section.to_string(), vec![swatch])),
+        }
+    }
+    drop(engine);
+    // Los artistas solo llevan el nombre.
+    let label = match sections
+        .iter()
+        .flat_map(|s| &s.1)
+        .any(|s| !s.subtitle.is_empty())
+    {
+        true => emoji::SWATCH_LABEL,
+        false => emoji::SWATCH_LABEL_SHORT,
+    };
+    let cols = emoji::COVER_COLS;
+    app.ui.set_swatch_cols(cols as i32);
+    app.ui.set_swatch_label(label);
+    let (tops, total) = app.emoji_model.set_swatch_sections(sections, cols, label);
+    app.ui
+        .set_emoji_row_tops(ModelRc::new(VecModel::from(tops)));
+    app.ui.set_emoji_count(total as i32);
+    if total > 0 {
+        notice = (String::new(), String::new(), enter);
+    }
+    app.ui.set_empty_title(notice.0.into());
+    app.ui.set_empty_text(notice.1.into());
+    app.ui.set_swatch_action(notice.2.into());
+    update_live(app, Live::Media);
 }
 
 /// "Rueda de colores": la dibuja en el lugar de la lista y, al entrar, abre
@@ -2340,7 +2502,11 @@ fn refresh_results_inner(app: &App, text: &str) {
             app.ui.set_store_mode(false);
         }
         let inner = format!("{} {text}", view.prefix());
-        refresh_list(app, &inner, text);
+        if app.spotify.grid(view, text) {
+            refresh_cover_grid(app, &inner);
+        } else {
+            refresh_list(app, &inner, text);
+        }
         return;
     }
     // La Tienda, igual: al entrar con "store " o "tienda " se quita el
@@ -2495,6 +2661,22 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
             action: engine::label_of(calc).into(),
         });
     }
+    // La letra sin tiempos se lee entera, como una página.
+    let sheet = match first_key == Some(vermar_media::SHEET_KEY) {
+        true => app.spotify.sheet(),
+        false => None,
+    };
+    if let Some(sheet) = &sheet {
+        app.ui.set_sheet_title(sheet.title.as_str().into());
+        let from = [sheet.artist.as_str(), sheet.album.as_str()];
+        let from: Vec<&str> = from.into_iter().filter(|t| !t.is_empty()).collect();
+        app.ui.set_sheet_artist(from.join(" · ").into());
+        if app.ui.get_sheet_text() != sheet.text.as_str() {
+            app.ui.set_sheet_text(sheet.text.as_str().into());
+            app.ui.invoke_scroll_to_top();
+        }
+    }
+    app.ui.set_sheet_open(sheet.is_some());
     let offset = has_card as usize;
     let query = text.trim();
     // Los procesos cambian solos: mientras se ven, la lista se actualiza.
@@ -2537,6 +2719,7 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
             // Comandos como en Raycast: el nombre de la función y, al lado, el
             // de la herramienta ("Siguiente canción  Spotify").
             if r.kind == "Comando"
+                && r.key != vermar_media::CURRENT_KEY // el suyo dice qué suena
                 && let Some(tool) = engine
                     .provider_name(r.provider)
                     .and_then(|p| tools::tool_name_of(p, &r.key))
@@ -2861,13 +3044,14 @@ fn media_account(app: &App, np: &vermar_media::NowPlaying, card: &mut MediaCard,
             Some(true) => "yes",
             Some(false) => "no",
             None if checking => "checking",
-            None => "unknown",
+            // No se sabe: esa línea no sale.
+            None => "",
         }
         .into();
         card.playlists_note = match (checking, liked) {
             (true, _) => "Revisando…",
             (false, Some(_)) => "Ninguna",
-            _ => "No se sabe",
+            _ => "",
         }
         .into();
     }
@@ -3049,6 +3233,23 @@ fn refresh_keeping_selection(app: &App) {
         }
         return;
     }
+    // Las portadas: lo mismo, y si no se movió la lista se queda donde estaba.
+    let text = app.ui.get_query();
+    if app.ui.get_emoji_mode()
+        && app.ui.get_grid_kind() == "covers"
+        && let Some(view) = app.spotify_view.get()
+        && app.spotify.grid(view, &text)
+    {
+        let selected = app.ui.get_emoji_selected().max(0) as usize;
+        let key = app.emoji_model.swatch(selected).map(|s| s.key);
+        fill_cover_grid(app, &format!("{} {text}", view.prefix()));
+        let count = app.ui.get_emoji_count().max(0) as usize;
+        let index = key
+            .and_then(|key| app.emoji_model.swatch_with_key(&key))
+            .unwrap_or(selected.min(count.saturating_sub(1)));
+        update_emoji_selection(app, index, index != selected);
+        return;
+    }
     let selected = app.ui.get_selected().max(0) as usize;
     let key = app
         .engine
@@ -3140,13 +3341,17 @@ fn action_style(label: &str, index: usize) -> (&'static str, u8, bool) {
     if lower.starts_with("cerrar") || lower.contains("salir") {
         return ("close", 3, true);
     }
-    if lower.contains("fijar") || lower.contains("desfijar") {
+    if lower.starts_with("desfijar") || lower.contains("quitar de fijad") {
+        return ("pin-off", 1, false);
+    }
+    if lower.contains("fijar") {
         return ("pin", 1, false);
     }
     // Spotify: un ícono que dice qué hace cada acción y grupos como en
     // Raycast (me gusta · canciones · radio/playlist/dispositivo · …).
     if lower.contains("seguir la letra") {
-        return ("text", 13, false);
+        let off = lower.starts_with("dejar");
+        return (if off { "eye-off" } else { "eye" }, 13, false);
     }
     if lower.contains("en internet") {
         return ("web", 2, false);
@@ -3157,17 +3362,32 @@ fn action_style(label: &str, index: usize) -> (&'static str, u8, bool) {
     if lower.contains("me gusta") {
         return ("heart", 11, false);
     }
-    if lower.contains("radio") {
-        return ("radio", 13, false);
+    match lower.as_str() {
+        "agregar a tu biblioteca" => return ("plus", 11, false),
+        "quitar de tu biblioteca" => return ("minus", 11, false),
+        "copiar código para insertar" => return ("code", 1, false),
+        "buscar otra vez" => return ("search", 0, false),
+        _ => {}
     }
-    if lower.contains("a una playlist") || lower.contains("agregar aquí") {
+    if lower.contains("radio") {
+        return ("music", 13, false);
+    }
+    if lower.contains("a una playlist") {
         return ("playlist-add", 13, false);
+    }
+    match lower.as_str() {
+        "agregar aquí" => return ("plus", 0, false),
+        "quitar de aquí" => return ("minus", 0, false),
+        "ya está agregada" => return ("check", 0, false),
+        "ver canciones" | "ver episodios" | "ir al álbum" | "ver canciones populares" => return ("list", 0, false),
+        "ver álbumes" => return ("grid", 0, false),
+        _ => {}
     }
     if lower.contains("dispositivo") || lower.contains("pasar la música") {
         return ("devices", 13, false);
     }
     if lower.contains("a la cola") {
-        return ("queue", 13, false);
+        return ("plus", 13, false);
     }
     if lower.contains("volver a empezar") {
         return ("restart", 14, false);
@@ -3193,6 +3413,9 @@ fn action_style(label: &str, index: usize) -> (&'static str, u8, bool) {
     if lower == "actualizar" {
         return ("refresh", 15, false);
     }
+    if lower == "reintentar" {
+        return ("refresh", 0, false);
+    }
     if lower.contains("abrir en spotify") {
         return ("external", 1, false);
     }
@@ -3206,7 +3429,7 @@ fn action_style(label: &str, index: usize) -> (&'static str, u8, bool) {
         return ("folder", 2, false);
     }
     if lower.contains("conectar spotify") || lower.contains("cuenta de spotify") {
-        return ("music", 2, false);
+        return ("person", 2, false);
     }
     if lower.contains("siguiente") {
         return ("next", 12, false);
@@ -3223,11 +3446,11 @@ fn action_style(label: &str, index: usize) -> (&'static str, u8, bool) {
     if lower.contains("pausar") {
         return ("pause", 0, false);
     }
-    if lower.contains("reproducir") {
+    if lower.contains("reproducir") || lower == "ir a este momento" {
         return ("play", 0, false);
     }
     if lower.contains("abrir spotify") {
-        return ("music", 2, false);
+        return ("app", 2, false);
     }
     if lower.contains("buscar") {
         return ("search", 0, false);
@@ -3248,11 +3471,22 @@ fn action_style(label: &str, index: usize) -> (&'static str, u8, bool) {
     if lower.contains("código") || lower.contains("svg") || lower.contains("editor") {
         return ("code", 0, false);
     }
-    if index == 0 {
-        ("enter", 0, false)
-    } else {
-        ("app", 1, false)
-    }
+    let icon = match lower.split(' ').next().unwrap_or("") {
+        "ejecutar" if lower.contains("administrador") => "shield",
+        "abrir" => "app",
+        "guardar" => "download",
+        "crear" => "plus",
+        "editar" => "pencil",
+        "cambiar" => "switch",
+        "elegir" => "eyedropper",
+        "acomodar" => "layout",
+        "conectar" => "person",
+        "poner" => "volume",
+        "ver" if lower.contains("google") => "web",
+        "ver" => "info",
+        _ => "run",
+    };
+    (icon, u8::from(index > 0), false)
 }
 
 /// "Ctrl+Shift+L" → ("Ctrl", "Shift", "L"); "Ctrl+Right" → ("Ctrl", "", "→").

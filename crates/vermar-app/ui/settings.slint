@@ -1559,6 +1559,16 @@ export component Settings inherits Window {
     callback spotify-disconnect();
     callback spotify-copy-redirect();
     callback spotify-open-dashboard();
+    in-out property <bool> spotify-close;
+    callback spotify-set-close(bool);
+    in-out property <bool> spotify-music-only;
+    callback spotify-set-music-only(bool);
+    in property <[string]> spotify-tops;
+    in property <int> spotify-top;
+    callback spotify-set-top(int);
+    in property <[string]> spotify-libraries;
+    in property <int> spotify-library;
+    callback spotify-set-library(int);
 
     // --- Acerca de ---
     in property <string> version;
@@ -2695,6 +2705,53 @@ export component Settings inherits Window {
                                     enabled: !root.spotify-connecting && root.spotify-id-ok;
                                     clicked => {
                                         root.spotify-connect();
+                                    }
+                                }
+                            }
+                        }
+                        Card {
+                            SettingRow {
+                                title: "Cerrar al usar una acción";
+                                description: "Vermar se cierra al reproducir, pausar, agregar a la cola…";
+                                Toggle {
+                                    checked <=> root.spotify-close;
+                                    toggled => {
+                                        root.spotify-set-close(self.checked);
+                                    }
+                                }
+                            }
+                            Divider { }
+                            SettingRow {
+                                title: "Solo música";
+                                description: "No muestra podcasts ni episodios al buscar.";
+                                Toggle {
+                                    checked <=> root.spotify-music-only;
+                                    toggled => {
+                                        root.spotify-set-music-only(self.checked);
+                                    }
+                                }
+                            }
+                            Divider { }
+                            SettingRow {
+                                title: "Primero en la búsqueda";
+                                description: "Lo que sale arriba al buscar en Todo.";
+                                Dropdown {
+                                    options: root.spotify-tops;
+                                    current: root.spotify-top;
+                                    changed(i) => {
+                                        root.spotify-set-top(i);
+                                    }
+                                }
+                            }
+                            Divider { }
+                            SettingRow {
+                                title: "Vista inicial de Tu biblioteca";
+                                description: "Con qué filtro se abre.";
+                                Dropdown {
+                                    options: root.spotify-libraries;
+                                    current: root.spotify-library;
+                                    changed(i) => {
+                                        root.spotify-set-library(i);
                                     }
                                 }
                             }

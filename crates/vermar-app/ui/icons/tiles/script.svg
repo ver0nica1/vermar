@@ -26,8 +26,8 @@
     <rect width="128" height="68" fill="url(#gloss)"/>
     <rect x="13" y="13" width="102" height="102" rx="22" fill="url(#term_in)" stroke="#ffffff" stroke-opacity="0.14" stroke-width="2"/>
     <!-- Prompt >_ luminoso -->
-    <path d="M31 44 L54 62 L31 80" fill="none" stroke="#000000" stroke-opacity="0.4" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M31 42 L54 60 L31 78" fill="none" stroke="url(#term_g)" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M31 44L51.781 58.062C54.74 60.064 54.74 63.936 51.781 65.938L31 80" fill="none" stroke="#000000" stroke-opacity="0.4" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M31 42L51.781 56.062C54.74 58.064 54.74 61.936 51.781 63.938L31 78" fill="none" stroke="url(#term_g)" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M62 82 H95" stroke="#000000" stroke-opacity="0.4" stroke-width="10" stroke-linecap="round"/>
     <path d="M62 80 H95" stroke="#f8fafc" stroke-width="9.5" stroke-linecap="round"/>
   </g>

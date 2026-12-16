@@ -583,6 +583,7 @@ pub fn refresh() {
     window.set_wm_screen_gap(wm_gap_index(cfg.windows.screen_gap));
     window.set_wm_cycle(cfg.windows.cycle);
     set_colors_format(&window, cfg.colors.format);
+    set_spotify_options(&window, cfg.spotify.options);
     window.set_colors_paste(cfg.colors.paste_first as i32);
     window.set_colors_show_name(cfg.colors.show_name);
     window.set_colors_names(
@@ -1711,6 +1712,25 @@ fn wire(window: &Settings) {
         }
         save(|doc| config::set(doc, Some("colors"), "format", format.id()));
     });
+    // Lo que se elige se guarda por su id ("artist", "album"…).
+    let pick = |list: Vec<(&'static str, &'static str)>, i: i32| {
+        let id = list.get(i.max(0) as usize).map_or("", |(id, _)| *id);
+        if id.is_empty() { "all" } else { id }
+    };
+    window.on_spotify_set_close(|on| {
+        save(|doc| config::set(doc, Some("spotify"), "close_on_action", on));
+    });
+    window.on_spotify_set_music_only(|on| {
+        save(|doc| config::set(doc, Some("spotify"), "music_only", on));
+    });
+    window.on_spotify_set_top(move |i| {
+        let id = pick(vermar_media::Options::top_views(), i);
+        save(|doc| config::set(doc, Some("spotify"), "top_view", id));
+    });
+    window.on_spotify_set_library(move |i| {
+        let id = pick(vermar_media::Options::library_views(), i);
+        save(|doc| config::set(doc, Some("spotify"), "library_view", id));
+    });
     window.on_colors_set_paste(|i| {
         let action = if i == 1 { "paste" } else { "copy" };
         save(|doc| config::set(doc, Some("colors"), "primary_action", action));
@@ -1820,6 +1840,24 @@ const WM_GAPS: [u32; 4] = [0, 4, 8, 16];
 
 /// Cuántos nombres por grupo se pueden elegir en Colores (0: todos).
 const COLOR_NAMES: [usize; 4] = [5, 10, 25, 0];
+
+/// Las opciones de Spotify, con los nombres de sus filtros.
+fn set_spotify_options(window: &Settings, options: vermar_media::Options) {
+    use vermar_media::Options;
+    let labels = |list: &[(&str, &str)]| {
+        let labels: Vec<SharedString> = list.iter().map(|(_, name)| (*name).into()).collect();
+        ModelRc::new(VecModel::from(labels))
+    };
+    let place =
+        |list: &[(&str, &str)], id: &str| list.iter().position(|o| o.0 == id).unwrap_or(0) as i32;
+    let (top, library) = (Options::top_views(), Options::library_views());
+    window.set_spotify_close(options.close_on_action);
+    window.set_spotify_music_only(options.music_only);
+    window.set_spotify_tops(labels(&top));
+    window.set_spotify_top(place(&top, options.top_view));
+    window.set_spotify_libraries(labels(&library));
+    window.set_spotify_library(place(&library, options.library_view));
+}
 
 /// La lista de formatos de Colores, el elegido y cómo se ve.
 fn set_colors_format(window: &Settings, format: vermar_colors::Format) {

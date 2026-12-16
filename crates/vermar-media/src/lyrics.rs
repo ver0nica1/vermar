@@ -15,8 +15,29 @@ pub struct Line {
     pub text: String,
 }
 
-/// La letra, renglón por renglón. `Ok(vec![])` si no se encontró.
+/// El título sin lo que sobra para buscar: "Luna (Remix) - En vivo" → "Luna".
+fn clean_title(title: &str) -> &str {
+    let lower = title.trim().to_lowercase();
+    if ["(", "[", "feat.", "ft.", "featuring"].iter().any(|s| lower.starts_with(s)) {
+        return title;
+    }
+    let cuts = ["(", "[", " - ", " feat.", " Feat.", " ft.", " Ft.", " featuring "];
+    let end = cuts.iter().filter_map(|c| title.find(c)).min();
+    end.map_or(title, |end| title[..end].trim())
+}
+
+/// La letra, renglón por renglón. `Ok(vec![])` si no se encontró. Si con el
+/// título completo no sale, se prueba sin "(feat. …)", "- Remastered"…
 pub fn fetch(title: &str, artist: &str, album: &str, seconds: u64) -> Result<Vec<Line>, String> {
+    let lines = fetch_exact(title, artist, album, seconds)?;
+    let clean = clean_title(title);
+    if lines.is_empty() && clean != title {
+        return fetch_exact(clean, artist, album, seconds);
+    }
+    Ok(lines)
+}
+
+fn fetch_exact(title: &str, artist: &str, album: &str, seconds: u64) -> Result<Vec<Line>, String> {
     let agent = web::make_agent();
     // El artista que da Windows puede traer varios: "A, B" → se busca por "A".
     let main_artist = artist.split([',', '&']).next().unwrap_or(artist).trim();
@@ -149,6 +170,15 @@ mod tests {
         let plain = lines_of(&json!({ "plainLyrics": "uno\n\ndos" }));
         assert_eq!(plain.len(), 2);
         assert_eq!(active(&plain, S(99)), None);
+    }
+
+    #[test]
+    fn titulos_limpios() {
+        assert_eq!(clean_title("Luna (feat. Feid)"), "Luna");
+        assert_eq!(clean_title("Real Love - Remastered 2015"), "Real Love");
+        assert_eq!(clean_title("Canción ft. Alguien"), "Canción");
+        assert_eq!(clean_title("(I Can't Get No) Satisfaction"), "(I Can't Get No) Satisfaction");
+        assert_eq!(clean_title("Luna"), "Luna");
     }
 
     #[test]

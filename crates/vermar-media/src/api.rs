@@ -50,7 +50,7 @@ impl ApiError {
 
 /// Algo de Spotify en una lista: canción, artista, álbum, playlist, podcast
 /// o dispositivo.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Entry {
     /// "track", "artist", "album", "playlist", "show", "episode", "device",
     /// "liked" (Tus me gusta).
@@ -63,25 +63,22 @@ pub struct Entry {
     pub url: String,
     /// La carátula más pequeña (para descargar y mostrar en la fila).
     pub image: Option<String>,
-    /// Dispositivo: ¿es el activo? Cola: ¿es lo que suena?
+    /// La misma en mediano, para las cuadrículas.
+    pub cover: Option<String>,
+    /// Dispositivo: ¿es el activo? Cola: ¿es lo que suena? Álbum: ¿es un
+    /// sencillo o un EP?
     pub flag: bool,
-    /// Lo que va a la derecha: la duración de una canción o un episodio.
+    /// Lo que va a la derecha: la duración de una canción o un episodio,
+    /// cuántas canciones tiene o, en un dispositivo, su volumen.
     pub detail: String,
     /// Playlist: su versión (cambia cuando cambian sus canciones).
     pub snapshot: String,
+    /// Canción: su álbum.
+    pub album: Option<Box<Entry>>,
 }
 
-/// La canción que suena según la cuenta.
-#[derive(Debug, Clone)]
-pub struct Track {
-    pub id: String,
-    pub uri: String,
-    pub url: String,
-    pub title: String,
-    pub artist: String,
-    pub album: String,
-    pub duration_ms: u64,
-}
+/// La última canción que se vio en la cuenta, como la manda Spotify.
+const LAST_FILE: &str = "ultima.json";
 
 pub struct Api {
     dir: PathBuf,
@@ -173,6 +170,8 @@ impl Api {
                 ApiError::Premium
             } else if reason == "NO_ACTIVE_DEVICE" || lower.contains("no active device") {
                 ApiError::NoDevice
+            } else if reason == "VOLUME_CONTROL_DISALLOW" || lower.contains("control device volume") {
+                ApiError::Other("Ese dispositivo no deja cambiarle el volumen desde aquí".into())
             } else if status == 401 {
                 ApiError::NotConnected
             } else if message.is_empty() {
@@ -189,42 +188,42 @@ impl Api {
 
     // --- Lo que suena -----------------------------------------------------
 
-    /// La canción que suena (o `None` si no suena nada en la cuenta).
-    pub fn current_track(&self) -> Result<Option<Track>, ApiError> {
-        let json = self.get("/me/player/currently-playing")?;
+    /// Lo que suena en la cuenta, sea canción o episodio.
+    pub fn current(&self) -> Result<Option<Entry>, ApiError> {
+        let json = self.get("/me/player/currently-playing?additional_types=track,episode")?;
         let item = &json["item"];
-        if item.is_null() || item["type"].as_str() != Some("track") {
+        remember(&self.dir, item);
+        Ok(item["uri"].as_str().map(|_| entry(item, item["type"].as_str().unwrap_or("track"))))
+    }
+
+    /// La canción que muestra Windows, en la cuenta. Con un rato en pausa,
+    /// Spotify responde que no suena nada: entonces es la última que se vio, o
+    /// se busca. Solo vale si también es del mismo álbum: la misma canción
+    /// puede estar como sencillo, y te puede gustar una y la otra no.
+    pub fn find(&self, title: &str, artist: &str, album: &str) -> Result<Option<Entry>, ApiError> {
+        if let Some(now) = self.current()?.filter(|e| e.title == title) {
+            return Ok(Some(now));
+        }
+        if let Some(last) = last_song(&self.dir).filter(|i| is_song(i, title, artist, album)) {
+            return Ok(Some(entry(&last, "track")));
+        }
+        if album.is_empty() {
             return Ok(None);
         }
-        Ok(Some(Track {
-            id: item["id"].as_str().unwrap_or("").to_string(),
-            uri: item["uri"].as_str().unwrap_or("").to_string(),
-            url: item["external_urls"]["spotify"].as_str().unwrap_or("").to_string(),
-            title: item["name"].as_str().unwrap_or("").to_string(),
-            artist: artists(item),
-            album: item["album"]["name"].as_str().unwrap_or("").to_string(),
-            duration_ms: item["duration_ms"].as_u64().unwrap_or(0),
-        }))
-    }
-
-    fn current_or_err(&self) -> Result<Track, ApiError> {
-        self.current_track()?
-            .filter(|t| !t.id.is_empty())
-            .ok_or_else(|| ApiError::Other("No suena ninguna canción en tu cuenta".into()))
-    }
-
-    /// Me gusta (la guarda en "Tus me gusta"). Devuelve el título.
-    pub fn like(&self) -> Result<String, ApiError> {
-        let t = self.current_or_err()?;
-        self.call(Method::Put, &library_path(&t.uri), None)?;
-        Ok(t.title)
-    }
-
-    /// Ya no me gusta (la quita de "Tus me gusta"). Devuelve el título.
-    pub fn unlike(&self) -> Result<String, ApiError> {
-        let t = self.current_or_err()?;
-        self.call(Method::Delete, &library_path(&t.uri), None)?;
-        Ok(t.title)
+        let clean = |s: &str| s.replace('"', " ");
+        let first = artist.split(", ").next().unwrap_or("");
+        for query in [
+            format!("track:\"{}\" artist:\"{}\"", clean(title), clean(first)),
+            format!("{title} {first} {album}"),
+        ] {
+            let json = self.get(&format!("/search?q={}&type=track&limit=10", web::url_encode(&query)))?;
+            let items = json["tracks"]["items"].as_array();
+            if let Some(item) = items.into_iter().flatten().find(|i| is_song(i, title, artist, album)) {
+                remember(&self.dir, item);
+                return Ok(Some(entry(item, "track")));
+            }
+        }
+        Ok(None)
     }
 
     /// Agrega `uri` a la playlist. Devuelve su versión nueva.
@@ -272,6 +271,24 @@ impl Api {
         let playing = self.get("/me/player")?["is_playing"].as_bool() == Some(true);
         let path = if playing { "/me/player/pause" } else { "/me/player/play" };
         self.call(Method::Put, path, None).map(|_| ())
+    }
+
+    /// El volumen de Spotify (0 a 100) en el dispositivo donde suena.
+    pub fn volume(&self) -> Result<u32, ApiError> {
+        self.get("/me/player")?["device"]["volume_percent"]
+            .as_u64()
+            .map(|v| v.min(100) as u32)
+            .ok_or_else(no_volume)
+    }
+
+    /// Mueve el volumen de Spotify, el mismo de la barra de la app (solo
+    /// Premium).
+    pub fn set_volume(&self, level: u32) -> Result<(), ApiError> {
+        let path = format!("/me/player/volume?volume_percent={}", level.min(100));
+        match self.call(Method::Put, &path, None) {
+            Err(ApiError::NoDevice) => Err(no_volume()),
+            result => result.map(|_| ()),
+        }
     }
 
     /// Salta a la siguiente (solo Premium).
@@ -335,17 +352,13 @@ impl Api {
         let mut out = vec![Entry {
             kind: "liked".into(),
             title: "Tus me gusta".into(),
-            subtitle: String::new(),
-            uri: String::new(),
             url: "https://open.spotify.com/collection/tracks".into(),
-            image: None,
-            flag: false,
-            snapshot: String::new(),
             detail: liked
                 .as_ref()
                 .and_then(|l| l["total"].as_u64())
                 .map(songs)
                 .unwrap_or_default(),
+            ..Entry::default()
         }];
         let list = |json: &Value, key: &str| -> Vec<Value> {
             json[key].as_array().cloned().unwrap_or_default()
@@ -380,6 +393,43 @@ impl Api {
                     .filter(|i| !i["episode"].is_null())
                     .map(|i| entry(&i["episode"], "episode")),
             );
+        }
+        Ok(out)
+    }
+
+    /// ¿Cuáles están en tu biblioteca? En el mismo orden que `uris`.
+    pub fn saved_all(&self, uris: &[String]) -> Result<Vec<bool>, ApiError> {
+        let mut out = Vec::with_capacity(uris.len());
+        for some in uris.chunks(40) {
+            let json = self.get(&format!("/me/library/contains?uris={}", web::url_encode(&some.join(","))))?;
+            out.extend((0..some.len()).map(|i| json[i].as_bool() == Some(true)));
+        }
+        Ok(out)
+    }
+
+    /// Guarda algo en tu biblioteca (`on`) o lo quita.
+    pub fn set_saved(&self, uri: &str, on: bool) -> Result<(), ApiError> {
+        let method = if on { Method::Put } else { Method::Delete };
+        self.call(method, &library_path(uri), None).map(|_| ())
+    }
+
+    /// Las canciones más conocidas de un artista. Spotify ya no da esa lista:
+    /// son las primeras suyas que salen al buscarlo.
+    pub fn popular(&self, artist: &str, name: &str) -> Result<Vec<Entry>, ApiError> {
+        let query = web::url_encode(&format!("artist:\"{name}\""));
+        let mut out: Vec<Entry> = Vec::new();
+        for page in 0..2 {
+            let json = self.get(&format!("/search?q={query}&type=track&limit=10&offset={}", page * 10))?;
+            let items = json["tracks"]["items"].as_array().cloned().unwrap_or_default();
+            let by_artist = |i: &&Value| {
+                i["artists"].as_array().is_some_and(|a| a.iter().any(|a| a["id"].as_str() == Some(artist)))
+            };
+            for song in items.iter().filter(by_artist).map(|i| entry(i, "track")) {
+                // La misma canción sale como sencillo y en el álbum.
+                if !out.iter().any(|e| e.title == song.title && e.subtitle.split(" · ").next() == song.subtitle.split(" · ").next()) {
+                    out.push(song);
+                }
+            }
         }
         Ok(out)
     }
@@ -458,36 +508,67 @@ impl Api {
                 title: d["name"].as_str().unwrap_or("Dispositivo").to_string(),
                 subtitle: device_type(d["type"].as_str().unwrap_or("")),
                 uri: d["id"].as_str().unwrap_or("").to_string(),
-                url: String::new(),
-                image: None,
                 flag: d["is_active"].as_bool().unwrap_or(false),
-                detail: String::new(),
-                snapshot: String::new(),
+                detail: d["volume_percent"].as_u64().map(|v| format!("{v} %")).unwrap_or_default(),
+                ..Entry::default()
             })
             .collect())
+    }
+
+    /// Una página de lo que hay dentro de algo: las canciones de un álbum, una
+    /// playlist o "Tus me gusta", los álbumes de un artista o los episodios de
+    /// un podcast. Dice también si quedan más.
+    pub fn inside(&self, kind: &str, id: &str, page: usize) -> Result<(Vec<Entry>, bool), ApiError> {
+        let path = inside_path(kind, id, page)
+            .ok_or_else(|| ApiError::Other("Esto no se puede abrir".into()))?;
+        let json = self.get(&path)?;
+        let entries = json["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|i| {
+                let item = match kind {
+                    "playlist" => &i["item"],
+                    "liked" => &i["track"],
+                    _ => i,
+                };
+                // Una canción que Spotify ya no tiene llega vacía.
+                item["uri"].as_str()?;
+                Some(match kind {
+                    "artist" => entry(item, "album"),
+                    "show" => Entry {
+                        // El nombre y la foto son los del podcast.
+                        subtitle: String::new(),
+                        image: None,
+                        cover: None,
+                        ..entry(item, "episode")
+                    },
+                    _ => entry(item, item["type"].as_str().unwrap_or("track")),
+                })
+            })
+            .collect();
+        Ok((entries, !json["next"].is_null()))
     }
 
     // --- Reproducir -------------------------------------------------------
 
     /// Reproduce algo de una lista (solo Premium).
-    pub fn play(&self, entry: &Entry) -> Result<(), ApiError> {
-        self.play_on(entry, None)
+    pub fn play(&self, start: &Start) -> Result<(), ApiError> {
+        self.play_on(start, None)
     }
 
     /// Reproduce algo en un dispositivo en particular (su id), o en el activo.
-    pub fn play_on(&self, entry: &Entry, device: Option<&str>) -> Result<(), ApiError> {
+    pub fn play_on(&self, start: &Start, device: Option<&str>) -> Result<(), ApiError> {
         let path = match device {
             Some(id) => format!("/me/player/play?device_id={}", web::url_encode(id)),
             None => "/me/player/play".to_string(),
         };
-        let body = match entry.kind.as_str() {
-            "track" | "episode" => json!({ "uris": [entry.uri] }),
-            "liked" => {
-                let me = self.get("/me")?;
-                let id = me["id"].as_str().unwrap_or("");
-                json!({ "context_uri": format!("spotify:user:{id}:collection") })
-            }
-            _ => json!({ "context_uri": entry.uri }),
+        let body = if start.entry.kind == "liked" {
+            let me = self.get("/me")?;
+            let id = me["id"].as_str().unwrap_or("");
+            json!({ "context_uri": format!("spotify:user:{id}:collection") })
+        } else {
+            start.body()
         };
         self.call(Method::Put, &path, Some(body)).map(|_| ())
     }
@@ -512,6 +593,64 @@ impl Api {
     pub fn thumbnail(&self, url: &str) -> Option<PathBuf> {
         thumbnail(&self.agent, &self.dir, url)
     }
+}
+
+/// Lo que se va a reproducir.
+#[derive(Debug, Clone)]
+pub struct Start {
+    pub entry: Entry,
+    /// El álbum o la playlist donde está la canción: al terminar, sigue con
+    /// las demás.
+    pub context: Option<String>,
+    /// Lo que va después, si no hay `context` ("Tus me gusta").
+    pub next: Vec<String>,
+}
+
+impl Start {
+    fn body(&self) -> Value {
+        let uri = &self.entry.uri;
+        match (self.entry.kind.as_str(), &self.context) {
+            ("track" | "episode", Some(context)) => {
+                json!({ "context_uri": context, "offset": { "uri": uri } })
+            }
+            ("track" | "episode", None) => {
+                let uris: Vec<&String> = std::iter::once(uri).chain(&self.next).collect();
+                json!({ "uris": uris })
+            }
+            _ => json!({ "context_uri": uri }),
+        }
+    }
+}
+
+impl From<Entry> for Start {
+    fn from(entry: Entry) -> Self {
+        Self { entry, context: None, next: Vec::new() }
+    }
+}
+
+/// Dónde está lo que hay dentro de algo (ver [`Api::inside`]).
+fn inside_path(kind: &str, id: &str, page: usize) -> Option<String> {
+    Some(match kind {
+        "album" => format!("/albums/{id}/tracks?limit=50&offset={}", page * 50),
+        "playlist" => format!(
+            "/playlists/{id}/items?limit=50&offset={}&fields=next,items(item(type,name,uri,duration_ms,\
+             external_urls(spotify),artists(name),images,show(name),\
+             album(type,name,uri,images,album_type,release_date,total_tracks,artists(name),external_urls(spotify))))",
+            page * 50
+        ),
+        "liked" => format!("/me/tracks?limit=50&offset={}", page * 50),
+        "show" => format!("/shows/{id}/episodes?limit=50&offset={}", page * 50),
+        // Spotify los da de a 10: primero los álbumes y luego los sencillos.
+        "artist" => format!(
+            "/artists/{id}/albums?include_groups=album,single&limit=10&offset={}",
+            page * 10
+        ),
+        _ => return None,
+    })
+}
+
+fn no_volume() -> ApiError {
+    ApiError::Other("Pon algo a sonar en Spotify para cambiar el volumen".into())
 }
 
 fn library_path(uri: &str) -> String {
@@ -546,6 +685,65 @@ fn smallest_image(item: &Value) -> Option<String> {
         .map(|(_, u)| u.to_string())
 }
 
+/// La más chica que se vea bien en una ficha grande (o la mayor que haya).
+fn cover_image(item: &Value) -> Option<String> {
+    let images = item["images"]
+        .as_array()
+        .or_else(|| item["album"]["images"].as_array())?;
+    let sizes = || images.iter().filter_map(|i| Some((i["width"].as_u64().unwrap_or(0), i["url"].as_str()?)));
+    sizes()
+        .filter(|(w, _)| *w >= 200)
+        .min_by_key(|(w, _)| *w)
+        .or_else(|| sizes().max_by_key(|(w, _)| *w))
+        .map(|(_, u)| u.to_string())
+}
+
+fn last_song(dir: &Path) -> Option<Value> {
+    serde_json::from_str(&std::fs::read_to_string(dir.join(LAST_FILE)).ok()?).ok()
+}
+
+/// Guarda la canción que suena, para reconocerla cuando lleve un rato en pausa.
+pub(crate) fn remember(dir: &Path, item: &Value) {
+    let uri = item["uri"].as_str().unwrap_or("");
+    if !uri.starts_with("spotify:track:") || last_song(dir).is_some_and(|l| l["uri"].as_str() == Some(uri)) {
+        return;
+    }
+    let mut item = item.clone();
+    // Los países donde está: cientos de letras que no se usan.
+    if let Some(song) = item.as_object_mut() {
+        song.remove("available_markets");
+    }
+    if let Some(album) = item["album"].as_object_mut() {
+        album.remove("available_markets");
+    }
+    let _ = std::fs::write(dir.join(LAST_FILE), item.to_string());
+}
+
+/// Al cerrar la sesión.
+pub(crate) fn forget_last(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(LAST_FILE));
+}
+
+/// ¿`item` es esa canción de ese álbum? Sin contar mayúsculas ni signos.
+/// Windows puede dar solo el primer artista o todos.
+fn is_song(item: &Value, title: &str, artist: &str, album: &str) -> bool {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let same = |a: Option<&str>, b: &str| a.is_some_and(|a| a == b || (!plain(a).is_empty() && plain(a) == plain(b)));
+    let by = same(Some(&artists(item)), artist)
+        || item["artists"].as_array().is_some_and(|a| a.iter().any(|a| same(a["name"].as_str(), artist)));
+    by && same(item["name"].as_str(), title) && same(item["album"]["name"].as_str(), album)
+}
+
+/// El código para poner el reproductor de Spotify en una página web.
+pub fn embed_code(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://open.spotify.com/")?;
+    Some(format!(
+        "<iframe style=\"border-radius:12px\" src=\"https://open.spotify.com/embed/{rest}?utm_source=generator\" \
+         width=\"100%\" height=\"352\" frameBorder=\"0\" allowfullscreen=\"\" \
+         allow=\"autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture\" loading=\"lazy\"></iframe>"
+    ))
+}
+
 fn entry(item: &Value, kind: &str) -> Entry {
     let subtitle = match kind {
         "track" => {
@@ -559,7 +757,16 @@ fn entry(item: &Value, kind: &str) -> Entry {
                 .join(" · ")
         }
         "episode" => item["show"]["name"].as_str().unwrap_or("Episodio").to_string(),
-        "album" => artists(item),
+        // "Feid · 2026", como en Raycast.
+        "album" => [
+            artists(item).as_str(),
+            item["release_date"].as_str().and_then(|d| d.get(..4)).unwrap_or(""),
+        ]
+        .iter()
+        .filter(|s| !s.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" · "),
         "playlist" => item["owner"]["display_name"].as_str().unwrap_or("").to_string(),
         "show" => item["publisher"].as_str().unwrap_or("Podcast").to_string(),
         _ => String::new(),
@@ -571,9 +778,20 @@ fn entry(item: &Value, kind: &str) -> Entry {
         uri: item["uri"].as_str().unwrap_or("").to_string(),
         url: item["external_urls"]["spotify"].as_str().unwrap_or("").to_string(),
         image: smallest_image(item),
-        flag: false,
+        cover: cover_image(item),
+        album: (kind == "track" && item["album"]["uri"].is_string())
+            .then(|| Box::new(entry(&item["album"], "album"))),
+        flag: kind == "album" && item["album_type"].as_str() == Some("single"),
         snapshot: snapshot(Some(item)),
-        detail: if kind == "playlist" {
+        detail: if kind == "album" {
+            item["total_tracks"].as_u64().map(songs).unwrap_or_default()
+        } else if kind == "show" {
+            match item["total_episodes"].as_u64() {
+                Some(1) => "1 episodio".into(),
+                Some(n) => format!("{n} episodios"),
+                None => String::new(),
+            }
+        } else if kind == "playlist" {
             // Cuántas canciones tiene ("tracks" o, en la API nueva, "items").
             item["tracks"]["total"]
                 .as_u64()
@@ -653,6 +871,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reconoce_la_cancion_en_pausa() {
+        let item = json!({
+            "name": "Nunca Se Quita", "uri": "spotify:track:1",
+            "artists": [{ "name": "Gotay \"El Autentiko\"" }, { "name": "Otro" }],
+            "album": { "name": "El Mixtape", "available_markets": ["CO"] }, "available_markets": ["CO"],
+        });
+        assert!(is_song(&item, "Nunca se quita", "Gotay “El Autentiko”", "El Mixtape"));
+        assert!(is_song(&item, "Nunca Se Quita", "Gotay \"El Autentiko\", Otro", "El Mixtape"));
+        // La misma, pero como sencillo: no es esa.
+        assert!(!is_song(&item, "Nunca Se Quita", "Otro", "Nunca Se Quita"));
+        assert!(!is_song(&item, "Nunca Se Quita", "Alguien", "El Mixtape"));
+
+        let dir = std::env::temp_dir().join(format!("vermar-ultima-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        remember(&dir, &item);
+        remember(&dir, &json!({ "uri": "spotify:episode:2" }));
+        let last = last_song(&dir).unwrap();
+        assert_eq!(last["uri"], "spotify:track:1");
+        assert!(last["available_markets"].is_null() && last["album"]["available_markets"].is_null());
+        forget_last(&dir);
+        assert!(last_song(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn entrada_de_cancion() {
         let item = json!({
             "name": "Tití Me Preguntó",
@@ -666,7 +909,52 @@ mod tests {
         let e = entry(&item, "track");
         assert_eq!(e.subtitle, "Bad Bunny · Un Verano Sin Ti");
         assert_eq!(e.image.as_deref(), Some("chica"));
+        assert_eq!(e.cover.as_deref(), Some("grande"));
+        // Sin la dirección del álbum no se puede ir a él.
+        assert!(e.album.is_none());
         assert_eq!(e.url, "https://open.spotify.com/track/1");
+    }
+
+    /// Una canción de un álbum o una playlist sigue con las demás.
+    #[test]
+    fn que_se_reproduce() {
+        let item = json!({ "name": "Luna", "uri": "spotify:track:1" });
+        let song = Start::from(entry(&item, "track"));
+        assert_eq!(song.body(), json!({ "uris": ["spotify:track:1"] }));
+        let liked = Start { next: vec!["spotify:track:2".into()], ..song.clone() };
+        assert_eq!(liked.body(), json!({ "uris": ["spotify:track:1", "spotify:track:2"] }));
+        let inside = Start { context: Some("spotify:album:9".into()), ..song };
+        assert_eq!(
+            inside.body(),
+            json!({ "context_uri": "spotify:album:9", "offset": { "uri": "spotify:track:1" } })
+        );
+        let album = json!({
+            "name": "Ferxxo", "uri": "spotify:album:9", "album_type": "single",
+            "release_date": "2026-09-18", "total_tracks": 8, "artists": [{ "name": "Feid" }]
+        });
+        let album = entry(&album, "album");
+        assert_eq!((album.subtitle.as_str(), album.detail.as_str()), ("Feid · 2026", "8 canciones"));
+        assert!(album.flag);
+        assert_eq!(Start::from(album).body(), json!({ "context_uri": "spotify:album:9" }));
+    }
+
+    #[test]
+    fn paginas_de_lo_que_se_abre() {
+        assert_eq!(
+            inside_path("album", "9", 1).as_deref(),
+            Some("/albums/9/tracks?limit=50&offset=50")
+        );
+        assert!(inside_path("artist", "9", 2).unwrap().ends_with("&limit=10&offset=20"));
+        assert!(!inside_path("playlist", "9", 0).unwrap().contains(' '));
+        assert_eq!(inside_path("track", "9", 0), None);
+    }
+
+    #[test]
+    fn codigo_para_insertar() {
+        let code = embed_code("https://open.spotify.com/track/1").unwrap();
+        assert!(code.contains("src=\"https://open.spotify.com/embed/track/1?utm_source=generator\""));
+        assert!(code.contains("height=\"352\" frameBorder=\"0\"") && !code.contains("  "));
+        assert_eq!(embed_code(""), None);
     }
 
     #[test]

@@ -63,6 +63,10 @@ fn tile_svg_bytes(name: &str) -> &'static [u8] {
         "web" => include_bytes!("../ui/icons/tiles/web.svg"),
         "link" => include_bytes!("../ui/icons/tiles/link.svg"),
         "lock" => include_bytes!("../ui/icons/tiles/lock.svg"),
+        "vol" => include_bytes!("../ui/icons/tiles/vol.svg"),
+        "vol-up" => include_bytes!("../ui/icons/tiles/vol-up.svg"),
+        "vol-down" => include_bytes!("../ui/icons/tiles/vol-down.svg"),
+        "vol-mute" => include_bytes!("../ui/icons/tiles/vol-mute.svg"),
         "moon" => include_bytes!("../ui/icons/tiles/moon.svg"),
         "power" => include_bytes!("../ui/icons/tiles/power.svg"),
         "store" => include_bytes!("../ui/icons/tiles/store.svg"),
@@ -109,6 +113,8 @@ fn tile_svg_bytes(name: &str) -> &'static [u8] {
         "sp-add" => include_bytes!("../ui/icons/tiles/sp-add.svg"),
         "sp-remove" => include_bytes!("../ui/icons/tiles/sp-remove.svg"),
         "sp-radio" => include_bytes!("../ui/icons/tiles/sp-radio.svg"),
+        "sp-dj" => include_bytes!("../ui/icons/tiles/sp-dj.svg"),
+        "sp-embed" => include_bytes!("../ui/icons/tiles/sp-embed.svg"),
         "sp-search" => include_bytes!("../ui/icons/tiles/sp-search.svg"),
         "sp-library" => include_bytes!("../ui/icons/tiles/sp-library.svg"),
         "sp-queue" => include_bytes!("../ui/icons/tiles/sp-queue.svg"),
@@ -135,6 +141,10 @@ fn canonical_tile_name(name: &str) -> &'static str {
         "web" => "web",
         "link" => "link",
         "lock" => "lock",
+        "vol" => "vol",
+        "vol-up" => "vol-up",
+        "vol-down" => "vol-down",
+        "vol-mute" => "vol-mute",
         "moon" => "moon",
         "power" => "power",
         "store" => "store",
@@ -180,6 +190,8 @@ fn canonical_tile_name(name: &str) -> &'static str {
         "sp-add" => "sp-add",
         "sp-remove" => "sp-remove",
         "sp-radio" => "sp-radio",
+        "sp-dj" => "sp-dj",
+        "sp-embed" => "sp-embed",
         "sp-search" => "sp-search",
         "sp-library" => "sp-library",
         "sp-queue" => "sp-queue",
@@ -562,6 +574,12 @@ pub fn fit(image: &Image, max_w: u32, max_h: u32, cover: bool) -> Image {
 /// que en el renderizador por software deja el borde dentado. Los SVG se
 /// devuelven igual.
 pub fn square_thumb(image: &Image, side: u32, round: bool) -> Image {
+    thumb(image, side, if round { side as f32 / 2.0 } else { 0.0 })
+}
+
+/// Como [`square_thumb`], con las esquinas redondeadas (`radius`, en píxeles
+/// físicos; la mitad del lado es un círculo).
+pub fn thumb(image: &Image, side: u32, radius: f32) -> Image {
     let size = image.size();
     let (w, h) = (size.width as usize, size.height as usize);
     if w == 0 || h == 0 || side == 0 {
@@ -585,13 +603,14 @@ pub fn square_thumb(image: &Image, side: u32, round: bool) -> Image {
     } else {
         resize(&square, s, s, side_u, side_u)
     };
-    if round {
-        let r = side as f32 / 2.0;
+    if radius > 0.0 {
+        let half = side as f32 / 2.0;
+        // Cuánto entra en la esquina (0 en los lados rectos).
+        let corner = |v: usize| ((v as f32 + 0.5 - half).abs() - (half - radius)).max(0.0);
         for y in 0..side_u {
             for x in 0..side_u {
-                let dx = x as f32 + 0.5 - r;
-                let dy = y as f32 + 0.5 - r;
-                let coverage = (r - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+                let distance = corner(x).hypot(corner(y));
+                let coverage = (radius - distance + 0.5).clamp(0.0, 1.0);
                 if coverage < 1.0 {
                     let i = (y * side_u + x) * 4;
                     for c in 0..4 {

@@ -26,9 +26,9 @@
     <!-- Cuadrícula sutil de osciloscopio -->
     <path d="M0 40 H128 M0 64 H128 M0 88 H128 M40 0 V128 M64 0 V128 M88 0 V128" stroke="#fb7185" stroke-opacity="0.12" stroke-width="1.5"/>
     <!-- Resplandor detrás del pulso -->
-    <path d="M12 66 H34 L46 34 L61 94 L76 48 L86 66 H116" fill="none" stroke="#fb7185" stroke-opacity="0.35" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M12 66.769L30.881 66.769C32.757 66.769 34.436 65.227 35.095 62.9L42.524 36.651C43.586 32.898 47.667 33.206 48.401 37.094L58.599 91.143C59.292 94.818 63.183 94.999 64.069 91.397L73.319 53.813C74.34 49.665 78.601 49.122 80.2 52.936L84.714 63.702C85.508 65.595 87.014 66.769 88.648 66.769L116 66.769" fill="none" stroke="#fb7185" stroke-opacity="0.35" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
     <!-- Pulso ECG nítido -->
-    <path d="M12 66 H34 L46 34 L61 94 L76 48 L86 66 H116" fill="none" stroke="url(#ecg)" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M12 66.769L30.881 66.769C32.757 66.769 34.436 65.227 35.095 62.9L42.524 36.651C43.586 32.898 47.667 33.206 48.401 37.094L58.599 91.143C59.292 94.818 63.183 94.999 64.069 91.397L73.319 53.813C74.34 49.665 78.601 49.122 80.2 52.936L84.714 63.702C85.508 65.595 87.014 66.769 88.648 66.769L116 66.769" fill="none" stroke="url(#ecg)" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
   <path d="M 64 3.5 C 118 3.5 124.5 10 124.5 64 C 124.5 118 118 124.5 64 124.5 C 10 124.5 3.5 118 3.5 64 C 3.5 10 10 3.5 64 3.5 Z" fill="none" stroke="url(#rim)" stroke-width="2.2"/>
 </svg>

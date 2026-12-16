@@ -73,7 +73,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "system",
         name: "Sistema",
-        description: "Bloquea, suspende, apaga o reinicia el equipo, cierra sesión y vacía la papelera.",
+        description: "Cambia el volumen del equipo, lo bloquea, suspende, apaga o reinicia, cierra sesión y vacía la papelera.",
         glyph: "power",
         providers: &["system"],
         keys: &[],
@@ -270,6 +270,9 @@ pub const TOOLS: &[Tool] = &[
             category: store::MEDIA,
             commands: &[
                 ("Ahora suena", "sp"),
+                ("Canción actual", "Comando"),
+                ("Solo reproducir", "sp tocar"),
+                ("Empezar DJ", "Comando"),
                 ("Buscar canciones, artistas y álbumes", "sp texto"),
                 ("Tu biblioteca", "sp biblioteca"),
                 ("Cola de reproducción", "sp cola"),
@@ -285,7 +288,10 @@ pub const TOOLS: &[Tool] = &[
                 ("Adelantar / atrasar 15 segundos", "Comando"),
                 ("Subir / bajar volumen, volumen 0–100 %", "Comando"),
                 ("Me gusta / ya no me gusta", "Comando"),
-                ("Copiar enlace / artista y título", "Comando"),
+                (
+                    "Copiar enlace, artista y título o código para insertar",
+                    "Comando",
+                ),
                 ("Iniciar radio de la canción", "Comando"),
             ],
             keywords: "spotify musica canciones reproductor player",
@@ -303,6 +309,100 @@ pub const TOOLS: &[Tool] = &[
         core: false,
     },
 ];
+
+/// Una herramienta que puede salir en el menú junto al reloj.
+pub struct Quick {
+    pub id: &'static str,
+    /// El comando que la abre. Vacío: tiene su propio submenú.
+    pub open: &'static str,
+    /// Su ícono en el menú (ver `MenuIcon` en `ui/traymenu.slint`).
+    pub icon: &'static str,
+    /// Cómo empiezan las claves de sus resultados (para contar su uso).
+    keys: &'static [&'static str],
+}
+
+const fn quick(
+    id: &'static str,
+    open: &'static str,
+    icon: &'static str,
+    keys: &'static [&'static str],
+) -> Quick {
+    Quick {
+        id,
+        open,
+        icon,
+        keys,
+    }
+}
+
+/// Las que se abren solas. No están las que necesitan que escribas algo en el
+/// buscador (Calculadora, Búsqueda web…). Las tres primeras son las que salen
+/// mientras todavía no se sabe qué usas.
+const QUICK: &[Quick] = &[
+    quick(
+        "clipboard",
+        "clipboard:open",
+        "clipboard",
+        &["clip:", "clipboard:"],
+    ),
+    quick("notes", "vermar:notes", "note", &["vermar:notes"]),
+    quick("emoji", "emoji:open", "emoji", &["emoji:"]),
+    quick("spotify", "", "music", &["spotify:"]),
+    quick("colors", "", "eyedropper", &["color:", "colors:"]),
+    quick("files", "files:open", "search", &["file:", "files:"]),
+    quick(
+        "snippets",
+        "snippets:open",
+        "text",
+        &["snippet:", "snippets:"],
+    ),
+    quick("translate", "translate:open", "web", &["translate:"]),
+    quick(
+        "processes",
+        "processes:open",
+        "close",
+        &["proc:", "processes:"],
+    ),
+    quick(
+        "projects",
+        "projects:open",
+        "code",
+        &["project:", "projects:"],
+    ),
+    quick("svgl", "svgl:open", "layers", &["svgl:"]),
+    quick("google-fonts", "gfonts:open", "fonts", &["gfonts:"]),
+];
+
+/// A qué herramienta de [`QUICK`] pertenece un resultado.
+pub fn quick_of(key: &str) -> Option<&'static str> {
+    QUICK
+        .iter()
+        .find(|q| q.keys.iter().any(|k| key.starts_with(k)))
+        .map(|q| q.id)
+}
+
+/// Las tres que más usas, de las que están prendidas. Si todavía no has usado
+/// tres, se completan con las primeras de [`QUICK`].
+pub fn most_used(app: &App) -> Vec<(&'static Quick, &'static str)> {
+    let config = app.config.borrow();
+    let mut engine = app.engine.borrow_mut();
+    let used: Vec<String> = engine.top_tools();
+    let used = used
+        .iter()
+        .filter_map(|id| QUICK.iter().find(|q| q.id == id));
+    let mut out: Vec<(&Quick, &str)> = Vec::new();
+    for q in used.chain(QUICK) {
+        if out.len() < 3
+            && !out.iter().any(|(o, _)| o.id == q.id)
+            && is_active(&config, q.id)
+            && (q.open.is_empty() || engine.available(q.open))
+            && let Some(tool) = TOOLS.iter().find(|t| t.id == q.id)
+        {
+            out.push((q, tool.name));
+        }
+    }
+    out
+}
 
 /// La página de Ajustes de la herramienta `id` (10 + su índice).
 pub fn page_of(id: &str) -> i32 {
@@ -360,7 +460,6 @@ pub fn apply(app: &App) {
     let config = app.config.borrow().clone();
     let (providers, keys) = disabled_sets(&config);
     app.engine.borrow_mut().set_disabled(providers, keys);
-    crate::tray::show_colors(is_active(&config, "colors"));
     if !is_active(&config, "notes") {
         crate::notes::close();
     }

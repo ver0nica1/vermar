@@ -31,8 +31,8 @@
     <circle cx="54" cy="35" r="3.8" fill="#27c93f"/>
     <line x1="16" y1="46" x2="112" y2="46" stroke="#ffffff" stroke-opacity="0.1" stroke-width="1.5"/>
     <!-- Símbolo </> colorido -->
-    <path d="M46 62 L32 74 L46 86" fill="none" stroke="#38bdf8" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M82 62 L96 74 L82 86" fill="none" stroke="#a78bfa" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M46 62L33.65 70.963C31.45 72.559 31.45 75.441 33.65 77.037L46 86" fill="none" stroke="#38bdf8" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M82 62L94.35 70.963C96.55 72.559 96.55 75.441 94.35 77.037L82 86" fill="none" stroke="#a78bfa" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M70 57 L58 91" fill="none" stroke="#f8fafc" stroke-width="6" stroke-linecap="round"/>
   </g>
   <path d="M 64 3.5 C 118 3.5 124.5 10 124.5 64 C 124.5 118 118 124.5 64 124.5 C 10 124.5 3.5 118 3.5 64 C 3.5 10 10 3.5 64 3.5 Z" fill="none" stroke="url(#rim)" stroke-width="2.2"/>

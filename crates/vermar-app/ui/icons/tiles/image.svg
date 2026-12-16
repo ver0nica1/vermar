@@ -27,7 +27,7 @@
     <rect x="20" y="22" width="88" height="80" rx="14" fill="#ffffff"/>
     <rect x="27" y="29" width="74" height="66" rx="9" fill="url(#im_sky)"/>
     <circle cx="82" cy="46" r="9" fill="#fde047"/>
-    <path d="M27 83 L50 57 L68 76 L79 65 L101 86 V95 H27 Z" fill="#1e293b" fill-opacity="0.72"/>
+    <path d="M27 83L46.4 61.1C48.3 58.9 51.6 58.8 53.6 60.9L64.6 72.5C66.5 74.5 69.6 74.5 71.5 72.5L75.6 68.4C77.4 66.6 80.4 66.5 82.3 68.2L101 86C101 91 97 95 92 95H36C31 95 27 91 27 86Z" fill="#1e293b" fill-opacity="0.72"/>
   </g>
   <path d="M 64 3.5 C 118 3.5 124.5 10 124.5 64 C 124.5 118 118 124.5 64 124.5 C 10 124.5 3.5 118 3.5 64 C 3.5 10 10 3.5 64 3.5 Z" fill="none" stroke="url(#rim)" stroke-width="2.2"/>
 </svg>

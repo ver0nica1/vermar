@@ -22,7 +22,7 @@
     <rect width="128" height="128" fill="url(#bg)"/>
   <rect width="128" height="128" fill="url(#g_glow)"/>
     <rect width="128" height="68" fill="url(#gloss)"/>
-    <rect x="32" y="36" width="14" height="56" rx="6" fill="#ffffff"/><polygon points="98,38 56,64 98,90" fill="#ffffff" stroke="#ffffff" stroke-width="5" stroke-linejoin="round"/>
+    <rect x="32" y="36" width="14" height="56" rx="6" fill="#ffffff"/><path d="M90.399 38.789L58.359 59.565C55.214 61.604 55.214 66.396 58.359 68.435L90.399 89.211C93.716 91.362 98 88.862 98 84.775L98 43.225C98 39.138 93.716 36.638 90.399 38.789Z" fill="#ffffff" stroke="#ffffff" stroke-width="5" stroke-linejoin="round"/>
   </g>
   <path d="M 64 3.5 C 118 3.5 124.5 10 124.5 64 C 124.5 118 118 124.5 64 124.5 C 10 124.5 3.5 118 3.5 64 C 3.5 10 10 3.5 64 3.5 Z" fill="none" stroke="url(#rim)" stroke-width="2.2"/>
 </svg>

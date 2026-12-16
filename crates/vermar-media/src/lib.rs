@@ -9,20 +9,21 @@
 //! de Spotify (no toca un video del navegador). Las órdenes y la lectura van
 //! en un hilo propio: el launcher nunca espera a Spotify.
 //!
-//! Sin cuenta también: adelantar y atrasar 15 s, volver a empezar, y el
-//! volumen de Spotify en el mezclador de Windows (`sp vol 40`).
+//! Sin cuenta también: adelantar y atrasar 15 s y volver a empezar.
 //!
 //! Con la cuenta conectada (Ajustes > Spotify, la API web): buscar dentro
-//! del launcher, tu biblioteca, la cola, elegir el dispositivo, me gusta, y
+//! del launcher, el volumen de Spotify (`sp vol 40`), tu biblioteca, la cola, elegir el dispositivo, me gusta, y
 //! agregar o quitar una canción de tus playlists. Cada una es una vista
 //! ([`View`]) con flecha para volver, como en Raycast; `sp cola` y Enter la
 //! abren. Reproducir algo de una lista, la cola y los dispositivos son solo
-//! para Premium (así lo pide Spotify). La letra viene de LRCLIB.
+//! para Premium (así lo pide Spotify). La letra viene de LRCLIB. Los
+//! artistas, álbumes y podcasts se ven en cuadrícula, y el submenú "Spotify"
+//! del ícono junto al reloj ([`menu`]) tiene lo de "Menu Bar Player".
 
 pub mod api;
 mod lyrics;
+pub mod menu;
 mod session;
-mod volume;
 pub mod web;
 
 use std::collections::{HashMap, HashSet};
@@ -30,12 +31,13 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 
-use vermar_core::{Action, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix};
+use vermar_core::{Action, Confirm, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix};
 
 pub use api::{Api, ApiError, Entry};
+use api::Start;
 use lyrics::Line;
 pub use session::{Command, NowPlaying, Repeat};
 pub use web::{AuthStatus, DASHBOARD_URL, REDIRECT_URI, is_client_id};
@@ -71,6 +73,53 @@ const LIBRARY_FILTERS: [Filter; 7] = [
     ("Podcasts", "podcast", Some("show")),
     ("Episodios", "episode", Some("episode")),
 ];
+
+/// Las opciones de Ajustes > Spotify, como en Raycast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    /// Cerrar el launcher después de reproducir, agregar a la cola, etc.
+    pub close_on_action: bool,
+    /// La búsqueda no muestra podcasts ni episodios.
+    pub music_only: bool,
+    /// Lo que sale primero en la búsqueda (tipo de Spotify).
+    pub top_view: &'static str,
+    /// Con qué filtro abre Tu biblioteca ("": todo).
+    pub library_view: &'static str,
+}
+
+impl Options {
+    const DEFAULT: Options =
+        Options { close_on_action: false, music_only: false, top_view: "artist", library_view: "" };
+
+    /// Los tipos para "Primero en la búsqueda": (tipo, nombre).
+    pub fn top_views() -> Vec<(&'static str, &'static str)> {
+        SEARCH_FILTERS.iter().filter_map(|(name, _, kind)| Some(((*kind)?, *name))).collect()
+    }
+
+    /// Los de "Vista inicial" de Tu biblioteca.
+    pub fn library_views() -> Vec<(&'static str, &'static str)> {
+        LIBRARY_FILTERS.iter().map(|(name, _, kind)| (kind.unwrap_or(""), *name)).collect()
+    }
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+static OPTIONS: RwLock<Options> = RwLock::new(Options::DEFAULT);
+
+fn options() -> Options {
+    OPTIONS.read().map_or(Options::DEFAULT, |o| *o)
+}
+
+pub fn set_options(new: Options) {
+    if let Ok(mut options) = OPTIONS.write() {
+        *options = new;
+    }
+}
+
 static SEARCH_FILTER: AtomicUsize = AtomicUsize::new(0);
 static LIBRARY_FILTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -91,10 +140,14 @@ pub enum View {
     Add,
     /// Las playlists que tienen la canción, para quitarla.
     Remove,
+    /// Lo que hay dentro de un álbum, una playlist, un artista o un podcast.
+    Open,
+    /// "Solo reproducir": escribes algo y Enter pone lo primero que sale.
+    Play,
 }
 
 impl View {
-    const ALL: [View; 8] = [
+    const ALL: [View; 10] = [
         View::Now,
         View::Search,
         View::Library,
@@ -103,6 +156,8 @@ impl View {
         View::Lyrics,
         View::Add,
         View::Remove,
+        View::Open,
+        View::Play,
     ];
 
     /// El prefijo que el launcher agrega por dentro.
@@ -116,11 +171,15 @@ impl View {
             View::Lyrics => "splyrics",
             View::Add => "spadd",
             View::Remove => "spremove",
+            View::Open => "spopen",
+            View::Play => "spplay",
         }
     }
 
     fn table(self) -> &'static [Filter] {
         match self {
+            // Podcasts y episodios van al final.
+            View::Search if options().music_only => &SEARCH_FILTERS[..SEARCH_FILTERS.len() - 2],
             View::Search => &SEARCH_FILTERS,
             View::Library => &LIBRARY_FILTERS,
             _ => &[],
@@ -151,6 +210,15 @@ impl View {
         }
     }
 
+    /// El filtro con el que abre la vista (Ajustes > Spotify).
+    pub fn first_filter(self) -> usize {
+        let kind = options().library_view;
+        match self {
+            View::Library => LIBRARY_FILTERS.iter().position(|f| f.2 == Some(kind)).unwrap_or(0),
+            _ => 0,
+        }
+    }
+
     /// El tipo de Spotify del filtro elegido (`None`: todo).
     fn kind(self) -> Option<&'static str> {
         self.table().get(self.filter())?.2
@@ -165,6 +233,8 @@ impl View {
             View::Devices => "Buscar un dispositivo…",
             View::Lyrics => "Buscar en la letra…",
             View::Add | View::Remove => "Buscar una playlist…",
+            View::Open => "Buscar canciones…",
+            View::Play => "¿Qué quieres oír?",
         }
     }
 
@@ -179,6 +249,8 @@ impl View {
             View::Lyrics => "Letra",
             View::Add => "Agregar a una playlist",
             View::Remove => "Quitar de una playlist",
+            View::Open => "Spotify",
+            View::Play => "Solo reproducir",
         }
     }
 }
@@ -211,6 +283,11 @@ fn library_section_of(kind: &str) -> &'static str {
         "episode" => "Episodios guardados",
         other => section_of(other),
     }
+}
+
+/// Lo que se ve en cuadrícula, con la foto grande.
+fn in_grid(kind: &str) -> bool {
+    matches!(kind, "artist" | "album" | "show")
 }
 
 /// El tipo con el que se filtra ("Tus me gusta" cuenta como playlist).
@@ -255,6 +332,35 @@ const OPEN_ADD: u32 = 312;
 const OPEN_DEVICES: u32 = 313;
 const REFRESH: u32 = 314;
 const TRANSFER: u32 = 301;
+/// Ir al álbum de una canción (de la fila, o la que suena).
+const OPEN_ALBUM: u32 = 308;
+const OPEN_NOW_ALBUM: u32 = 315;
+/// Las canciones más conocidas del artista de la fila.
+const OPEN_POPULAR: u32 = 309;
+/// Guardar un álbum en tu biblioteca, o quitarlo.
+const SAVE_ALBUM: u32 = 330;
+const UNSAVE_ALBUM: u32 = 331;
+/// Búsquedas recientes.
+const SEARCH_AGAIN: u32 = 332;
+const FORGET_SEARCH: u32 = 333;
+const FORGET_SEARCHES: u32 = 334;
+/// "Solo reproducir", "Empezar DJ" y "Copiar código para insertar".
+const PLAY_FIRST: u32 = 335;
+const START_DJ: u32 = 336;
+const COPY_EMBED: u32 = 337;
+
+/// Con "Cerrar al usar una acción", las que cierran el launcher.
+const CLOSING: [u32; 17] = [
+    PLAY_PAUSE, NEXT, PREVIOUS, SHUFFLE, REPEAT, RESTART, FORWARD, BACK, LIKE, UNLIKE, PLAY_ENTRY, QUEUE_ENTRY,
+    LIKE_ENTRY, TRANSFER, TOGGLE_QUEUE, SAVE_ALBUM, UNSAVE_ALBUM,
+];
+
+/// La playlist del DJ de Spotify.
+const DJ: &str = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq";
+/// La fila de la letra sin tiempos: el launcher la muestra como una página.
+pub const SHEET_KEY: &str = "spotify:row:sheet";
+/// "Canción actual": su subtítulo dice qué suena.
+pub const CURRENT_KEY: &str = "spotify:current";
 /// Agregar una canción de la lista a una playlist (abre la vista).
 const ADD_ENTRY: u32 = 307;
 /// Pausar o seguir lo primero de la cola, y saltar hasta una de las que siguen.
@@ -264,6 +370,8 @@ const SKIP_TO: u32 = 321;
 const PICK: u32 = 322;
 /// Quitar la canción de la playlist de la fila.
 const DROP: u32 = 325;
+/// Abrir el álbum, la playlist, el artista o el podcast de la fila.
+const OPEN_ENTRY: u32 = 326;
 /// Letra: ir al momento del renglón, y seguir (o no) la canción.
 const SEEK_LINE: u32 = 323;
 const FOLLOW: u32 = 324;
@@ -284,6 +392,8 @@ enum ListState {
     Lines(Vec<Line>),
     Playlists(Picker),
     About(About),
+    /// ¿Está en "Tus me gusta"?
+    Liked(bool),
     Failed(String),
 }
 
@@ -329,7 +439,51 @@ struct Follow {
     followed: Option<String>,
 }
 
+/// Avisa algo con el launcher cerrado.
+type Notify = Box<dyn Fn(&str) + Send + Sync>;
+
+/// La letra sin tiempos, para verla entera.
+#[derive(Clone, Default, PartialEq)]
+pub struct Sheet {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub text: String,
+}
+
+/// Las búsquedas recientes, la última primero.
+#[derive(Default)]
+struct Recent {
+    list: Vec<String>,
+    /// La que se guarda si la dejas escrita un momento, como en Raycast.
+    waiting: Option<(String, std::time::Instant)>,
+}
+
+impl Recent {
+    /// Guarda la que esperaba. `true`: cambió la lista.
+    fn settle(&mut self) -> bool {
+        let ready = self.waiting.as_ref().is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(3));
+        if !ready {
+            return false;
+        }
+        self.waiting.take().is_some_and(|(text, _)| self.add(text))
+    }
+
+    fn add(&mut self, text: String) -> bool {
+        if self.list.first() == Some(&text) {
+            return false;
+        }
+        let same = text.to_lowercase();
+        self.list.retain(|t| t.to_lowercase() != same);
+        self.list.insert(0, text);
+        self.list.truncate(50);
+        true
+    }
+}
+
 enum Job {
+    /// Leer Spotify ya y contestar con lo que suena.
+    Read(Sender<NowPlaying>),
     Refresh,
     ForceRefresh,
     Send(Command),
@@ -355,6 +509,9 @@ struct Inner {
     /// la que se acaba de pedir y la de la vista abierta.
     next_song: Mutex<Option<Song>>,
     song: Mutex<Option<Song>>,
+    /// Lo que se acaba de pedir abrir, y lo de la vista abierta.
+    next_opened: Mutex<Option<Entry>>,
+    opened: Mutex<Option<Entry>>,
     /// Las canciones de cada playlist revisada (su versión y, para que ocupen
     /// poco, solo un número por canción).
     songs_in: Mutex<HashMap<String, (String, HashSet<u64>)>>,
@@ -362,6 +519,17 @@ struct Inner {
     busy: AtomicBool,
     /// Cómo salió lo que se hizo en segundo plano.
     notice: Mutex<Option<Result<Outcome, String>>>,
+    /// Los álbumes que se sabe si están en tu biblioteca.
+    saved: Mutex<HashMap<String, bool>>,
+    /// Las fotos grandes ya pedidas.
+    covers: Mutex<HashSet<String>>,
+    recent: Mutex<Recent>,
+    sheet: Mutex<Option<Sheet>>,
+    /// Lo que se carga al abrir el menú junto al reloj.
+    menu: Mutex<menu::Data>,
+    menu_cv: Condvar,
+    /// Cómo avisar con el launcher cerrado.
+    notify: OnceLock<Notify>,
 }
 
 /// Suelta `busy` al terminar, pase lo que pase.
@@ -396,9 +564,18 @@ impl SpotifyControl {
             follow: Mutex::new(Follow::default()),
             next_song: Mutex::new(None),
             song: Mutex::new(None),
+            next_opened: Mutex::new(None),
+            opened: Mutex::new(None),
             songs_in: Mutex::new(HashMap::new()),
             busy: AtomicBool::new(false),
             notice: Mutex::new(None),
+            saved: Mutex::new(HashMap::new()),
+            covers: Mutex::new(HashSet::new()),
+            recent: Mutex::new(Recent { list: read_searches(art_dir.as_deref()), waiting: None }),
+            sheet: Mutex::new(None),
+            menu: Mutex::new(menu::Data::default()),
+            menu_cv: Condvar::new(),
+            notify: OnceLock::new(),
         });
         let worker = inner.clone();
         let lists_dir = art_dir.clone();
@@ -421,6 +598,24 @@ impl SpotifyControl {
     /// Lo último que se leyó.
     pub fn now(&self) -> NowPlaying {
         self.inner.state.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    /// Como [`Self::now`], pero recién leído de Windows (con el launcher
+    /// cerrado, lo guardado puede ser de una canción anterior).
+    fn now_fresh(&self) -> NowPlaying {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.post(Job::Read(tx));
+        rx.recv_timeout(Duration::from_millis(600)).unwrap_or_else(|_| self.now())
+    }
+
+    /// La canción que se está viendo, en la cuenta (aunque esté en pausa).
+    fn song(&self, api: &Api) -> Result<Option<Entry>, ApiError> {
+        let np = self.now_fresh();
+        if np.running && !np.title.is_empty() {
+            api.find(&np.title, &np.artist, &np.album)
+        } else {
+            api.current()
+        }
     }
 
     /// Pide volver a leer Spotify (en segundo plano).
@@ -527,10 +722,46 @@ impl SpotifyControl {
                 self.reset_follow();
                 return;
             }
-            View::Search | View::Library => return,
+            View::Open => {
+                if let Some(next) = self.inner.next_opened.lock().ok().and_then(|mut e| e.take())
+                    && let Ok(mut opened) = self.inner.opened.lock()
+                {
+                    *opened = Some(next);
+                }
+                return;
+            }
+            View::Search | View::Library | View::Play => return,
         };
         if let Ok(mut lists) = self.inner.lists.lock() {
             lists.retain(|req, _| !req.starts_with(forget));
+        }
+    }
+
+    /// Lo que está abierto en la vista `View::Open`.
+    pub fn opened(&self) -> Option<Entry> {
+        self.inner.opened.lock().ok()?.clone()
+    }
+
+    /// Vuelve a abrir `entry` al entrar a la vista `View::Open` (al volver).
+    pub fn open_next(&self, entry: Option<Entry>) {
+        if let Ok(mut next) = self.inner.next_opened.lock() {
+            *next = entry;
+        }
+    }
+
+    /// El nombre de la vista (abajo) y la ayuda de la barra. En `View::Open`
+    /// dependen de lo que se abrió.
+    pub fn view_texts(&self, view: View) -> (String, &'static str) {
+        match self.opened().filter(|_| view == View::Open) {
+            Some(e) => (
+                e.title,
+                match e.kind.as_str() {
+                    "artist" => "Buscar álbumes…",
+                    "show" => "Buscar episodios…",
+                    _ => view.placeholder(),
+                },
+            ),
+            None => (view.title().to_string(), view.placeholder()),
         }
     }
 
@@ -553,8 +784,10 @@ impl SpotifyControl {
     fn mark_liked(&self, liked: bool) {
         if let Ok(mut lists) = self.inner.lists.lock() {
             for state in lists.values_mut() {
-                if let ListState::About(about) = state {
-                    about.liked = Some(liked);
+                match state {
+                    ListState::About(about) => about.liked = Some(liked),
+                    ListState::Liked(now) => *now = liked,
+                    _ => {}
                 }
             }
         }
@@ -582,6 +815,90 @@ impl SpotifyControl {
         self.inner.follow.lock().ok()?.step(selected)
     }
 
+    /// Cómo avisar lo que pasa con el launcher cerrado (desde el menú junto al
+    /// reloj, o con "Cerrar al usar una acción").
+    pub fn on_notify(&self, notify: impl Fn(&str) + Send + Sync + 'static) {
+        let _ = self.inner.notify.set(Box::new(notify));
+    }
+
+    fn notify(&self, text: &str) {
+        if let Some(notify) = self.inner.notify.get().filter(|_| !text.is_empty()) {
+            notify(text);
+        }
+    }
+
+    /// ¿La vista se muestra en cuadrícula? (Artistas, álbumes y podcasts.)
+    pub fn grid(&self, view: View, text: &str) -> bool {
+        match view {
+            View::Search => !text.trim().is_empty() && view.kind().is_some_and(in_grid),
+            View::Library => view.kind().is_some_and(in_grid),
+            View::Open => self.opened().is_some_and(|e| e.kind == "artist"),
+            _ => false,
+        }
+    }
+
+    /// La letra sin tiempos de la fila [`SHEET_KEY`].
+    pub fn sheet(&self) -> Option<Sheet> {
+        self.inner.sheet.lock().ok()?.clone()
+    }
+
+    /// Baja las fotos grandes de `entries` que falten, mientras se esté viendo `req`.
+    fn need_covers(&self, req: &str, entries: &[Entry]) {
+        let (Some(dir), Ok(mut asked)) = (self.inner.art_dir.clone(), self.inner.covers.lock()) else {
+            return;
+        };
+        let queue: std::collections::VecDeque<String> = entries
+            .iter()
+            .filter_map(|e| e.cover.as_ref())
+            .filter(|url| cached_thumb(Some(&dir), url).is_none() && asked.insert(url.to_string()))
+            .cloned()
+            .collect();
+        drop(asked);
+        let workers = queue.len().min(6);
+        let queue = Arc::new(Mutex::new(queue));
+        for _ in 0..workers {
+            let (queue, inner, dir, req) = (queue.clone(), self.inner.clone(), dir.clone(), req.to_string());
+            let _ = std::thread::Builder::new().name("spotify-covers".into()).spawn(move || {
+                let client = Api::new(&dir);
+                loop {
+                    let Some(url) = queue.lock().ok().and_then(|mut q| q.pop_front()) else {
+                        return;
+                    };
+                    let seen = inner.wanted.lock().is_ok_and(|w| *w == req);
+                    if seen && client.thumbnail(&url).is_some() {
+                        inner.changed.store(true, Ordering::Release);
+                    } else if !seen && let Ok(mut asked) = inner.covers.lock() {
+                        // Se dejó de ver: se pide otra vez cuando vuelva.
+                        asked.remove(&url);
+                    }
+                }
+            });
+        }
+    }
+
+    /// Anota la búsqueda: si se queda escrita un momento, pasa a las recientes.
+    fn note_search(&self, text: &str) {
+        if text.chars().count() > 3
+            && let Ok(mut recent) = self.inner.recent.lock()
+            && recent.waiting.as_ref().is_none_or(|(waiting, _)| waiting != text)
+        {
+            recent.waiting = Some((text.to_string(), std::time::Instant::now()));
+        }
+    }
+
+    /// Quita una búsqueda reciente (`None`: todas).
+    fn forget_search(&self, text: Option<&str>) {
+        let Ok(mut recent) = self.inner.recent.lock() else {
+            return;
+        };
+        // La que esperaba guardarse volvería a salir.
+        if text.is_none_or(|t| recent.waiting.as_ref().is_some_and(|(w, _)| w.eq_ignore_ascii_case(t))) {
+            recent.waiting = None;
+        }
+        recent.list.retain(|t| text.is_some_and(|gone| t != gone));
+        write_searches(self.inner.art_dir.as_deref(), &recent.list);
+    }
+
     /// Cómo salió lo último que se hizo en segundo plano.
     pub fn take_notice(&self) -> Option<Result<Outcome, String>> {
         self.inner.notice.lock().ok()?.take()
@@ -603,18 +920,24 @@ impl SpotifyControl {
         }
         let busy = Busy(self.inner.clone());
         let control = self.clone();
+        let closes = options().close_on_action;
         std::thread::Builder::new()
             .name("spotify-do".into())
             .spawn(move || {
                 let busy = busy;
                 let result = run(&control, &Api::new(&dir)).map_err(|e| e.message());
-                if let Ok(mut notice) = busy.0.notice.lock() {
+                if closes {
+                    // El launcher ya se cerró: solo se avisa si algo no salió.
+                    if let Err(text) | Ok(Outcome::Warn(text)) = &result {
+                        control.notify(text);
+                    }
+                } else if let Ok(mut notice) = busy.0.notice.lock() {
                     *notice = Some(result);
                 }
                 busy.0.changed.store(true, Ordering::Release);
             })
             .map_err(|e| format!("No se pudo: {e}"))?;
-        Ok(Outcome::Working(doing))
+        Ok(if closes { Outcome::Hide } else { Outcome::Working(doing) })
     }
 
     /// Salta en la cola hasta `uri`, que en la lista que viste (`listed`)
@@ -772,6 +1095,14 @@ impl SpotifyControl {
         }
     }
 
+    /// Al poner algo a sonar cambian la cola y los dispositivos; lo demás
+    /// (lo que estás viendo) se queda.
+    fn clear_playing(&self) {
+        if let Ok(mut lists) = self.inner.lists.lock() {
+            lists.retain(|req, _| req != "queue" && req != "devices");
+        }
+    }
+
     fn post(&self, job: Job) {
         if let Ok(tx) = self.inner.tx.lock() {
             let _ = tx.send(job);
@@ -847,6 +1178,40 @@ fn position_now(fresh: &[String], uri: &str, position: usize, listed: &[String])
     }
 }
 
+fn searches_file(dir: Option<&Path>) -> Option<PathBuf> {
+    Some(dir?.join("busquedas.txt"))
+}
+
+fn read_searches(dir: Option<&Path>) -> Vec<String> {
+    let text = searches_file(dir).and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+}
+
+fn write_searches(dir: Option<&Path>, list: &[String]) {
+    if let Some(file) = searches_file(dir) {
+        let _ = file.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(file, list.join("\n"));
+    }
+}
+
+/// Averigua cuáles de los álbumes de `entries` están en tu biblioteca.
+fn check_saved(client: &Api, entries: &[Entry], inner: &Inner) {
+    let unknown: Vec<String> = {
+        let Ok(saved) = inner.saved.lock() else { return };
+        let albums = entries.iter().filter(|e| e.kind == "album" && !saved.contains_key(&e.uri));
+        albums.map(|e| e.uri.clone()).collect()
+    };
+    if unknown.is_empty() {
+        return;
+    }
+    if let Ok(found) = client.saved_all(&unknown)
+        && let Ok(mut saved) = inner.saved.lock()
+    {
+        saved.extend(unknown.into_iter().zip(found));
+        inner.changed.store(true, Ordering::Release);
+    }
+}
+
 fn work(rx: Receiver<Job>, inner: Arc<Inner>, art_dir: Option<PathBuf>) {
     // WinRT necesita COM iniciado en el hilo.
     // SAFETY: se inicia una vez en este hilo, que vive lo que dura la app.
@@ -879,7 +1244,7 @@ fn work(rx: Receiver<Job>, inner: Arc<Inner>, art_dir: Option<PathBuf>) {
                     sent = true;
                 }
                 Job::ForceRefresh => force_web = true,
-                Job::Refresh => {}
+                Job::Refresh | Job::Read(_) => {}
             }
         }
         if sent {
@@ -910,6 +1275,16 @@ fn work(rx: Receiver<Job>, inner: Arc<Inner>, art_dir: Option<PathBuf>) {
         if let Ok(mut loaded) = inner.loaded.lock() {
             *loaded = true;
             inner.loaded_cv.notify_all();
+        }
+        for job in &jobs {
+            if let Job::Read(reply) = job {
+                let _ = reply.send(now.clone());
+            }
+        }
+        if let Ok(mut recent) = inner.recent.lock()
+            && recent.settle()
+        {
+            write_searches(art_dir.as_deref(), &recent.list);
         }
 
         // Enriquecimiento opcional con Spotify Web API: playlist activa + su foto.
@@ -984,6 +1359,18 @@ fn load(req: &str, inner: &Arc<Inner>, dir: Option<&Path>) {
         }
         return;
     }
+    if let Some((kind, uri)) = req.strip_prefix("open:").and_then(|r| r.split_once(':')) {
+        return load_open(&client, req, (kind, uri), inner, dir, &stale, &store);
+    }
+    if let Some(song) = req.strip_prefix("liked:") {
+        let (title, artist) = song.split_once(SEP).unwrap_or((song, ""));
+        let album = shown(inner, title).album;
+        let track = client.find(title, artist, &album).ok().flatten();
+        if let Some(liked) = track.and_then(|t| client.saved(&t.uri).ok()) {
+            store(ListState::Liked(liked));
+        }
+        return;
+    }
     if req.starts_with("about:") {
         let known = inner.lists.lock().ok().and_then(|lists| match lists.get(req) {
             Some(ListState::About(about)) => Some(about.clone()),
@@ -1011,13 +1398,21 @@ fn load(req: &str, inner: &Arc<Inner>, dir: Option<&Path>) {
     };
     match result {
         Ok(entries) => {
+            if req == "libraryview"
+                && let Ok(mut saved) = inner.saved.lock()
+            {
+                saved.extend(entries.iter().filter(|e| e.kind == "album").map(|e| (e.uri.clone(), true)));
+            }
+            let albums: Vec<Entry> = entries.iter().filter(|e| e.kind == "album").cloned().collect();
+            // Lo que va en cuadrícula pide sus fotos grandes al mostrarse.
+            let grid = req.strip_prefix("search:").is_some_and(|r| in_grid(r.split(':').next().unwrap_or("")));
             let show = |entries: Vec<Entry>| {
-                let urls = missing_thumbs(&entries, dir);
+                let urls = if grid { Vec::new() } else { missing_thumbs(&entries, dir) };
                 store(ListState::Entries(entries));
                 // Las carátulas, después y en paralelo: la lista ya se ve, y
                 // cada una aparece apenas llega (antes bajaban de a una y se
                 // mostraban todas juntas al final).
-                fetch_thumbs(urls, req, inner, dir);
+                fetch_thumbs(urls, req, 60, inner, dir);
             };
             let playing = || {
                 let now = inner.state.lock().map(|s| s.clone()).unwrap_or_default();
@@ -1025,6 +1420,9 @@ fn load(req: &str, inner: &Arc<Inner>, dir: Option<&Path>) {
             };
             let first = entries.first().map(|e| e.title.clone());
             show(entries);
+            if !stale() {
+                check_saved(&client, &albums, inner);
+            }
             // Al cambiar de canción Windows lo sabe antes que la cuenta: si
             // la cola viene atrasada, se vuelve a mirar un par de veces.
             if req == "queue" {
@@ -1043,6 +1441,64 @@ fn load(req: &str, inner: &Arc<Inner>, dir: Option<&Path>) {
             }
         }
         Err(e) => store(ListState::Failed(e.message())),
+    }
+}
+
+/// Lo que hay dentro de algo (`what`: su tipo y su uri). Llega por páginas: la
+/// lista se ve con la primera y va creciendo, mientras la estés viendo.
+fn load_open(
+    client: &Api,
+    req: &str,
+    what: (&str, &str),
+    inner: &Arc<Inner>,
+    dir: &Path,
+    stale: &dyn Fn() -> bool,
+    store: &dyn Fn(ListState),
+) {
+    let (kind, uri) = what;
+    // De un artista, 100 álbumes (son 10 pedidos); de lo demás, 500.
+    let max = if kind == "artist" { 100 } else { 500 };
+    let mut all: Vec<Entry> = Vec::new();
+    let parent = inner.opened.lock().ok().and_then(|o| o.clone()).filter(|e| e.uri == uri);
+    // Las fotos que faltan: las de la lista y la de lo que se abrió.
+    let thumbs = |all: &[Entry]| {
+        let with_parent: Vec<Entry> = parent.iter().chain(all).cloned().collect();
+        fetch_thumbs(missing_thumbs(&with_parent, dir), req, max, inner, dir);
+    };
+    for page in 0.. {
+        if stale() {
+            // A medias no se guarda: al volver se pide otra vez.
+            if let Ok(mut lists) = inner.lists.lock() {
+                lists.remove(req);
+            }
+            return;
+        }
+        let found = if kind == "popular" {
+            let name = parent.as_ref().map_or("", |e| e.title.as_str());
+            client.popular(playlist_id(uri), name).map(|list| (list, false))
+        } else {
+            client.inside(kind, playlist_id(uri), page)
+        };
+        let more = match found {
+            Ok((entries, more)) => {
+                all.extend(entries);
+                more
+            }
+            Err(e) if page == 0 => return store(ListState::Failed(e.message())),
+            // Se queda con lo que alcanzó a llegar.
+            Err(_) => break,
+        };
+        store(ListState::Entries(all.clone()));
+        let last = !more || all.len() >= max;
+        if kind == "artist" {
+            // Van en cuadrícula: sus fotos grandes se piden al mostrarse.
+            check_saved(client, &all, inner);
+        } else if page == 0 || last {
+            thumbs(&all);
+        }
+        if last {
+            break;
+        }
     }
 }
 
@@ -1065,7 +1521,9 @@ fn load_about(
     dir: &Path,
     stale: &dyn Fn() -> bool,
 ) -> Result<bool, ApiError> {
-    let title = req["about:".len()..].split(SEP).next().unwrap_or("");
+    let song = &req["about:".len()..];
+    let (title, artist) = song.split_once(SEP).unwrap_or((song, ""));
+    let np = shown(inner, title);
     // Al cambiar de canción, la cuenta lo sabe un momento después que Windows.
     let mut track = None;
     for attempt in 0..4 {
@@ -1075,10 +1533,13 @@ fn load_about(
         if stale() {
             return Ok(false);
         }
-        track = client.current_track()?.filter(|t| t.title == title);
-        if track.is_some() {
+        track = client.current()?.filter(|t| t.title == title);
+        if track.is_some() || !np.playing {
             break;
         }
+    }
+    if track.is_none() {
+        track = client.find(title, artist, &np.album)?;
     }
     let Some(track) = track.filter(|t| t.uri.starts_with("spotify:track:")) else {
         return Ok(true);
@@ -1098,13 +1559,19 @@ fn load_about(
             _ => {}
         }
     }
-    fetch_thumbs(missing_thumbs(&found, dir), req, inner, dir);
+    fetch_thumbs(missing_thumbs(&found, dir), req, 60, inner, dir);
     about.playlists = found.into_iter().map(|e| (e.title, e.image)).collect();
     // Pudiste darle "me gusta" mientras se revisaba.
     if let Some(ListState::About(now)) = inner.lists.lock().ok().and_then(|l| l.get(req).cloned()) {
         about.liked = now.liked;
     }
     Ok(true)
+}
+
+/// Lo que muestra Windows, si todavía es la canción `title`.
+fn shown(inner: &Inner, title: &str) -> NowPlaying {
+    let now = inner.state.lock().map(|s| s.clone()).unwrap_or_default();
+    if now.title == title { now } else { NowPlaying::default() }
 }
 
 /// El pedido de lo que la cuenta dice de lo que suena.
@@ -1123,8 +1590,8 @@ fn load_picker(
     let chosen = inner.song.lock().ok().and_then(|s| s.clone());
     let song = match chosen {
         Some(song) => song,
-        None => client
-            .current_track()?
+        None => SpotifyControl { inner: inner.clone() }
+            .song(client)?
             .filter(|t| t.uri.starts_with("spotify:track:"))
             .map(|t| (t.uri, t.title))
             .ok_or_else(|| ApiError::Other("No suena ninguna canción en tu cuenta".into()))?,
@@ -1149,7 +1616,7 @@ fn load_picker(
         lists.insert(req.to_string(), ListState::Playlists(picker));
     }
     inner.changed.store(true, Ordering::Release);
-    fetch_thumbs(missing_thumbs(&list, dir), req, inner, dir);
+    fetch_thumbs(missing_thumbs(&list, dir), req, 60, inner, dir);
     let control = SpotifyControl { inner: inner.clone() };
     for playlist in &list {
         match control.contains(client, playlist, &song.0, stale) {
@@ -1185,14 +1652,13 @@ fn missing_thumbs(entries: &[Entry], dir: &Path) -> Vec<String> {
 /// Descarga las carátulas `urls` con varios hilos a la vez (en el orden de
 /// la lista: primero las de arriba) y avisa por cada una que llega. Si ya
 /// se pidió otra lista, deja de bajar las que faltan.
-fn fetch_thumbs(urls: Vec<String>, req: &str, inner: &Arc<Inner>, dir: &Path) {
+fn fetch_thumbs(urls: Vec<String>, req: &str, max: usize, inner: &Arc<Inner>, dir: &Path) {
     const THREADS: usize = 6;
-    const MAX: usize = 60;
     if urls.is_empty() {
         return;
     }
     let queue = Arc::new(Mutex::new(
-        urls.into_iter().take(MAX).collect::<std::collections::VecDeque<_>>(),
+        urls.into_iter().take(max).collect::<std::collections::VecDeque<_>>(),
     ));
     let workers = THREADS.min(queue.lock().map(|q| q.len()).unwrap_or(0));
     for _ in 0..workers {
@@ -1274,13 +1740,14 @@ fn filter_of(raw: &str) -> Option<&str> {
 
 /// Lo que se escribe después de `sp ` para llegar a una vista (sale su
 /// comando arriba y Enter la abre).
-const SUBMODES: [(&str, &str); 6] = [
+const SUBMODES: [(&str, &str); 7] = [
     ("biblioteca", "spotify:library"),
     ("cola", "spotify:queue"),
     ("dispositivos", "spotify:devices"),
     ("letra", "spotify:lyrics"),
     ("agregar", "spotify:add"),
     ("quitar", "spotify:remove"),
+    ("tocar", "spotify:just-play"),
 ];
 
 /// Los comandos de Spotify en la búsqueda normal (se les puede dar atajo).
@@ -1288,6 +1755,9 @@ const SUBMODES: [(&str, &str); 6] = [
 /// el título va sin "Spotify:" y el subtítulo dice de qué herramienta es.
 const COMMAND_DEFS: &[(&str, &str, &str, u32, &str, &str, &str)] = &[
     ("spotify:open", "Ahora suena", "Spotify", OPEN_MODE, "music", "Abrir", "spotify musica cancion ahora suena reproductor player now playing"),
+    (CURRENT_KEY, "Canción actual", "Spotify", OPEN_MODE, "music", "Abrir", "spotify current track cancion actual que suena"),
+    ("spotify:just-play", "Solo reproducir", "Spotify", OPEN_SUB, "sp-play", "Abrir", "spotify just play solo reproducir tocar poner cancion"),
+    ("spotify:dj", "Empezar DJ", "Spotify", START_DJ, "sp-dj", "Ejecutar", "spotify start dj empezar iniciar"),
     ("spotify:playpause", "Reproducir o pausar", "Spotify", PLAY_PAUSE, "sp-play", "Ejecutar", "spotify play pause pausar reproducir musica toggle"),
     ("spotify:next", "Siguiente canción", "Spotify", NEXT, "sp-next", "Ejecutar", "spotify next siguiente saltar cancion"),
     ("spotify:previous", "Canción anterior", "Spotify", PREVIOUS, "sp-previous", "Ejecutar", "spotify previous anterior atras cancion"),
@@ -1305,6 +1775,7 @@ const COMMAND_DEFS: &[(&str, &str, &str, u32, &str, &str, &str)] = &[
     ("spotify:volume-100", "Volumen al 100 %", "Spotify", VOLUME_SET + 100, "sp-volume", "Ejecutar", "spotify volumen 100 maximo"),
     ("spotify:volume", "Poner volumen…", "Spotify", OPEN_SUB, "sp-volume", "Abrir", "spotify set volume volumen poner"),
     ("spotify:copy-url", "Copiar enlace", "Spotify", COPY_URL, "sp-link", "Copiar", "spotify copy url copiar enlace link compartir"),
+    ("spotify:copy-embed", "Copiar código para insertar", "Spotify", COPY_EMBED, "sp-embed", "Copiar", "spotify copy embed code copiar codigo insertar web iframe"),
     ("spotify:copy-song", "Copiar artista y título", "Spotify", COPY_SONG, "sp-copy", "Copiar", "spotify copy artist title copiar artista titulo cancion"),
     ("spotify:like", "Me gusta", "Spotify", LIKE, "sp-like", "Ejecutar", "spotify like me gusta guardar corazon favorito"),
     ("spotify:unlike", "Ya no me gusta", "Spotify", UNLIKE, "sp-unlike", "Ejecutar", "spotify dislike ya no me gusta quitar"),
@@ -1328,6 +1799,7 @@ fn sub_query(key: &str) -> String {
         "spotify:lyrics" => View::Lyrics,
         "spotify:add" => View::Add,
         "spotify:remove" => View::Remove,
+        "spotify:just-play" => View::Play,
         _ => return format!("{PREFIX} vol "),
     };
     format!("{} ", view.prefix())
@@ -1367,6 +1839,13 @@ pub struct SpotifyProvider {
     queue_song: String,
     /// ¿Sonaba la última vez que se mostró la tarjeta?
     was_playing: bool,
+    /// De dónde son las filas que se ven, si son de algo abierto.
+    inside: Option<Entry>,
+    /// El último volumen puesto: Spotify tarda en contarlo, y al subirlo
+    /// varias veces seguidas se sigue desde aquí.
+    last_volume: Option<(u32, std::time::Instant)>,
+    /// Lo escrito en "Solo reproducir".
+    typed: String,
 }
 
 impl SpotifyProvider {
@@ -1379,6 +1858,9 @@ impl SpotifyProvider {
             places: Vec::new(),
             queue_song: String::new(),
             was_playing: false,
+            inside: None,
+            last_volume: None,
+            typed: String::new(),
         }
     }
 
@@ -1461,6 +1943,9 @@ impl SpotifyProvider {
                 .extra_key("Siguiente canción", Action::Custom(NEXT), "Ctrl+Right")
                 .extra_key("Canción anterior", Action::Custom(PREVIOUS), "Ctrl+Left")
                 .extra_key("Iniciar radio de la canción", Action::Custom(RADIO), "Ctrl+Shift+R");
+            if connected && !np.album.is_empty() {
+                item = item.extra_key("Ir al álbum", Action::Custom(OPEN_NOW_ALBUM), "Ctrl+Shift+A");
+            }
             if connected {
                 item = item
                     .extra_key("Agregar a una playlist", Action::Custom(OPEN_ADD), "Ctrl+Shift+P")
@@ -1486,10 +1971,12 @@ impl SpotifyProvider {
                 .extra("Bajar volumen", Action::Custom(VOLUME_DOWN));
             let song = np.song();
             if !song.is_empty() {
-                item = item.extra("Copiar artista y título", Action::Copy(song));
+                item = item.extra_key("Copiar artista y título", Action::Copy(song), "Ctrl+Shift+T");
             }
             if connected {
-                item = item.extra("Copiar enlace de la canción", Action::Custom(COPY_URL));
+                item = item
+                    .extra_key("Copiar enlace de la canción", Action::Custom(COPY_URL), "Ctrl+Shift+C")
+                    .extra_key("Copiar código para insertar", Action::Custom(COPY_EMBED), "Ctrl+Shift+E");
             }
         }
         item = item
@@ -1539,7 +2026,7 @@ impl SpotifyProvider {
     fn entry_rows(&mut self, state: ListState, out: &mut Vec<ResultItem>) {
         self.shown.clear();
         let entries = match state {
-            ListState::Entries(entries) => entries,
+            ListState::Entries(entries) => arrange(entries),
             ListState::Failed(e) => return out.push(Self::notice(&e, "No se pudo", "info")),
             _ => return out.push(Self::notice("Cargando…", "Spotify", "music")),
         };
@@ -1567,6 +2054,9 @@ impl SpotifyProvider {
             .no_usage()
             .icon(self.cover(&e, "music"))
             .score(score::TOP + 400 + (n - i as u32));
+            if let Some(label) = open_label(&e.kind) {
+                item = item.extra_key(label, Action::Custom(OPEN_ENTRY), "Ctrl+Shift+A");
+            }
             if e.uri.starts_with("spotify:") {
                 item = item.extra("Abrir en Spotify", Action::Open(e.uri.clone()));
             }
@@ -1585,6 +2075,107 @@ impl SpotifyProvider {
             .and_then(|url| cached_thumb(self.dir(), url))
             .map(Icon::Image)
             .unwrap_or(Icon::Builtin(glyph))
+    }
+
+    /// La foto grande para la cuadrícula, o la chica mientras baja.
+    fn big_cover(&self, e: &Entry) -> Icon {
+        e.cover
+            .as_deref()
+            .and_then(|url| cached_thumb(self.dir(), url))
+            .map_or_else(|| self.cover(e, "music"), Icon::Image)
+    }
+
+    /// "Luna - Feid ♥" para el comando "Canción actual". `ask`: averigua si te gusta.
+    fn current_label(&self, ask: bool) -> String {
+        let np = self.control.now();
+        if np.title.is_empty() {
+            return "Nada sonando".into();
+        }
+        let mut label = np.title.clone();
+        if !np.artist.is_empty() {
+            label.push_str(&format!(" - {}", np.artist));
+        }
+        let mut liked = self.control.about(&np).and_then(|a| a.liked);
+        if liked.is_none() && ask && self.connected() {
+            let req = format!("liked:{}{SEP}{}", np.title, np.artist);
+            if let ListState::Liked(on) = self.control.list(&req) {
+                liked = Some(on);
+            }
+        }
+        match liked {
+            Some(true) => label + " ♥",
+            Some(false) => label + " ♡",
+            None => label,
+        }
+    }
+
+    /// Las búsquedas recientes, con la barra vacía.
+    fn recent_rows(&self, out: &mut Vec<ResultItem>) {
+        let list = self.control.inner.recent.lock().map(|r| r.list.clone()).unwrap_or_default();
+        for (i, text) in list.into_iter().take(10).enumerate() {
+            out.push(
+                ResultItem::new(format!("spotify:row:recent:{i}"), text, Action::Custom(SEARCH_AGAIN))
+                    .section("Búsquedas recientes")
+                    .primary_label("Buscar otra vez")
+                    .no_usage()
+                    .icon(Icon::Builtin("@search"))
+                    .extra_key("Borrar búsqueda", Action::Custom(FORGET_SEARCH), "Ctrl+X")
+                    .extra_key("Borrar todas las búsquedas", Action::Custom(FORGET_SEARCHES), "Ctrl+Shift+X")
+                    .score(score::TOP + 400 - i as u32),
+            );
+        }
+    }
+
+    /// "Solo reproducir": la primera canción que sale. Enter la pone y cierra.
+    fn play_rows(&mut self, text: &str, out: &mut Vec<ResultItem>) {
+        self.shown.clear();
+        self.typed = text.trim().to_string();
+        if !self.connected() {
+            return out.push(Self::connect_notice("Conecta tu cuenta para reproducir"));
+        }
+        if self.typed.is_empty() {
+            self.control.warm_up();
+            return;
+        }
+        match self.control.list(&format!("search:track:{}", self.typed)) {
+            ListState::Entries(entries) => match entries.into_iter().next() {
+                Some(e) => {
+                    let mut item = self.entry_row(&e, 0, 1, "Se va a reproducir", None);
+                    item.action = Action::Custom(PLAY_FIRST);
+                    out.push(item);
+                    self.shown.push(e);
+                }
+                None => out.push(Self::notice("No se encontró nada", "Prueba con otras palabras", "sp-play")),
+            },
+            ListState::Failed(e) => out.push(Self::notice(&e, "No se pudo", "info")),
+            _ => {
+                // Enter funciona aunque todavía no haya llegado.
+                let mut waiting = Self::notice(&format!("Reproducir «{}»", self.typed), "Buscando…", "sp-play")
+                    .primary_label("Reproducir");
+                waiting.action = Action::Custom(PLAY_FIRST);
+                out.push(waiting);
+            }
+        }
+    }
+
+    /// Abre al DJ de Spotify y, si se deja, lo pone a sonar.
+    fn start_dj(&self) -> Result<Outcome, String> {
+        open_uri(DJ)?;
+        if let Some(dir) = self.dir().filter(|d| Api::connected(d)).map(Path::to_path_buf) {
+            let _ = std::thread::Builder::new().name("spotify-dj".into()).spawn(move || {
+                let api = Api::new(&dir);
+                let dj = Start::from(Entry { kind: "playlist".into(), uri: DJ.into(), ..Entry::default() });
+                for _ in 0..10 {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    // Si Spotify no está listo se intenta otra vez; si no lo
+                    // permite, queda abierto para darle reproducir.
+                    if !matches!(api.play(&dj), Err(ApiError::NoDevice)) {
+                        return;
+                    }
+                }
+            });
+        }
+        Ok(Outcome::Hide)
     }
 
     /// La fila que se tocó (por el número en su clave).
@@ -1611,12 +2202,38 @@ impl SpotifyProvider {
         }
     }
 
-    /// `sp vol` y `sp vol 40`.
+    /// Cambia el volumen de Spotify a `to`, que recibe el de ahora. Devuelve
+    /// el que quedó.
+    fn change_volume(&mut self, to: impl FnOnce(&dyn Fn() -> Result<u32, String>) -> Result<u32, String>) -> Result<u32, String> {
+        let api = self.api()?;
+        let recent = self.last_volume.filter(|(_, at)| at.elapsed() < Duration::from_secs(5));
+        let level = to(&|| match recent {
+            Some((level, _)) => Ok(level),
+            None => api.volume().map_err(|e| e.message()),
+        })?
+        .min(100);
+        api.set_volume(level).map_err(|e| e.message())?;
+        self.last_volume = Some((level, std::time::Instant::now()));
+        if let Ok(mut lists) = self.control.inner.lists.lock()
+            && let Some(ListState::Entries(devices)) = lists.get_mut("devices")
+        {
+            devices.iter_mut().filter(|d| d.flag).for_each(|d| d.detail = format!("{level} %"));
+        }
+        self.control.inner.changed.store(true, Ordering::Release);
+        Ok(level)
+    }
+
+    /// `sp vol` y `sp vol 40`: el volumen de Spotify, no el de Windows.
     fn volume_rows(&self, wanted: Option<u32>, out: &mut Vec<ResultItem>) {
-        let now = volume::get().map(|v| (v * 100.0).round() as u32);
-        let current = match now {
-            Some(v) => format!("Ahora: {v} %"),
-            None => "Spotify no está sonando".to_string(),
+        if !self.connected() {
+            return out.push(Self::connect_notice("Conecta tu cuenta para cambiar el volumen"));
+        }
+        let current = match self.control.list("devices") {
+            ListState::Entries(devices) => match devices.iter().find(|d| d.flag) {
+                Some(d) if !d.detail.is_empty() => format!("Ahora: {}", d.detail),
+                _ => "Spotify no está sonando".to_string(),
+            },
+            _ => String::new(),
         };
         // De mayor a menor: un Enter sin escribir el número no silencia.
         let mut levels: Vec<u32> = vec![100, 75, 50, 25, 0];
@@ -1633,7 +2250,7 @@ impl SpotifyProvider {
                     Action::Custom(VOLUME_SET + level),
                 )
                 .subtitle(current.clone())
-                .kind("Mezclador de Windows")
+                .kind("Spotify")
                 .primary_label("Poner")
                 .no_usage()
                 .icon(Icon::Builtin("sp-volume"))
@@ -1864,8 +2481,13 @@ impl SpotifyProvider {
             notice.action = Action::Open(web);
             return out.push(notice);
         }
-        let active = lyrics::active(&lines, np.position_now());
         let text = text.trim();
+        if text.is_empty() && lines.iter().all(|l| l.at.is_none()) {
+            *follow = Follow::default();
+            drop(follow);
+            return out.push(self.sheet_row(&lines, np, web));
+        }
+        let active = lyrics::active(&lines, np.position_now());
         follow.lines = lines.clone();
         follow.active = active;
         follow.filtered = !text.is_empty();
@@ -1930,6 +2552,30 @@ impl SpotifyProvider {
         }
     }
 
+    /// La letra sin tiempos no se puede seguir: va entera, como una página. La
+    /// fila solo lleva sus acciones.
+    fn sheet_row(&self, lines: &[Line], np: &NowPlaying, web: String) -> ResultItem {
+        let text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+        if let Ok(mut sheet) = self.control.inner.sheet.lock() {
+            *sheet = Some(Sheet {
+                title: np.title.clone(),
+                artist: np.artist.clone(),
+                album: np.album.clone(),
+                text: text.clone(),
+            });
+        }
+        ResultItem::new(SHEET_KEY, np.title.clone(), Action::Custom(PLAY_PAUSE))
+            .primary_label(if np.playing { "Pausar" } else { "Reproducir" })
+            .no_usage()
+            .extra_key("Siguiente canción", Action::Custom(NEXT), "Ctrl+Right")
+            .extra_key("Canción anterior", Action::Custom(PREVIOUS), "Ctrl+Left")
+            .extra_key("Copiar toda la letra", Action::Copy(text), "Ctrl+Shift+C")
+            .extra_key("Copiar artista y título", Action::Copy(np.song()), "Ctrl+Shift+T")
+            .extra_key("Buscar la letra en internet", Action::Open(web), "Ctrl+S")
+            .extra_key("Actualizar", Action::Custom(REFRESH), "Ctrl+R")
+            .score(score::TOP)
+    }
+
     /// La vista "Buscar en Spotify": secciones (artistas, canciones,
     /// álbumes…) con carátula, como en Raycast. Enter reproduce.
     fn search_rows(&mut self, text: &str, out: &mut Vec<ResultItem>) {
@@ -1938,6 +2584,7 @@ impl SpotifyProvider {
         if text.is_empty() {
             // Recién entraste a la vista: la conexión queda lista mientras escribes.
             self.control.warm_up();
+            self.recent_rows(out);
             return;
         }
         let in_app = ResultItem::new(
@@ -1954,21 +2601,33 @@ impl SpotifyProvider {
             return;
         }
         let kind = View::Search.kind().unwrap_or("all");
-        match self.control.list(&format!("search:{kind}:{text}")) {
+        let req = format!("search:{kind}:{text}");
+        match self.control.list(&req) {
             ListState::Loading => out.push(Self::notice("Buscando…", "Spotify", "sp-search")),
             ListState::Failed(e) => out.push(Self::notice(&e, "No se pudo", "info")),
-            ListState::Lines(_) | ListState::Playlists(_) | ListState::About(_) => {}
             ListState::Entries(entries) if entries.is_empty() => {
+                self.control.note_search(text);
                 out.push(Self::notice("No se encontró nada", "Prueba con otras palabras", "sp-search"));
                 out.push(in_app.score(score::TOP));
             }
             ListState::Entries(entries) => {
+                self.control.note_search(text);
+                let grid = in_grid(kind);
+                if grid {
+                    self.control.need_covers(&req, &entries);
+                }
+                let entries = arrange(entries);
                 let n = entries.len() as u32;
                 for (i, e) in entries.into_iter().enumerate() {
-                    out.push(self.entry_row(&e, i, n, section_of(&e.kind), Some(text)));
+                    let mut item = self.entry_row(&e, i, n, section_of(&e.kind), Some(text));
+                    if grid {
+                        item.icon = self.big_cover(&e);
+                    }
+                    out.push(item);
                     self.shown.push(e);
                 }
             }
+            _ => {}
         }
     }
 
@@ -2015,25 +2674,116 @@ impl SpotifyProvider {
             })
             .collect();
         if picked.is_empty() {
-            out.push(Self::notice("Nada por aquí", "Prueba con otras palabras", "sp-library"));
+            let notice = match text.trim().is_empty() {
+                true => ("Nada por aquí todavía", "Lo que guardes en Spotify sale aquí"),
+                false => ("Nada por aquí", "Prueba con otras palabras"),
+            };
+            out.push(Self::notice(notice.0, notice.1, "sp-library"));
             return;
+        }
+        let grid = only.is_some_and(in_grid);
+        if grid {
+            self.control.need_covers("libraryview", &picked);
         }
         let n = picked.len() as u32;
         for (i, e) in picked.into_iter().enumerate() {
-            out.push(self.entry_row(&e, i, n, library_section_of(&e.kind), None));
+            let mut item = self.entry_row(&e, i, n, library_section_of(&e.kind), None);
+            if grid {
+                item.icon = self.big_cover(&e);
+            }
+            out.push(item);
             self.shown.push(e);
         }
     }
 
+    /// Lo que hay dentro de un álbum, una playlist, un artista o un podcast.
+    /// Enter en una canción la reproduce y sigue con las demás.
+    fn open_rows(&mut self, text: &str, out: &mut Vec<ResultItem>) {
+        self.shown.clear();
+        if !self.connected() {
+            return out.push(Self::connect_notice("Conecta tu cuenta para verlo"));
+        }
+        let Some(parent) = self.control.opened() else {
+            return out.push(Self::notice("No hay nada abierto", "Búscalo en Spotify", "sp-search"));
+        };
+        let entries = match self.control.list(&open_req(&parent)) {
+            ListState::Entries(entries) => entries,
+            ListState::Failed(e) => return out.push(Self::failed(&e)),
+            _ => {
+                let what = match parent.kind.as_str() {
+                    "artist" => "Cargando los álbumes…",
+                    "show" => "Cargando los episodios…",
+                    _ => "Cargando las canciones…",
+                };
+                return out.push(Self::notice(what, &parent.title, "music"));
+            }
+        };
+        if entries.is_empty() {
+            return out.push(Self::notice("Está vacío", &parent.title, "music"));
+        }
+        let matches = matcher(text);
+        let picked: Vec<Entry> = entries
+            .into_iter()
+            .filter(|e| matches(&[&e.title, &e.subtitle]))
+            .collect();
+        if picked.is_empty() {
+            return out.push(Self::notice("Nada coincide", "Prueba con otras palabras", "music"));
+        }
+        let grid = parent.kind == "artist";
+        if grid {
+            self.control.need_covers(&open_req(&parent), &picked);
+        }
+        let n = picked.len() as u32;
+        for (i, mut e) in picked.into_iter().enumerate() {
+            // Las canciones de un álbum y los episodios llevan su portada.
+            e.image = e.image.or_else(|| parent.image.clone());
+            let section = match parent.kind.as_str() {
+                "artist" if e.flag => "Sencillos y EP".to_string(),
+                "artist" => "Álbumes".to_string(),
+                "popular" => format!("Canciones populares de {}", parent.title),
+                _ if parent.detail.is_empty() => parent.title.clone(),
+                _ => format!("{} · {}", parent.title, parent.detail),
+            };
+            let mut item = self
+                .entry_row(&e, i, n, section, None)
+                .extra_key("Actualizar", Action::Custom(REFRESH), "Ctrl+R");
+            if grid {
+                item.icon = self.big_cover(&e);
+            }
+            out.push(item);
+            self.shown.push(e);
+        }
+        self.inside = Some(parent);
+    }
+
+    /// Cómo se reproduce `entry` según dónde está: dentro de un álbum o una
+    /// playlist sigue con las demás; en "Tus me gusta", con las de abajo.
+    fn start_of(&self, entry: Entry) -> Start {
+        let mut start = Start::from(entry);
+        match &self.inside {
+            Some(p) if matches!(p.kind.as_str(), "album" | "playlist") => {
+                start.context = Some(p.uri.clone());
+            }
+            Some(p) if matches!(p.kind.as_str(), "liked" | "popular") => {
+                if let ListState::Entries(all) = self.control.list(&open_req(p)) {
+                    let after = all.iter().skip_while(|e| e.uri != start.entry.uri).skip(1);
+                    start.next = after.take(99).map(|e| e.uri.clone()).collect();
+                }
+            }
+            _ => {}
+        }
+        start
+    }
+
     /// Una fila de las vistas (búsqueda, biblioteca o cola), con las acciones de
     /// Raycast: Enter reproduce; las canciones también tienen radio, cola y
-    /// "me gusta" con sus atajos.
+    /// "me gusta" con sus atajos, y lo que tiene algo dentro se puede abrir.
     fn entry_row(
         &self,
         e: &Entry,
         i: usize,
         n: u32,
-        section: &'static str,
+        section: impl Into<std::borrow::Cow<'static, str>>,
         searched: Option<&str>,
     ) -> ResultItem {
         let icon = self.cover(e, if e.kind == "liked" { "sp-like" } else { "music" });
@@ -2056,6 +2806,28 @@ impl SpotifyProvider {
         .no_usage()
         .icon(icon)
         .score(score::TOP + 400 + (n - i as u32));
+        if let Some(label) = open_label(&e.kind) {
+            item = item.extra_key(label, Action::Custom(OPEN_ENTRY), "Ctrl+Shift+A");
+        }
+        if e.album.is_some() {
+            item = item.extra_key("Ir al álbum", Action::Custom(OPEN_ALBUM), "Ctrl+Shift+A");
+        }
+        if e.kind == "artist" {
+            item = item
+                .extra_key("Ver canciones populares", Action::Custom(OPEN_POPULAR), "Ctrl+Y")
+                .extra_key("Iniciar radio", Action::Custom(RADIO_ENTRY), "Ctrl+Shift+R");
+        }
+        if e.kind == "album" {
+            let saved = self.control.inner.saved.lock().ok().and_then(|s| s.get(&e.uri).copied());
+            item = if saved == Some(true) {
+                item.extra_key("Quitar de tu biblioteca", Action::Custom(UNSAVE_ALBUM), "Ctrl+Shift+D")
+            } else {
+                item.extra_key("Agregar a tu biblioteca", Action::Custom(SAVE_ALBUM), "Ctrl+Shift+S")
+            };
+        }
+        if e.kind == "episode" {
+            item = item.extra_key("Agregar a la cola", Action::Custom(QUEUE_ENTRY), "Ctrl+Shift+Q");
+        }
         if e.kind == "track" {
             item = item
                 .extra_key("Agregar a Tus me gusta", Action::Custom(LIKE_ENTRY), "Ctrl+L")
@@ -2071,6 +2843,17 @@ impl SpotifyProvider {
         if !e.url.is_empty() {
             item = item.extra_key("Copiar enlace", Action::Copy(e.url.clone()), "Ctrl+Shift+C");
         }
+        if let Some(code) = api::embed_code(&e.url).filter(|_| e.kind != "liked") {
+            item = item.extra_key("Copiar código para insertar", Action::Copy(code), "Ctrl+Shift+E");
+        }
+        if e.kind == "track" {
+            let artist = e.subtitle.split(" · ").next().unwrap_or("");
+            item = item.extra_key(
+                "Copiar artista y título",
+                Action::Copy(format!("{artist} – {}", e.title)),
+                "Ctrl+Shift+T",
+            );
+        }
         if let Some(text) = searched {
             item = item.extra("Buscar en la app de Spotify", Action::Open(search_uri(text)));
         }
@@ -2079,10 +2862,10 @@ impl SpotifyProvider {
 
     /// Abre Spotify en `entry` y lo reproduce cuando Spotify ya está listo
     /// (hasta 30 s, en otro hilo: el launcher se cierra enseguida).
-    fn open_and_play(&self, entry: Entry) -> Result<(), String> {
+    fn open_and_play(&self, start: Start) -> Result<(), String> {
         let dir = self.dir().ok_or("No se encontró la carpeta de caché")?.to_path_buf();
-        if entry.uri.starts_with("spotify:") {
-            open_uri(&entry.uri)?;
+        if start.entry.uri.starts_with("spotify:") {
+            open_uri(&start.entry.uri)?;
         } else {
             open_spotify()?;
         }
@@ -2108,7 +2891,7 @@ impl SpotifyProvider {
                     else {
                         continue;
                     };
-                    match api.play_on(&entry, Some(&device.uri)) {
+                    match api.play_on(&start, Some(&device.uri)) {
                         Ok(()) => {
                             control.force_refresh();
                             return;
@@ -2149,9 +2932,13 @@ impl Provider for SpotifyProvider {
         self.control.clear_lists();
         self.control.reset_follow();
         self.control.take_notice();
+        if let Ok(mut covers) = self.control.inner.covers.lock() {
+            covers.clear(); // las que fallaron se intentan otra vez
+        }
     }
 
     fn query(&mut self, query: &mut Query, out: &mut Vec<ResultItem>) {
+        self.inside = None;
         if let Some((view, text)) = view_of(query.raw).filter(|(v, _)| *v != View::Now) {
             match view {
                 View::Now => {}
@@ -2159,6 +2946,8 @@ impl Provider for SpotifyProvider {
                 View::Library => self.library_rows(text, out),
                 View::Devices => self.device_rows(text, out),
                 View::Add | View::Remove => self.picker_rows(view, text, out),
+                View::Open => self.open_rows(text, out),
+                View::Play => self.play_rows(text, out),
                 View::Queue | View::Lyrics => {
                     self.control.refresh();
                     self.control.wait_loaded(Duration::from_millis(400));
@@ -2177,9 +2966,12 @@ impl Provider for SpotifyProvider {
                 return;
             }
             for &(key, ..) in COMMAND_DEFS {
-                if let Some((item, words)) = command(key)
+                if let Some((mut item, words)) = command(key)
                     && let Some(s) = query.fuzzy.best_score([item.title.as_str(), words])
                 {
+                    if key == CURRENT_KEY {
+                        item.subtitle = self.current_label(true);
+                    }
                     out.push(item.score(score::FUZZY_BASE + s));
                 }
             }
@@ -2240,14 +3032,41 @@ impl Provider for SpotifyProvider {
     }
 
     fn commands(&mut self, out: &mut Vec<ResultItem>) {
-        out.extend(COMMAND_DEFS.iter().filter_map(|d| command(d.0)).map(|(item, _)| item));
+        out.extend(COMMAND_DEFS.iter().filter_map(|d| self.resolve(d.0)));
     }
 
     fn resolve(&mut self, key: &str) -> Option<ResultItem> {
-        command(key).map(|(item, _)| item)
+        let (mut item, _) = command(key)?;
+        if key == CURRENT_KEY {
+            item.subtitle = self.current_label(false);
+        }
+        Some(item)
+    }
+
+    fn run_confirmed(&mut self, _item: &ResultItem, id: u32) -> Result<Outcome, String> {
+        if id == FORGET_SEARCHES {
+            self.control.forget_search(None);
+            return Ok(Outcome::Refresh("Búsquedas borradas".into()));
+        }
+        Ok(Outcome::Hide)
     }
 
     fn run_custom(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {
+        let outcome = self.run_action(item, id)?;
+        // "Cerrar al usar una acción" (menos viendo la letra, que se sigue leyendo).
+        let closes = options().close_on_action
+            && CLOSING.contains(&id)
+            && item.key != SHEET_KEY
+            && !item.key.starts_with("spotify:row:lyric:");
+        Ok(match outcome {
+            Outcome::Message(_) | Outcome::Refresh(_) if closes => Outcome::Hide,
+            outcome => outcome,
+        })
+    }
+}
+
+impl SpotifyProvider {
+    fn run_action(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {
         // Desde la tarjeta o los controles el launcher queda abierto (se ve el
         // cambio); desde un comando suelto (o su atajo) se cierra.
         let in_mode = item.key.starts_with("spotify:row:") || item.key == CARD_KEY;
@@ -2335,6 +3154,81 @@ impl Provider for SpotifyProvider {
                     move |c, api| c.add_to(api, &picker.song, &entry, known),
                 );
             }
+            OPEN_ENTRY => {
+                let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
+                self.control.open_next(Some(entry));
+                return Ok(Outcome::SetQuery(format!("{} ", View::Open.prefix())));
+            }
+            OPEN_ALBUM => {
+                let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
+                return self.open_album(entry);
+            }
+            OPEN_NOW_ALBUM => {
+                let (_, song) = self.song_now()?;
+                return self.open_album(song);
+            }
+            OPEN_POPULAR => {
+                let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
+                self.control.open_next(Some(Entry { kind: "popular".into(), ..entry }));
+                return Ok(Outcome::SetQuery(format!("{} ", View::Open.prefix())));
+            }
+            SAVE_ALBUM | UNSAVE_ALBUM => {
+                let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
+                let on = id == SAVE_ALBUM;
+                self.api()?.set_saved(&entry.uri, on).map_err(|e| e.message())?;
+                if let Ok(mut saved) = self.control.inner.saved.lock() {
+                    saved.insert(entry.uri.clone(), on);
+                }
+                // Tu biblioteca se pone al día sin volver a cargarla.
+                if let Ok(mut lists) = self.control.inner.lists.lock()
+                    && let Some(ListState::Entries(library)) = lists.get_mut("libraryview")
+                {
+                    library.retain(|e| e.uri != entry.uri);
+                    if on {
+                        let at = library.iter().position(|e| !matches!(e.kind.as_str(), "liked" | "playlist"));
+                        library.insert(at.unwrap_or(library.len()), entry.clone());
+                    }
+                }
+                let title = entry.title;
+                return Ok(Outcome::Refresh(if on {
+                    format!("«{title}» está en tu biblioteca")
+                } else {
+                    format!("«{title}» ya no está en tu biblioteca")
+                }));
+            }
+            SEARCH_AGAIN => return Ok(Outcome::SetQuery(format!("{SEARCH_PREFIX} {}", item.title))),
+            FORGET_SEARCH => {
+                self.control.forget_search(Some(&item.title));
+                return Ok(Outcome::Refresh("Búsqueda borrada".into()));
+            }
+            FORGET_SEARCHES => {
+                return Ok(Outcome::Confirm(Confirm {
+                    title: "Borrar búsquedas".into(),
+                    message: "¿Seguro que quieres borrar todas las búsquedas recientes?".into(),
+                    button: "Borrar".into(),
+                    icon: "sp-search",
+                }));
+            }
+            START_DJ => return self.start_dj(),
+            COPY_EMBED => {
+                let (_, song) = self.song_now()?;
+                let code = api::embed_code(&song.url).ok_or("No se pudo copiar el código")?;
+                return copy_to_clipboard(&code).map(|_| Outcome::Message("Se copió el código".into()));
+            }
+            PLAY_FIRST => {
+                let entry = match self.shown.first() {
+                    Some(entry) => entry.clone(),
+                    None => {
+                        let found = self.api()?.search(&self.typed, Some("track")).map_err(|e| e.message())?;
+                        let Some(entry) = found.into_iter().next() else {
+                            return Ok(Outcome::Warn(format!("No se encontró «{}»", self.typed)));
+                        };
+                        entry
+                    }
+                };
+                self.play_entry(entry)?;
+                return Ok(Outcome::Hide);
+            }
             ADD_ENTRY => {
                 let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
                 self.set_next_song(Some((entry.uri, entry.title)));
@@ -2367,7 +3261,7 @@ impl Provider for SpotifyProvider {
             let track_id = entry.uri.rsplit(':').next().unwrap_or("").to_string();
             return match id {
                 RADIO_ENTRY => {
-                    open_uri(&format!("spotify:radio:track:{track_id}"))?;
+                    open_uri(&format!("spotify:radio:{}:{track_id}", entry.kind))?;
                     Ok(Outcome::Hide)
                 }
                 QUEUE_ENTRY => self.account(
@@ -2390,18 +3284,17 @@ impl Provider for SpotifyProvider {
             open_spotify()?;
             return Ok(Outcome::Hide);
         }
-        // Volumen (mezclador de Windows).
+        // El volumen de Spotify (el de su barra, no el de Windows).
         if (VOLUME_SET..=VOLUME_SET + 100).contains(&id) {
-            let level = id - VOLUME_SET;
-            volume::set(level as f32 / 100.0)?;
+            let level = self.change_volume(|_| Ok(id - VOLUME_SET))?;
             return done(&format!("Volumen de Spotify: {level} %"));
         }
         if id == VOLUME_UP || id == VOLUME_DOWN {
-            let now = volume::get().ok_or("Spotify no está sonando")?;
-            let step = if id == VOLUME_UP { 0.1 } else { -0.1 };
-            let level = (now + step).clamp(0.0, 1.0);
-            volume::set(level)?;
-            return done(&format!("Volumen de Spotify: {} %", (level * 100.0).round()));
+            let level = self.change_volume(|now| {
+                let now = now()?;
+                Ok(if id == VOLUME_UP { now + 10 } else { now.saturating_sub(10) })
+            })?;
+            return done(&format!("Volumen de Spotify: {level} %"));
         }
         // Filas de las listas de la cuenta.
         if id == TRANSFER {
@@ -2420,54 +3313,24 @@ impl Provider for SpotifyProvider {
         }
         if id == PLAY_ENTRY {
             let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
-            let api = self.api()?;
-            // Spotify cerrado: se abre en lo elegido y, en cuanto aparece
-            // como dispositivo de la cuenta, empieza a sonar.
-            if !self.control.now().running {
-                self.open_and_play(entry)?;
-                return Ok(Outcome::Hide);
-            }
-            let result = api.play(&entry).map(|_| format!("Reproduciendo «{}»", entry.title));
-            return match result {
-                Ok(msg) => {
-                    self.control.clear_lists();
-                    self.control.force_refresh();
-                    Ok(Outcome::Message(msg))
-                }
-                // Sin Premium, reproducir abre lo elegido en la app.
-                Err(ApiError::Premium) if entry.uri.starts_with("spotify:") => {
-                    open_uri(&entry.uri)?;
-                    Ok(Outcome::Hide)
-                }
-                // Spotify abierto pero sin sonar en ningún lado: igual que
-                // si estuviera cerrado.
-                Err(ApiError::NoDevice) => {
-                    self.open_and_play(entry)?;
-                    Ok(Outcome::Hide)
-                }
-                Err(e) => Err(e.message()),
-            };
+            return self.play_entry(entry);
         }
         match id {
-            LIKE => {
-                return self.account(
-                    |a| a.like().inspect(|_| self.control.mark_liked(true)),
-                    |t| format!("«{t}» está en Tus me gusta"),
-                );
-            }
-            UNLIKE => {
-                return self.account(
-                    |a| a.unlike().inspect(|_| self.control.mark_liked(false)),
-                    |t| format!("«{t}» ya no está en Tus me gusta"),
-                );
+            LIKE | UNLIKE => {
+                let (api, song) = self.song_now()?;
+                let on = id == LIKE;
+                api.set_saved(&song.uri, on).map_err(|e| e.message())?;
+                self.control.mark_liked(on);
+                let title = song.title;
+                return Ok(Outcome::Message(if on {
+                    format!("«{title}» está en Tus me gusta")
+                } else {
+                    format!("«{title}» ya no está en Tus me gusta")
+                }));
             }
             COPY_URL => {
-                let api = self.api()?;
-                return match api.current_track() {
-                    Ok(Some(t)) if !t.url.is_empty() => copy_to_clipboard(&t.url).map(|_| Outcome::Message("Se copió el enlace".into())),
-                    Ok(_) => Ok(Outcome::Warn("No suena ninguna canción en tu cuenta".into())),
-                    Err(e) => Err(e.message()),
-                };
+                let (_, song) = self.song_now()?;
+                return copy_to_clipboard(&song.url).map(|_| Outcome::Message("Se copió el enlace".into()));
             }
             _ => {}
         }
@@ -2531,10 +3394,9 @@ impl Provider for SpotifyProvider {
                 // La radio de la canción: con la cuenta se sabe su id exacto;
                 // sin ella, se busca en la app.
                 let uri = self
-                    .api()
+                    .song_now()
                     .ok()
-                    .and_then(|a| a.current_track().ok().flatten())
-                    .map(|t| format!("spotify:radio:track:{}", t.id))
+                    .map(|(_, song)| format!("spotify:radio:track:{}", playlist_id(&song.uri)))
                     .unwrap_or_else(|| search_uri(&np.song()));
                 open_uri(&uri)?;
                 Ok(Outcome::Hide)
@@ -2544,6 +3406,66 @@ impl Provider for SpotifyProvider {
     }
 }
 
+impl SpotifyProvider {
+    /// Reproduce `entry` (con lo que le sigue, si está dentro de algo).
+    fn play_entry(&self, entry: Entry) -> Result<Outcome, String> {
+        let start = self.start_of(entry.clone());
+        let api = self.api()?;
+        // Spotify cerrado: se abre en lo elegido y, en cuanto aparece
+        // como dispositivo de la cuenta, empieza a sonar.
+        if !self.control.now().running {
+            self.open_and_play(start)?;
+            return Ok(Outcome::Hide);
+        }
+        match api.play(&start) {
+            Ok(()) => {
+                self.control.clear_playing();
+                self.control.force_refresh();
+                Ok(Outcome::Message(format!("Reproduciendo «{}»", entry.title)))
+            }
+            // Sin Premium, reproducir abre lo elegido en la app.
+            Err(ApiError::Premium) if entry.uri.starts_with("spotify:") => {
+                open_uri(&entry.uri)?;
+                Ok(Outcome::Hide)
+            }
+            // Spotify abierto pero sin sonar en ningún lado: igual que
+            // si estuviera cerrado.
+            Err(ApiError::NoDevice) => {
+                self.open_and_play(start)?;
+                Ok(Outcome::Hide)
+            }
+            Err(e) => Err(e.message()),
+        }
+    }
+
+    /// Abre el álbum de la canción `song`.
+    /// La cuenta y la canción que se está viendo, o por qué no se puede.
+    fn song_now(&self) -> Result<(Api, Entry), String> {
+        let api = self.api()?;
+        let song = self.control.song(&api).map_err(|e| e.message())?;
+        let song = song.ok_or("No se encontró en tu cuenta lo que suena")?;
+        Ok((api, song))
+    }
+
+    fn open_album(&self, song: Entry) -> Result<Outcome, String> {
+        let Some(album) = song.album else {
+            return Ok(Outcome::Warn("No se sabe de qué álbum es".into()));
+        };
+        self.control.open_next(Some(*album));
+        Ok(Outcome::SetQuery(format!("{} ", View::Open.prefix())))
+    }
+}
+
+/// Los resultados de "Todo" según Ajustes: sin podcasts, y primero lo elegido.
+fn arrange(mut entries: Vec<Entry>) -> Vec<Entry> {
+    let options = options();
+    if options.music_only {
+        entries.retain(|e| !matches!(e.kind.as_str(), "show" | "episode"));
+    }
+    entries.sort_by_key(|e| e.kind != options.top_view);
+    entries
+}
+
 /// Dice si algo coincide con lo escrito (todo, si no hay nada escrito).
 fn matcher(text: &str) -> impl Fn(&[&str]) -> bool {
     let text = text.trim().to_string();
@@ -2551,6 +3473,21 @@ fn matcher(text: &str) -> impl Fn(&[&str]) -> bool {
     fuzzy.set_query(&text);
     let fuzzy = std::cell::RefCell::new(fuzzy);
     move |fields| text.is_empty() || fields.iter().any(|f| fuzzy.borrow_mut().score(f).is_some())
+}
+
+/// Qué se ve al abrir algo de este tipo (`None`: no tiene nada dentro).
+fn open_label(kind: &str) -> Option<&'static str> {
+    match kind {
+        "album" | "playlist" | "liked" => Some("Ver canciones"),
+        "artist" => Some("Ver álbumes"),
+        "show" => Some("Ver episodios"),
+        _ => None,
+    }
+}
+
+/// El pedido de lo que hay dentro de `entry`.
+fn open_req(entry: &Entry) -> String {
+    format!("open:{}:{}", entry.kind, entry.uri)
 }
 
 /// `spotify:playlist:ID` → `ID`.
@@ -2622,13 +3559,9 @@ mod tests {
         let list = Entry {
             kind: "playlist".into(),
             title: "Salsa".into(),
-            subtitle: String::new(),
             uri: "spotify:playlist:1".into(),
-            url: String::new(),
-            image: None,
-            flag: false,
-            detail: String::new(),
             snapshot: "a".into(),
+            ..Entry::default()
         };
         let song: Song = ("spotify:track:1".into(), "Real Love".into());
         *spotify.control.inner.song.lock().unwrap() = Some(song.clone());
@@ -2649,6 +3582,30 @@ mod tests {
                 Ok(Outcome::Warn("«Real Love» ya está en «Salsa»".into()))
             );
         }
+    }
+
+    #[test]
+    fn busquedas_recientes() {
+        let mut recent = Recent::default();
+        recent.add("feid".into());
+        recent.add("karol g".into());
+        // Otra vez la misma (con otras mayúsculas): sube, no se repite.
+        assert!(recent.add("Feid".into()));
+        assert_eq!(recent.list, ["Feid", "karol g"]);
+        assert!(!recent.add("Feid".into()));
+        // Recién escrita todavía no se guarda.
+        recent.waiting = Some(("mora".into(), std::time::Instant::now()));
+        assert!(!recent.settle() && recent.waiting.is_some());
+    }
+
+    #[test]
+    fn opciones() {
+        assert_eq!(Options::top_views()[0], ("artist", "Artistas"));
+        assert_eq!(Options::library_views()[0], ("", "Todo"));
+        let of = |kind: &str| Entry { kind: kind.into(), ..Entry::default() };
+        let kinds: Vec<String> =
+            arrange(vec![of("track"), of("artist"), of("show")]).into_iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, ["artist", "track", "show"]);
     }
 
     #[test]

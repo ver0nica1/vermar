@@ -11,11 +11,12 @@ import { Toast } from "toast.slint";
 import { Settings } from "settings.slint";
 import { WelcomeWindow } from "welcome.slint";
 import { NotesWindow, NoteBlock, NoteRow, NoteAction } from "notes.slint";
+import { TrayMenuWindow, TrayRow } from "traymenu.slint";
 
 // Las ventanas de ajustes y de notas se compilan junto con el launcher, pero
 // se crean solo cuando se abren (ver settings.rs y notes.rs). `Theme` se exporta para que Rust ponga
 // los colores del tema en las dos ventanas.
-export { Settings, WelcomeWindow, Theme, NotesWindow, NoteBlock, NoteRow, NoteAction }
+export { Settings, WelcomeWindow, Theme, NotesWindow, NoteBlock, NoteRow, NoteAction, TrayMenuWindow, TrayRow }
 
 // Un renglón de la lista. Rust lo arma cuando Slint lo pide (solo los visibles).
 export struct ResultRow {
@@ -163,6 +164,8 @@ export struct EmojiCell {
     swatch: bool,
     color: color,
     subtitle: string,
+    // Portadas de Spotify: la foto llena la ficha.
+    cover: bool,
 }
 
 export struct EmojiGridRow {
@@ -329,7 +332,14 @@ component RowIcon inherits Rectangle {
         source: data.glyph == "@play" ? @image-url("icons/play.svg") : @image-url("icons/pause.svg");
         colorize: #1db954;
     }
-    if !data.has-icon && data.emoji == "" && data.glyph != "@dot" && data.glyph != "@play" && data.glyph != "@pause": GlyphTile {
+    // Búsquedas recientes: solo la lupa, como en Raycast.
+    if data.glyph == "@search": Image {
+        width: 16px;
+        height: 16px;
+        source: @image-url("icons/actions/magnifying-glass.svg");
+        colorize: Theme.dim;
+    }
+    if !data.has-icon && data.emoji == "" && data.glyph != "@search" && data.glyph != "@dot" && data.glyph != "@play" && data.glyph != "@pause": GlyphTile {
         name: data.glyph;
         size: 24px;
     }
@@ -379,6 +389,12 @@ export component Launcher inherits Window {
     // "Rueda de colores": el dibujo ocupa el lugar de la lista.
     in property <bool> show-wheel: false;
     in property <image> wheel;
+    // Letra sin tiempos: una página para leer, en el lugar de la lista.
+    in property <bool> sheet-open: false;
+    in property <string> sheet-title;
+    in property <string> sheet-artist;
+    in property <string> sheet-text;
+    property <bool> show-sheet: root.sheet-open && !root.emoji-mode && !root.detail-open;
     // Con el selector de categorías y la flecha para volver (emojis, logos, tienda).
     property <bool> picker: root.emoji-mode || root.store-mode || root.spotify-search;
     in property <StoreDetail> detail;
@@ -491,7 +507,8 @@ export component Launcher inherits Window {
     property <bool> logos: root.grid-kind == "logos" || root.fonts;
     // Colores: muestras grandes con el código (y la fecha) debajo, como en
     // Raycast. Debe coincidir con `swatch_row_h` de emoji.rs.
-    property <bool> colors: root.grid-kind == "colors" && root.emoji-mode;
+    // Las portadas de Spotify ("covers") usan las mismas fichas.
+    property <bool> colors: (root.grid-kind == "colors" || root.grid-kind == "covers") && root.emoji-mode;
     property <int> grid-cols: root.colors ? root.swatch-cols : root.fonts ? 5 : root.logos ? 6 : 8;
     property <length> grid-gap: root.logos || root.colors ? 8px : 10px;
     property <length> grid-width: root.width - 32px;
@@ -564,6 +581,19 @@ export component Launcher inherits Window {
         let end = root.row-tops[last] + root.row-h + (root.results[last].header != "" ? root.header-h : 0px);
         let wanted = root.row-tops[i] - (list.visible-height - root.row-h) / 2;
         list.content-y = -max(0px, min(wanted, end - list.visible-height));
+    }
+
+    // Deja a la vista el renglón seleccionado después de cambiar toda la lista
+    // (al abrir una vista o volver a ella). Se aplica al dibujar: mover
+    // `content-y` aquí no sirve, porque Slint lo recalcula con las filas nuevas.
+    public function show-selected() {
+        let i = root.selected - root.offset;
+        if (i <= 0) {
+            list.ensure-row-visible(0, ScrollBehavior.instant);
+        } else {
+            // Con unas filas más debajo, para que no quede pegado al borde.
+            list.ensure-row-visible(min(i + 4, root.results.length - 1), ScrollBehavior.instant);
+        }
     }
 
     function move-selection(delta: int) {
@@ -753,6 +783,12 @@ export component Launcher inherits Window {
     public function scroll-to-top() {
         list.content-y = 0;
         emoji-list.content-y = 0;
+        sheet.content-y = 0;
+    }
+
+    // Letra sin tiempos: `by` hacia abajo (o hacia arriba si es negativo).
+    function scroll-sheet(by: length) {
+        sheet.content-y = Math.clamp(sheet.content-y - by, Math.min(0px, sheet.height - sheet.content-height), 0px);
     }
 
     // Rust llama a esto cada vez que la ventana se vuelve a mostrar.
@@ -977,6 +1013,24 @@ export component Launcher inherits Window {
                     return accept;
                 }
                 return reject;
+            }
+            if (root.show-sheet) {
+                if (event.text == Key.DownArrow) {
+                    root.scroll-sheet(72px);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.scroll-sheet(-72px);
+                    return accept;
+                }
+                if (event.text == Key.PageDown) {
+                    root.scroll-sheet(sheet.height - 48px);
+                    return accept;
+                }
+                if (event.text == Key.PageUp) {
+                    root.scroll-sheet(48px - sheet.height);
+                    return accept;
+                }
             }
             if (event.text == Key.DownArrow) {
                 root.move-selection(1);
@@ -1213,14 +1267,9 @@ export component Launcher inherits Window {
                     spacing: 0px;
 
                     // --- Columna izquierda: título, artista y portada grande pura (sin recuadro) ---
+                    // No es un botón: solo se pausa con los controles de la derecha.
                     Rectangle {
                         horizontal-stretch: 60;
-                        TouchArea {
-                            clicked => {
-                                root.selected = 0;
-                                root.activate(0);
-                            }
-                        }
                         VerticalLayout {
                             padding-left: 24px;
                             padding-right: 24px;
@@ -1325,8 +1374,7 @@ export component Launcher inherits Window {
                                         liked: root.media.liked;
                                         value: root.media.liked == "yes" ? "Sí"
                                             : root.media.liked == "no" ? "No"
-                                            : root.media.liked == "checking" ? "Revisando…"
-                                            : "No se sabe";
+                                            : "Revisando…";
                                     }
                                     if root.media.playlists.length == 0 && root.media.playlists-note != "": MediaFact {
                                         label: "En playlists";
@@ -1396,8 +1444,8 @@ export component Launcher inherits Window {
                                     border-radius: 14px;
                                     background: shuf-exp.has-hover ? Theme.soft : transparent;
                                     Image {
-                                        width: 14px;
-                                        height: 14px;
+                                        width: 16px;
+                                        height: 16px;
                                         source: @image-url("icons/shuffle.svg");
                                         colorize: root.media.shuffle ? #4ade80 : shuf-exp.has-hover ? Theme.text : Theme.faint;
                                     }
@@ -1420,8 +1468,8 @@ export component Launcher inherits Window {
                                     border-radius: 16px;
                                     background: prev-exp.has-hover ? Theme.soft : transparent;
                                     Image {
-                                        width: 15px;
-                                        height: 15px;
+                                        width: 18px;
+                                        height: 18px;
                                         source: @image-url("icons/previous.svg");
                                         colorize: prev-exp.has-hover ? Theme.text : Theme.text.with-alpha(0.8);
                                     }
@@ -1438,8 +1486,8 @@ export component Launcher inherits Window {
                                     background: play-exp.has-hover ? Theme.text : Theme.text.with-alpha(0.9);
                                     Image {
                                         x: root.media.playing ? (parent.width - self.width) / 2 : (parent.width - self.width) / 2 + 1px;
-                                        width: 15px;
-                                        height: 15px;
+                                        width: 18px;
+                                        height: 18px;
                                         source: root.media.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
                                         colorize: Theme.background;
                                     }
@@ -1455,8 +1503,8 @@ export component Launcher inherits Window {
                                     border-radius: 16px;
                                     background: next-exp.has-hover ? Theme.soft : transparent;
                                     Image {
-                                        width: 15px;
-                                        height: 15px;
+                                        width: 18px;
+                                        height: 18px;
                                         source: @image-url("icons/next.svg");
                                         colorize: next-exp.has-hover ? Theme.text : Theme.text.with-alpha(0.8);
                                     }
@@ -1472,8 +1520,8 @@ export component Launcher inherits Window {
                                     border-radius: 14px;
                                     background: rep-exp.has-hover ? Theme.soft : transparent;
                                     Image {
-                                        width: 14px;
-                                        height: 14px;
+                                        width: 16px;
+                                        height: 16px;
                                         source: @image-url("icons/repeat.svg");
                                         colorize: root.media.repeat-active ? #4ade80 : rep-exp.has-hover ? Theme.text : Theme.faint;
                                     }
@@ -1535,10 +1583,8 @@ export component Launcher inherits Window {
                     border-color: root.selected == 0 ? Theme.accent.with-alpha(0.6) : Theme.line.with-alpha(0.65);
                     background: root.selected == 0 ? Theme.selected : Theme.text.with-alpha(0.045);
                     TouchArea {
-                        clicked => {
-                            root.selected = 0;
-                            root.activate(0);
-                        }
+                        // Un clic la elige; pausar es con sus botones.
+                        clicked => { root.selected = 0; }
                         pointer-event(event) => {
                             if (event.kind == PointerEventKind.move) {
                                 root.hover-result(0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
@@ -1601,8 +1647,8 @@ export component Launcher inherits Window {
                             border-radius: 14px;
                             background: prev-cmp.has-hover ? Theme.soft : transparent;
                             Image {
-                                width: 14px;
-                                height: 14px;
+                                width: 16px;
+                                height: 16px;
                                 source: @image-url("icons/previous.svg");
                                 colorize: prev-cmp.has-hover ? Theme.text : Theme.dim;
                             }
@@ -1618,8 +1664,8 @@ export component Launcher inherits Window {
                             border-radius: 16px;
                             background: play-cmp.has-hover ? #ffffff : #f2f2f7;
                             Image {
-                                width: 14px;
-                                height: 14px;
+                                width: 16px;
+                                height: 16px;
                                 source: root.media.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
                                 colorize: #0a0a0c;
                             }
@@ -1635,8 +1681,8 @@ export component Launcher inherits Window {
                             border-radius: 14px;
                             background: next-cmp.has-hover ? Theme.soft : transparent;
                             Image {
-                                width: 14px;
-                                height: 14px;
+                                width: 16px;
+                                height: 16px;
                                 source: @image-url("icons/next.svg");
                                 colorize: next-cmp.has-hover ? Theme.text : Theme.dim;
                             }
@@ -2039,7 +2085,7 @@ export component Launcher inherits Window {
                             self.content-y = 0px;
                         }
                     }
-                    visible: !root.emoji-mode && !parent.hidden-by-media && !root.detail-open && !root.show-wheel;
+                    visible: !root.emoji-mode && !parent.hidden-by-media && !root.detail-open && !root.show-wheel && !root.show-sheet;
                     width: parent.width;
                     height: parent.hidden-by-media ? 0px : parent.height;
                     for row[i] in root.results: Rectangle {
@@ -2242,15 +2288,37 @@ export component Launcher inherits Window {
                                     width: parent.width;
                                     height: root.grid-tile;
                                     border-radius: root.colors ? 10px : root.logos ? 14px : 12px;
-                                    background: cell.swatch ? cell.color
+                                    background: cell.cover ? (cell.has-image ? transparent : Theme.soft)
+                                        : cell.swatch ? cell.color
                                         : is-selected ? Theme.accent.with-alpha(0.15)
                                         : cell-area.has-hover ? Theme.selected.transparentize(0.25)
                                         : root.logos ? Theme.text.with-alpha(0.045) : Theme.soft;
-                                    border-width: is-selected ? (cell.swatch ? 2.5px : 1.5px) : 1px;
+                                    border-width: cell.cover ? (cell.has-image ? 0px : 1px)
+                                        : is-selected ? (cell.swatch ? 2.5px : 1.5px) : 1px;
                                     border-color: is-selected ? Theme.accent
                                         : cell-area.has-hover ? Theme.dim.with-alpha(0.5)
                                         : Theme.line.with-alpha(0.55);
-                                    if cell.has-image: Image {
+                                    if cell.cover && cell.has-image: Image {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        source: cell.image;
+                                    }
+                                    if cell.cover && !cell.has-image: Text {
+                                        text: "♪";
+                                        font-size: 34px;
+                                        color: Theme.faint;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    // El borde de la elegida, encima de la foto.
+                                    if cell.cover && (is-selected || cell-area.has-hover): Rectangle {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        border-radius: 10px;
+                                        border-width: is-selected ? 2.5px : 1px;
+                                        border-color: is-selected ? Theme.accent : Theme.dim.with-alpha(0.5);
+                                    }
+                                    if cell.has-image && !cell.cover: Image {
                                         width: root.fonts ? root.grid-tile - 24px : root.grid-image;
                                         height: root.fonts ? root.grid-tile * 0.5 : root.grid-image;
                                         source: cell.image;
@@ -2378,8 +2446,52 @@ export component Launcher inherits Window {
                     height: 340px;
                     source: root.wheel;
                 }
+                // Letra sin tiempos: entera, para leerla de corrido.
+                sheet := Flickable {
+                    visible: root.show-sheet;
+                    width: parent.width;
+                    height: parent.height;
+                    content-width: self.width;
+                    content-height: page.preferred-height;
+                    page := VerticalLayout {
+                        width: parent.width;
+                        padding-left: 26px;
+                        padding-right: 26px;
+                        padding-top: 18px;
+                        padding-bottom: 24px;
+                        Text {
+                            text: root.sheet-title;
+                            font-size: 20px;
+                            font-weight: 700;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: root.sheet-artist;
+                            font-size: 13px;
+                            color: Theme.dim;
+                            wrap: word-wrap;
+                        }
+                        Rectangle {
+                            height: 16px;
+                        }
+                        Text {
+                            text: root.sheet-text;
+                            font-size: 15px;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if root.show-sheet: ThemedScrollbar {
+                    x: parent.width - self.width;
+                    height: parent.height;
+                    content-height: sheet.content-height;
+                    visible-height: sheet.height;
+                    content-y <=> sheet.content-y;
+                }
                 // Barras de desplazamiento con los colores del tema.
-                if !root.emoji-mode && !root.detail-open && !root.show-wheel: ThemedScrollbar {
+                if !root.emoji-mode && !root.detail-open && !root.show-wheel && !root.show-sheet: ThemedScrollbar {
                     x: parent.width - self.width;
                     height: parent.height;
                     content-height: list.content-height;

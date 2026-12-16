@@ -230,6 +230,10 @@ impl Default for WindowsConfig {
 pub struct SpotifyConfig {
     /// Client ID de Spotify Developer (flujo OAuth 2.0 PKCE, sin secreto).
     pub client_id: String,
+    /// Las opciones de Ajustes > Spotify (en el archivo, escritas como en
+    /// [`RawSpotify`]).
+    #[serde(skip)]
+    pub options: vermar_media::Options,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -514,7 +518,7 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
         #[serde(default)]
         paused_tools: Vec<String>,
         #[serde(default)]
-        spotify: SpotifyConfig,
+        spotify: RawSpotify,
         #[serde(default)]
         windows: WindowsConfig,
         #[serde(default)]
@@ -531,7 +535,26 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
         /// 0: todos.
         names_per_group: Option<usize>,
     }
+    /// `[spotify]` tal como está escrito (algo desconocido: lo de fábrica).
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct RawSpotify {
+        client_id: String,
+        close_on_action: bool,
+        music_only: bool,
+        /// "artist", "track", "album", "playlist", "show" o "episode".
+        top_view: String,
+        /// Lo mismo, "liked" o "all".
+        library_view: String,
+    }
     let raw: Raw = toml::from_str(text)?;
+    let one_of = |list: Vec<(&'static str, &'static str)>, id: &str, default: &'static str| {
+        let id = id.trim().to_lowercase();
+        list.into_iter()
+            .find(|(known, _)| *known == id)
+            .map_or(default, |(known, _)| known)
+    };
+    let spotify = vermar_media::Options::default();
     let web_search = match raw.web_search {
         Some(engines) => engines,
         None if text != DEFAULT_CONFIG => parse(DEFAULT_CONFIG)?.web_search.into_iter().collect(),
@@ -557,6 +580,20 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
         disabled_tools: tool_ids(&[raw.disabled_tools, raw.paused_tools].concat()),
         spotify: SpotifyConfig {
             client_id: raw.spotify.client_id.trim().to_string(),
+            options: vermar_media::Options {
+                close_on_action: raw.spotify.close_on_action,
+                music_only: raw.spotify.music_only,
+                top_view: one_of(
+                    vermar_media::Options::top_views(),
+                    &raw.spotify.top_view,
+                    spotify.top_view,
+                ),
+                library_view: one_of(
+                    vermar_media::Options::library_views(),
+                    &raw.spotify.library_view,
+                    spotify.library_view,
+                ),
+            },
         },
         windows: WindowsConfig {
             gap: raw.windows.gap.min(64),
@@ -593,6 +630,16 @@ mod tests {
         assert_eq!(cfg.theme, Theme::System);
         assert_eq!(cfg.ui_size, UiSize::Medium);
         assert!(cfg.files.ignore.iter().any(|i| i == "node_modules"));
+    }
+
+    #[test]
+    fn opciones_de_spotify() {
+        let options = parse("").unwrap().spotify.options;
+        assert_eq!(options, vermar_media::Options::default());
+        let text = "[spotify]\nmusic_only = true\ntop_view = \"album\"\nlibrary_view = \"nada\"";
+        let options = parse(text).unwrap().spotify.options;
+        assert!(options.music_only && !options.close_on_action);
+        assert_eq!((options.top_view, options.library_view), ("album", ""));
     }
 
     #[test]

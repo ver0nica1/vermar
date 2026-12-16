@@ -18,6 +18,29 @@ struct Entry {
 struct File {
     #[serde(default)]
     items: HashMap<String, Entry>,
+    /// Cuánto se usa cada herramienta (para el menú junto al reloj).
+    #[serde(default)]
+    tools: HashMap<String, Tally>,
+}
+
+/// Un puntaje que se va gastando: la mitad cada dos semanas. Así manda lo que
+/// usas ahora y no lo que usabas hace meses.
+#[derive(Default, Serialize, Deserialize)]
+struct Tally {
+    score: f64,
+    last: u64,
+}
+
+impl Tally {
+    fn score_at(&self, time: u64) -> f64 {
+        const HALF: f64 = 14.0 * 86_400.0;
+        self.score * 0.5_f64.powf(time.saturating_sub(self.last) as f64 / HALF)
+    }
+
+    fn add(&mut self, points: f64, time: u64) {
+        self.score = self.score_at(time) + points;
+        self.last = time;
+    }
 }
 
 pub struct Usage {
@@ -27,11 +50,25 @@ pub struct Usage {
 
 impl Usage {
     pub fn load(path: Option<PathBuf>) -> Self {
-        let data = path
+        let mut data: File = path
             .as_ref()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| toml::from_str(&s).ok())
             .unwrap_or_default();
+        // La primera vez, las herramientas salen de lo que ya estaba contado.
+        if data.tools.is_empty() {
+            let time = now();
+            for (key, e) in &data.items {
+                if let Some(tool) = crate::tools::quick_of(key) {
+                    let old = Tally {
+                        score: e.count.into(),
+                        last: e.last,
+                    };
+                    let tally = data.tools.entry(tool.into()).or_default();
+                    tally.add(old.score_at(time), time);
+                }
+            }
+        }
         Self { path, data }
     }
 
@@ -75,6 +112,28 @@ impl Usage {
             .take(n)
             .map(|(k, _, _)| k.clone())
             .collect()
+    }
+
+    /// Se usó algo de una herramienta (`key` es la clave del resultado).
+    pub fn record_tool(&mut self, key: &str) {
+        if let Some(tool) = crate::tools::quick_of(key) {
+            let tally = self.data.tools.entry(tool.into()).or_default();
+            tally.add(1.0, now());
+            self.save();
+        }
+    }
+
+    /// Las herramientas usadas, de la que más a la que menos.
+    pub fn top_tools(&self) -> Vec<&str> {
+        let time = now();
+        let mut list: Vec<(&str, f64)> = self
+            .data
+            .tools
+            .iter()
+            .map(|(id, t)| (id.as_str(), t.score_at(time)))
+            .collect();
+        list.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+        list.into_iter().map(|(id, _)| id).collect()
     }
 
     pub fn record(&mut self, key: &str) {
@@ -123,5 +182,19 @@ mod tests {
         );
         assert_eq!(usage.top(2), ["apps:chrome", "system:0"]);
         assert_eq!(usage.top(10).len(), 3);
+    }
+
+    #[test]
+    fn herramientas_mas_usadas() {
+        let mut usage = Usage::load(None);
+        for key in ["spotify:next", "emoji:🙂", "spotify:row:0", "apps:Chrome"] {
+            usage.record_tool(key);
+        }
+        assert_eq!(usage.top_tools(), ["spotify", "emoji"]);
+        // Muy usada hace tres meses: cuenta menos que algo de hoy.
+        let last = now() - 90 * 86_400;
+        let old = Tally { score: 50.0, last };
+        usage.data.tools.insert("notes".into(), old);
+        assert_eq!(usage.top_tools(), ["spotify", "emoji", "notes"]);
     }
 }

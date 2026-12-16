@@ -36,6 +36,6 @@
   <circle cx="91" cy="92.5" r="37" fill="#000000" fill-opacity="0.35"/>
   <circle cx="91" cy="91" r="35" fill="#ffffff" stroke="#0b1c13" stroke-width="4"/>
   <g transform="translate(70.0 70.0) scale(1.75)">
-  <path d="M3 7h4l10 10h4 M3 17h4l3-3 M14 10l3-3h4 M18 4l3 3-3 3 M18 14l3 3-3 3" fill="none" stroke="#15803d" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M3 7L6.669 7C6.881 7 7.084 7.084 7.234 7.234L16.766 16.766C16.916 16.916 17.119 17 17.331 17L21 17M3 17L6.669 17C6.881 17 7.084 16.916 7.234 16.766L10 14M14 10L16.766 7.234C16.916 7.084 17.119 7 17.331 7L21 7M18 4L21 7L18 10M18 14L21 17L18 20" fill="none" stroke="#15803d" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
 </svg>

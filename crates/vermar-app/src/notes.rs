@@ -2240,7 +2240,7 @@ impl Editor {
             ),
             (
                 "Copiar como texto".to_string(),
-                "text",
+                "paragraph",
                 vec![],
                 1,
                 false,
@@ -2273,7 +2273,7 @@ impl Editor {
                     "Mostrar barra de formato"
                 }
                 .to_string(),
-                "sliders",
+                "text",
                 vec!["Ctrl", "Shift", "T"],
                 2,
                 false,

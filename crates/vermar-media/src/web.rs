@@ -122,14 +122,14 @@ impl WebClient {
             return None;
         }
 
-        let ctx = match fetch_context(&agent, &tokens.access_token) {
+        let ctx = match fetch_context(&agent, &tokens.access_token, dir) {
             ContextReply::Ok(ctx) => ctx,
             ContextReply::Unauthorized => {
                 if !ensure_fresh_token(&agent, &token_path, &mut tokens, true) {
                     self.last_result = None;
                     return None;
                 }
-                match fetch_context(&agent, &tokens.access_token) {
+                match fetch_context(&agent, &tokens.access_token, dir) {
                     ContextReply::Ok(ctx) => ctx,
                     _ => return if same_track { self.last_result.clone() } else { None },
                 }
@@ -204,6 +204,7 @@ pub fn disconnect(dir: Option<&Path>) {
     if let Some(dir) = dir {
         let _ = std::fs::remove_file(dir.join(TOKENS_FILE));
         let _ = std::fs::remove_file(dir.join(LEGACY_TOKENS_FILE));
+        crate::api::forget_last(dir);
     }
 }
 
@@ -518,7 +519,7 @@ enum ContextReply {
     TransientError,
 }
 
-fn fetch_context(agent: &ureq::Agent, access_token: &str) -> ContextReply {
+fn fetch_context(agent: &ureq::Agent, access_token: &str, dir: &Path) -> ContextReply {
     let Ok(mut resp) = agent
         .get("https://api.spotify.com/v1/me/player/currently-playing")
         .header("Authorization", &format!("Bearer {access_token}"))
@@ -533,6 +534,7 @@ fn fetch_context(agent: &ureq::Agent, access_token: &str) -> ContextReply {
             let Ok(json) = resp.body_mut().read_json::<serde_json::Value>() else {
                 return ContextReply::TransientError;
             };
+            crate::api::remember(dir, &json["item"]);
             ContextReply::Ok(extract_playlist_id(&json))
         }
         _ => ContextReply::TransientError,

@@ -22,7 +22,7 @@
     <rect width="128" height="128" fill="url(#bg)"/>
   <rect width="128" height="128" fill="url(#g_glow)"/>
     <rect width="128" height="68" fill="url(#gloss)"/>
-    <path d="M26 44 H44 L80 84 H100 M26 84 H44 L80 44 H100" fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/><polyline points="88,33 100,44 88,55" fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/><polyline points="88,73 100,84 88,95" fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M26 44L40.882 44C42.867 44 44.758 44.842 46.086 46.317L77.914 81.683C79.242 83.158 81.133 84 83.118 84L100 84M26 84L40.882 84C42.867 84 44.758 83.158 46.086 81.683L77.914 46.317C79.242 44.842 81.133 44 83.118 44L100 44" fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M88 33L97.288 39.38C100.904 41.864 100.904 46.136 97.288 48.62L88 55" fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M88 73L97.288 79.38C100.904 81.864 100.904 86.136 97.288 88.62L88 95" fill="none" stroke="#ffffff" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
   <path d="M 64 3.5 C 118 3.5 124.5 10 124.5 64 C 124.5 118 118 124.5 64 124.5 C 10 124.5 3.5 118 3.5 64 C 3.5 10 10 3.5 64 3.5 Z" fill="none" stroke="url(#rim)" stroke-width="2.2"/>
 </svg>

@@ -222,7 +222,8 @@ impl Engine {
         // Una vista con sus propias secciones (la letra, tu biblioteca…) se ve
         // completa.
         let view = self.claimant.is_some() && self.results.iter().any(|r| !r.section.is_empty());
-        self.results.truncate(if view { MAX_VIEW } else { MAX_RESULTS });
+        self.results
+            .truncate(if view { MAX_VIEW } else { MAX_RESULTS });
         &self.results
     }
 
@@ -378,6 +379,17 @@ impl Engine {
     /// Registra uso de una clave (usado por la cuadrícula de emojis al pegar/copiar).
     pub fn record_usage(&mut self, key: &str) {
         self.usage.record(key);
+        self.usage.record_tool(key);
+    }
+
+    /// Las herramientas usadas, de la que más a la que menos.
+    pub fn top_tools(&self) -> Vec<String> {
+        self.usage.top_tools().into_iter().map(Into::into).collect()
+    }
+
+    /// ¿Existe este comando y no está oculto?
+    pub fn available(&mut self, key: &str) -> bool {
+        !self.is_hidden(key) && self.resolve(key).is_some()
     }
 
     /// Ejecuta la acción `action` (0 = principal) del resultado `index`.
@@ -450,6 +462,9 @@ impl Engine {
     /// Solo cuenta como "uso" si de verdad se ejecutó.
     /// La calculadora depende de lo escrito: no sirve como sugerencia.
     fn record_if_done(&mut self, item: &ResultItem, outcome: &Outcome) {
+        if !matches!(outcome, Outcome::Confirm(_)) {
+            self.usage.record_tool(&item.key);
+        }
         if item.track_usage
             && item.key != "calc"
             && matches!(outcome, Outcome::Hide | Outcome::Paste)

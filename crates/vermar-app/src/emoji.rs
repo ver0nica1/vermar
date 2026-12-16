@@ -39,11 +39,23 @@ pub const FONT_ROW_H: f32 = 145.2;
 pub const SWATCH_LABEL: f32 = 42.0;
 pub const SWATCH_LABEL_SHORT: f32 = 26.0;
 
+/// Las portadas de Spotify, cinco por fila como en Raycast.
+pub const COVER_COLS: usize = 5;
+/// El radio de las esquinas (igual que la ficha en launcher.slint).
+const COVER_RADIUS: f32 = 10.0;
+/// Portadas que se guardan en memoria (unos 150 KB cada una).
+const MAX_COVERS: usize = 60;
+
+/// El lado de la ficha de una muestra o portada.
+fn swatch_side(cols: usize) -> f32 {
+    let cols = cols.max(1) as f32;
+    (718.0 - (cols - 1.0) * 8.0) / cols
+}
+
 /// Alto de una fila de muestras: se reparten el ancho (718 px, con 8 de
 /// separación) y son cuadradas; debajo el texto y 4 de aire.
 fn swatch_row_h(cols: usize, label: f32) -> f32 {
-    let cols = cols.max(1) as f32;
-    (718.0 - (cols - 1.0) * 8.0) / cols + label + 4.0
+    swatch_side(cols) + label + 4.0
 }
 
 /// Recuadro lógico del nombre dentro de la ficha (debe coincidir con launcher.slint:
@@ -67,6 +79,7 @@ pub fn capitalize_name(name: &str) -> String {
     }
 }
 
+#[derive(PartialEq)]
 struct GridRow {
     header: String,
     count: i32,
@@ -84,6 +97,8 @@ pub struct Swatch {
     pub rgb: u32,
     pub title: String,
     pub subtitle: String,
+    /// En las portadas (Spotify): la imagen en lugar del color, y si ya llegó.
+    pub cover: Option<Option<PathBuf>>,
 }
 
 /// Una ficha: un emoji, un logo, una fuente o un color.
@@ -268,9 +283,28 @@ impl EmojiGridModel {
                 y += head_h + row_h;
             }
         }
-        self.cols.set(cols);
-
         let total = items.len();
+        // Las mismas filas (p. ej. llegaron portadas): solo se redibujan las
+        // que cambiaron, sin mover la lista.
+        if self.cols.replace(cols) == cols && *self.rows.borrow() == rows {
+            let old = self.items.replace(items);
+            let changed: Vec<usize> = {
+                let items = self.items.borrow();
+                let same = |i: usize| match (&old[i], &items[i]) {
+                    (Item::Swatch(a), Item::Swatch(b)) => a == b,
+                    _ => false,
+                };
+                let rows = rows.iter().enumerate();
+                rows.filter(|(_, r)| !(r.start..r.start + r.len).all(same))
+                    .map(|(row, _)| row)
+                    .collect()
+            };
+            for row in changed {
+                self.notify.row_changed(row);
+            }
+            return (tops, total);
+        }
+
         *self.items.borrow_mut() = items;
         *self.rows.borrow_mut() = rows;
         *self.cell_pos.borrow_mut() = cell_pos;
@@ -369,6 +403,23 @@ impl EmojiGridModel {
         })
     }
 
+    /// Una portada del tamaño exacto de la ficha, con sus esquinas.
+    fn cover_image(&self, path: &PathBuf) -> Option<Image> {
+        if let Some(img) = self.logo_images.borrow().get(path) {
+            return Some(img.clone());
+        }
+        let scale = self.scale.get().clamp(0.5, 4.0);
+        let side = (swatch_side(self.cols.get()) * scale).round() as u32;
+        let img = Image::load_from_path(path).ok()?;
+        let img = crate::imgscale::thumb(&img, side, COVER_RADIUS * scale);
+        let mut images = self.logo_images.borrow_mut();
+        if images.len() >= MAX_COVERS {
+            images.clear();
+        }
+        images.insert(path.clone(), img.clone());
+        Some(img)
+    }
+
     /// Un SVG de la caché rasterizado a `(ancho, alto)` físicos; si todavía
     /// no está en disco, llama a `request` para pedirlo.
     fn cached_svg(
@@ -459,6 +510,19 @@ impl Model for EmojiGridModel {
                         EmojiCell {
                             emoji: f.family.as_str().into(),
                             name: f.family.as_str().into(),
+                            has_image: image.is_some(),
+                            image: image.unwrap_or_default(),
+                            index,
+                            ..Default::default()
+                        }
+                    }
+                    Item::Swatch(s) if s.cover.is_some() => {
+                        let image = s.cover.iter().flatten().find_map(|p| self.cover_image(p));
+                        EmojiCell {
+                            name: s.title.as_str().into(),
+                            subtitle: s.subtitle.as_str().into(),
+                            swatch: true,
+                            cover: true,
                             has_image: image.is_some(),
                             image: image.unwrap_or_default(),
                             index,

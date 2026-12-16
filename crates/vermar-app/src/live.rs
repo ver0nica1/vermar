@@ -95,6 +95,7 @@ pub fn apply_all(app: &App) {
         };
     }
     tray::set_visible(config.tray_icon);
+    vermar_media::set_options(config.spotify.options);
     crate::apply_theme(app, false);
     crate::tools::apply(app);
     app.engine.borrow_mut().set_item_settings(&config.items);
@@ -116,6 +117,7 @@ pub fn apply(app: &App, new: Config) {
     if new.windows != old.windows {
         apply_windows(&new.windows);
     }
+    vermar_media::set_options(new.spotify.options);
     if new.colors != old.colors {
         app.picker.set_options(new.colors);
     }

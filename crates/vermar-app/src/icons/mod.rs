@@ -321,7 +321,7 @@ impl IconCache {
 /// Muestra de color estilo Apple: squircle continuo (`p = 4`) con un sutil brillo
 /// vítreo interior y borde de contraste para que el blanco y el negro destaquen
 /// sobre cualquier tema. Se dibuja a 64 px y Slint lo reduce limpio.
-fn swatch(rgb: u32, round: bool) -> Image {
+pub(crate) fn swatch(rgb: u32, round: bool) -> Image {
     const SIDE: u32 = 64;
     // Esquinas de squircle; 2 es un círculo (más chico, como en Raycast).
     let exp: f32 = if round { 2.0 } else { 4.0 };

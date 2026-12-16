@@ -1,8 +1,12 @@
 //! Ayudas de Win32 para la ventana: ocultarla de la barra de tareas,
 //! centrarla en la pantalla donde está el mouse y darle el foco.
 
+use std::cell::Cell;
+use std::sync::atomic::{AtomicIsize, Ordering};
+
 use windows::Win32::Foundation::{
-    COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, POINT, RECT,
+    COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT,
+    WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -25,6 +29,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetLayeredWindowAttributes,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CWPSTRUCT, CallNextHookEx, GetClassNameW, HC_ACTION, HHOOK, IsIconic, KBDLLHOOKSTRUCT,
+    MSLLHOOKSTRUCT, SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROC, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WINDOWPOS, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN,
+    WM_WINDOWPOSCHANGING,
 };
 use windows::core::w;
 
@@ -109,6 +119,246 @@ pub fn style_as_popup(hwnd: HWND) {
             std::mem::size_of_val(&pref) as u32,
         );
     }
+}
+
+/// Para el menú del ícono: no sale en la barra de tareas ni en Alt+Tab, sin
+/// los botones que Windows dibujaría detrás del fondo translúcido y sin tomar
+/// nunca el foco (si no, se cerraría el cuadro de los íconos ocultos).
+pub fn style_as_menu(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, WS_EX_NOACTIVATE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
+    };
+    // SAFETY: solo cambiamos atributos de nuestra propia ventana.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let on = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
+        let ex = (ex | on) & !(WS_EX_APPWINDOW.0 as isize);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let buttons = (WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) as isize;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style & !buttons);
+    }
+}
+
+/// Con `on`, la ventana existe y se dibuja, pero no se ve en la pantalla.
+pub fn set_cloaked(hwnd: HWND, on: bool) {
+    use windows::Win32::Graphics::Dwm::DWMWA_CLOAK;
+    use windows::core::BOOL;
+    let on = BOOL::from(on);
+    // SAFETY: solo cambia un atributo de nuestra propia ventana.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            &on as *const _ as *const _,
+            std::mem::size_of_val(&on) as u32,
+        );
+    }
+}
+
+/// Muestra la ventana por encima de todas, sin darle el foco.
+pub fn show_on_top(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SWP_NOMOVE, SWP_SHOWWINDOW};
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    // SAFETY: solo cambia la visibilidad y el orden de nuestra propia ventana.
+    unsafe {
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+    }
+}
+
+pub fn hide_window(hwnd: HWND) {
+    // SAFETY: solo cambia la visibilidad de nuestra propia ventana.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+/// El área sin la barra de tareas de la pantalla que contiene el punto:
+/// (izquierda, arriba, derecha, abajo).
+pub fn work_area_at(x: i32, y: i32) -> (i32, i32, i32, i32) {
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: consultas de solo lectura sobre un monitor.
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let _ = GetMonitorInfoW(monitor, &mut info);
+    }
+    let work = info.rcWork;
+    (work.left, work.top, work.right, work.bottom)
+}
+
+/// Mientras viva, las ventanas de este hilo se muestran sin tomar el foco.
+/// Winit activa las suyas al mostrarlas por primera vez.
+pub struct NoActivate(HHOOK);
+
+impl NoActivate {
+    pub fn new() -> Option<Self> {
+        unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            if code == HC_ACTION as i32 {
+                // SAFETY: con HC_ACTION, `lparam` apunta a un CWPSTRUCT válido
+                // y el de WM_WINDOWPOSCHANGING, a un WINDOWPOS que se puede
+                // cambiar: Windows lo lee después de avisar.
+                unsafe {
+                    let msg = &*(lparam.0 as *const CWPSTRUCT);
+                    if msg.message == WM_WINDOWPOSCHANGING {
+                        (*(msg.lParam.0 as *mut WINDOWPOS)).flags |= SWP_NOACTIVATE;
+                    }
+                }
+            }
+            // SAFETY: lo demás sigue su camino.
+            unsafe { CallNextHookEx(None, code, wparam, lparam) }
+        }
+        // SAFETY: gancho solo de este hilo; se quita en `drop`.
+        unsafe { SetWindowsHookExW(WH_CALLWNDPROC, Some(proc), None, GetCurrentThreadId()) }
+            .ok()
+            .map(Self)
+    }
+}
+
+impl Drop for NoActivate {
+    fn drop(&mut self) {
+        // SAFETY: gancho nuestro.
+        let _ = unsafe { UnhookWindowsHookEx(self.0) };
+    }
+}
+
+/// Lo que pasa mientras un menú está abierto.
+#[derive(Clone, Copy)]
+pub enum MenuInput {
+    /// Clic fuera del menú.
+    Outside,
+    Escape,
+    /// "up", "down", "left", "right" o "enter".
+    Key(&'static str),
+}
+
+type Watched = (HWND, fn(MenuInput));
+
+thread_local! {
+    /// El menú que se está mostrando y a quién avisarle.
+    static MENU_WATCH: Cell<Option<Watched>> = const { Cell::new(None) };
+}
+
+/// Vigila el teclado y el mouse por un menú que no tiene el foco, hasta que se
+/// suelte. Las teclas del menú no le llegan a la ventana de atrás; los clics sí.
+pub struct MenuWatch([Option<HHOOK>; 2]);
+
+impl MenuWatch {
+    pub fn new(hwnd: HWND, on_input: fn(MenuInput)) -> Self {
+        MENU_WATCH.with(|w| w.set(Some((hwnd, on_input))));
+        // SAFETY: ganchos atendidos por este hilo, que es el de la interfaz;
+        // se quitan en `drop`.
+        unsafe {
+            let module = windows::Win32::System::LibraryLoader::GetModuleHandleW(None)
+                .ok()
+                .map(Into::into);
+            Self([
+                SetWindowsHookExW(WH_MOUSE_LL, Some(menu_mouse), module, 0).ok(),
+                SetWindowsHookExW(WH_KEYBOARD_LL, Some(menu_keys), module, 0).ok(),
+            ])
+        }
+    }
+}
+
+impl Drop for MenuWatch {
+    fn drop(&mut self) {
+        MENU_WATCH.with(|w| w.set(None));
+        for hook in self.0.iter().flatten() {
+            // SAFETY: ganchos nuestros.
+            let _ = unsafe { UnhookWindowsHookEx(*hook) };
+        }
+    }
+}
+
+/// Avisa después de soltar el gancho (Windows espera su respuesta).
+fn menu_input(input: MenuInput) {
+    if let Some((_, f)) = MENU_WATCH.with(Cell::get) {
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || f(input));
+    }
+}
+
+unsafe extern "system" fn menu_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let down = [WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN];
+    if code == HC_ACTION as i32
+        && down.contains(&(wparam.0 as u32))
+        && let Some((hwnd, _)) = MENU_WATCH.with(Cell::get)
+    {
+        // SAFETY: con HC_ACTION, `lparam` apunta a un MSLLHOOKSTRUCT válido.
+        let at = unsafe { (*(lparam.0 as *const MSLLHOOKSTRUCT)).pt };
+        if let Some((x, y, w, h)) = outer_rect(hwnd)
+            && !((x..x + w).contains(&at.x) && (y..y + h).contains(&at.y))
+        {
+            menu_input(MenuInput::Outside);
+        }
+    }
+    // SAFETY: el clic sigue su camino.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+unsafe extern "system" fn menu_keys(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP,
+    };
+    // Con Alt es otro mensaje (WM_SYSKEYDOWN): esas no son del menú.
+    if code == HC_ACTION as i32 && wparam.0 as u32 == WM_KEYDOWN {
+        // SAFETY: con HC_ACTION, `lparam` apunta a un KBDLLHOOKSTRUCT válido.
+        let vk = unsafe { (*(lparam.0 as *const KBDLLHOOKSTRUCT)).vkCode };
+        let input = match VIRTUAL_KEY(vk as u16) {
+            VK_ESCAPE => Some(MenuInput::Escape),
+            VK_UP => Some(MenuInput::Key("up")),
+            VK_DOWN => Some(MenuInput::Key("down")),
+            VK_LEFT => Some(MenuInput::Key("left")),
+            VK_RIGHT => Some(MenuInput::Key("right")),
+            VK_RETURN => Some(MenuInput::Key("enter")),
+            _ => None,
+        };
+        if let Some(input) = input {
+            menu_input(input);
+            return LRESULT(1);
+        }
+    }
+    // SAFETY: lo demás sigue su camino.
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// La última ventana al frente que no es de la barra de tareas ni de Vermar.
+static LAST_APP: AtomicIsize = AtomicIsize::new(0);
+
+/// ¿Es la barra de tareas o el cuadro de los íconos ocultos?
+fn is_taskbar(hwnd: HWND) -> bool {
+    let mut name = [0u16; 64];
+    // SAFETY: consulta de solo lectura.
+    let n = unsafe { GetClassNameW(hwnd, &mut name) }.max(0) as usize;
+    matches!(
+        String::from_utf16_lossy(&name[..n]).as_str(),
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+    )
+}
+
+/// Otra ventana pasó al frente: se recuerda si es de una app.
+pub fn note_foreground(raw: isize) {
+    let hwnd = HWND(raw as *mut _);
+    let mut process = 0;
+    // SAFETY: consulta de solo lectura.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
+    if process != 0 && process != std::process::id() && !is_taskbar(hwnd) {
+        LAST_APP.store(raw, Ordering::Relaxed);
+    }
+}
+
+/// Si la barra de tareas tiene el foco (por el clic en el ícono), se lo
+/// devuelve a la app de antes: así se cierra el cuadro de los íconos ocultos y
+/// lo que se pegue llega a donde estabas. Devuelve si lo hizo.
+pub fn leave_taskbar() -> bool {
+    let last = HWND(LAST_APP.load(Ordering::Relaxed) as *mut _);
+    // SAFETY: consulta de solo lectura.
+    let usable = !last.is_invalid() && !unsafe { IsIconic(last) }.as_bool();
+    usable && foreground_window().is_some_and(is_taskbar) && restore_focus(last)
 }
 
 /// Posición (en píxeles físicos) para una ventana de `width`×`height` píxeles
