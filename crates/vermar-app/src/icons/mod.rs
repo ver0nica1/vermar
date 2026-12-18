@@ -426,6 +426,8 @@ pub struct RowSpec {
     pub dim: bool,
     /// Tienda: ícono de la categoría de la herramienta, o vacío.
     pub category: &'static str,
+    /// Texto de ayuda de su casilla, si pide un dato («Volumen»), o vacío.
+    pub argument: &'static str,
 }
 
 /// Modelo de la lista que arma cada fila al pedirla Slint. Como `ListView`
@@ -538,6 +540,7 @@ impl Model for ResultsModel {
             round: spec.round,
             dim: spec.dim,
             category: spec.category.into(),
+            argument: spec.argument.into(),
             icon: icon.image,
             has_icon: icon.has_image,
             glyph: icon.glyph.into(),

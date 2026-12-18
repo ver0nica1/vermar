@@ -411,6 +411,23 @@ impl Engine {
         self.execute(item, action)
     }
 
+    /// Ejecuta el resultado `index` con lo que se escribió en su casilla.
+    pub fn activate_with(&mut self, index: usize, text: &str) -> Result<Outcome, String> {
+        let Some(item) = self.results.get(index).cloned() else {
+            return Ok(Outcome::Hide);
+        };
+        let Action::Custom(id) = item.action else {
+            return self.execute(item, 0);
+        };
+        self.pending_confirm = None;
+        let outcome = match self.providers.get_mut(item.provider) {
+            Some(p) => p.run_argument(&item, id, text)?,
+            None => Outcome::Hide,
+        };
+        self.record_if_done(&item, &outcome);
+        Ok(outcome)
+    }
+
     /// Ejecuta la acción principal del resultado de clave `key` (atajos por
     /// resultado). Error si ya no existe (p. ej. una app desinstalada).
     pub fn run_key(&mut self, key: &str) -> Result<Outcome, String> {

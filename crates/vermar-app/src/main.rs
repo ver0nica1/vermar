@@ -1085,6 +1085,13 @@ fn wire_callbacks(app: &Rc<App>) {
 
     let a = app.clone();
     app.ui.on_activate(move |index| run(&a, index, 0));
+    let a = app.clone();
+    app.ui.on_activate_with(move |index, text| {
+        if index >= 0 {
+            let result = a.engine.borrow_mut().activate_with(index as usize, &text);
+            handle_outcome(&a, result);
+        }
+    });
 
     let a = app.clone();
     app.ui
@@ -2744,6 +2751,7 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
                 round: r.round_icon,
                 dim: r.dim,
                 category: store::category_icon_of(&r.key),
+                argument: r.argument.unwrap_or_default(),
                 // Ctrl+1..9 para los primeros nueve (contando la tarjeta);
                 // en la búsqueda de Spotify no (ahí va la duración).
                 shortcut: if i < 9 && r.accessory.is_empty() && !own_sections {

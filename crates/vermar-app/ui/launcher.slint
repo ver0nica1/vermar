@@ -48,6 +48,9 @@ export struct ResultRow {
     dim: bool,
     // Tienda: ícono de la categoría de la herramienta (como en Raycast), o vacío.
     category: string,
+    // Si pide un dato antes de ejecutarse: el texto de ayuda de su casilla
+    // («Volumen»), como los argumentos de Raycast. Vacío si no pide nada.
+    argument: string,
 }
 
 // Una acción del panel Ctrl+K (estilo Raycast). `index` es su posición
@@ -453,6 +456,7 @@ export component Launcher inherits Window {
     // --- Eventos hacia Rust ---
     callback query-edited(string);
     callback activate(int);              // Enter sobre el resultado i
+    callback activate-with(int, string); // Enter sobre el resultado i con lo de su casilla
     callback run-action(int, int);       // (resultado, acción)
     callback open-actions(int);          // pedir a Rust las acciones del resultado i
     callback open-submenu(int);          // el de la acción i (−1: volver al panel)
@@ -493,6 +497,20 @@ export component Launcher inherits Window {
     property <length> header-h: 32px;
     property <length> pad: 16px;
     property <int> offset: root.has-card ? 1 : 0;
+    // La fila elegida, si pide un dato (su casilla va al lado de la búsqueda).
+    property <bool> sel-in-list: root.selected >= root.offset && root.selected - root.offset < root.results.length;
+    property <string> arg-hint: root.sel-in-list && !root.picker && !root.detail-open
+        ? root.results[root.selected - root.offset].argument : "";
+    property <image> arg-icon: root.sel-in-list ? root.results[root.selected - root.offset].icon : @image-url("");
+    property <bool> arg-has-icon: root.sel-in-list && root.results[root.selected - root.offset].has-icon;
+    property <string> arg-glyph: root.sel-in-list ? root.results[root.selected - root.offset].glyph : "";
+    in-out property <string> arg-text;
+    changed arg-hint => {
+        root.arg-text = "";
+        if (root.arg-hint == "" && arg-input.has-focus) {
+            input.focus();
+        }
+    }
     property <int> total: root.results.length + root.offset;
     // Medidas de la cuadrícula: emojis 8 por fila; logos 6, más grandes y
     // con el nombre debajo (como SVGL en Raycast); fuentes 5, aún más
@@ -840,6 +858,26 @@ export component Launcher inherits Window {
                 }
                 return accept;
             }
+            if (root.arg-hint != "" && !root.actions-open && !root.menu-open && !root.category-open) {
+                // El volumen: solo números, y hasta 100.
+                if (arg-input.has-focus && root.arg-hint == "Volumen" && !event.modifiers.control
+                        && event.text.character-count == 1 && event.text >= " " && event.text <= "~") {
+                    if (!event.text.is-float() || event.text == "." || event.text == "-" || event.text == "+"
+                            || root.arg-text.character-count >= 3
+                            || (root.arg-text + event.text).to-float() > 100) {
+                        return accept;
+                    }
+                }
+                if (event.text == Key.Tab && !arg-input.has-focus) {
+                    arg-input.focus();
+                    return accept;
+                }
+                if (arg-input.has-focus && (event.text == Key.Escape || event.text == Key.Backtab
+                        || (event.text == Key.Backspace && root.arg-text == ""))) {
+                    input.focus();
+                    return accept;
+                }
+            }
             if (event.text == Key.Escape) {
                 if (root.category-open) {
                     root.close-category-dropdown();
@@ -1053,6 +1091,13 @@ export component Launcher inherits Window {
                     if (event.modifiers.control) {
                         // Ctrl+Enter: la segunda acción (la primera de Ctrl+K).
                         root.run-action(root.selected, 1);
+                    } else if (root.arg-hint != "") {
+                        // Como en Raycast: sin el dato, Enter lleva a su casilla.
+                        if (root.arg-text.is-empty) {
+                            arg-input.focus();
+                        } else {
+                            root.activate-with(root.selected, root.arg-text);
+                        }
                     } else {
                         root.activate(root.selected);
                     }
@@ -1219,8 +1264,57 @@ export component Launcher inherits Window {
                     }
                 }
 
+                // La casilla del dato que pide la fila elegida («Volumen»),
+                // pegada a lo escrito, como los argumentos de Raycast.
+                arg-box := Rectangle {
+                    visible: root.arg-hint != "";
+                    property <length> start: input.x + (root.query == "" ? 0px : input.preferred-width + 12px);
+                    x: min(self.start, parent.width - root.pad - self.width);
+                    y: (parent.height - self.height) / 2;
+                    height: 30px;
+                    // Del tamaño de su texto de ayuda: no crece al escribir.
+                    width: arg-hint-text.preferred-width + 32px + 12px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: arg-input.has-focus ? Theme.text.with-alpha(0.5) : Theme.text.with-alpha(0.22);
+                    background: Theme.text.with-alpha(arg-input.has-focus ? 0.06 : 0.035);
+                    if root.arg-has-icon: Image {
+                        x: 9px;
+                        y: (parent.height - self.height) / 2;
+                        width: 16px;
+                        height: 16px;
+                        source: root.arg-icon;
+                    }
+                    if !root.arg-has-icon && root.arg-glyph != "": GlyphTile {
+                        x: 9px;
+                        y: (parent.height - self.height) / 2;
+                        name: root.arg-glyph;
+                        size: 16px;
+                    }
+                    arg-hint-text := Text {
+                        x: 32px;
+                        height: parent.height;
+                        visible: root.arg-text == "";
+                        text: root.arg-hint;
+                        font-size: 14px;
+                        color: Theme.faint;
+                        vertical-alignment: center;
+                    }
+                    arg-input := TextInput {
+                        x: 32px;
+                        width: parent.width - 32px - 10px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        font-size: 14px;
+                        color: Theme.text;
+                        selection-background-color: Theme.accent.with-alpha(0.35);
+                        single-line: true;
+                        text <=> root.arg-text;
+                    }
+                }
+
                 // Texto de ayuda cuando la barra está vacía.
-                if root.query == "": Text {
+                if root.query == "" && root.arg-hint == "": Text {
                     x: root.pad + 2px + 24px + 12px;
                     vertical-alignment: center;
                     height: parent.height;

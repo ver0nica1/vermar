@@ -110,6 +110,11 @@ pub struct ResultItem {
     pub tag: Option<(String, u32)>,
     /// Texto atenuado (los renglones de la letra que ya pasaron).
     pub dim: bool,
+    /// Un dato que se escribe antes de ejecutarlo, como los argumentos de
+    /// Raycast: al elegirlo sale una casilla al lado de la búsqueda con este
+    /// texto de ayuda («Volumen»). Enter lo ejecuta con
+    /// [`Provider::run_argument`].
+    pub argument: Option<&'static str>,
 }
 
 impl ResultItem {
@@ -132,7 +137,13 @@ impl ResultItem {
             round_icon: false,
             dim: false,
             tag: None,
+            argument: None,
         }
+    }
+
+    pub fn argument(mut self, hint: &'static str) -> Self {
+        self.argument = Some(hint);
+        self
     }
 
     pub fn section(mut self, section: impl Into<Cow<'static, str>>) -> Self {
@@ -375,6 +386,12 @@ pub trait Provider: Send {
     /// no necesita implementar esto.
     fn run_custom(&mut self, _item: &ResultItem, _id: u32) -> Result<Outcome, String> {
         Ok(Outcome::Hide)
+    }
+
+    /// Ejecuta un resultado que pide un dato ([`ResultItem::argument`]) con lo
+    /// que se escribió en su casilla.
+    fn run_argument(&mut self, item: &ResultItem, id: u32, _text: &str) -> Result<Outcome, String> {
+        self.run_custom(item, id)
     }
 
     /// Se llama cuando el usuario acepta el diálogo de un

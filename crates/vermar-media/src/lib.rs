@@ -1808,14 +1808,17 @@ fn sub_query(key: &str) -> String {
 fn command(key: &str) -> Option<(ResultItem, &'static str)> {
     let &(key, title, subtitle, id, glyph, label, words) =
         COMMAND_DEFS.iter().find(|d| d.0 == key)?;
-    Some((
-        ResultItem::new(key, title, Action::Custom(id))
-            .subtitle(subtitle)
-            .kind("Comando")
-            .primary_label(label)
-            .icon(Icon::Builtin(glyph)),
-        words,
-    ))
+    let mut item = ResultItem::new(key, title, Action::Custom(id))
+        .subtitle(subtitle)
+        .kind("Comando")
+        .primary_label(label)
+        .icon(Icon::Builtin(glyph));
+    // Como en Raycast: el número se escribe en una casilla al lado de la
+    // búsqueda (con un atajo, sin casilla, abre la vista del volumen).
+    if key == "spotify:volume" {
+        item = item.argument("Volumen").primary_label("Poner");
+    }
+    Some((item, words))
 }
 
 /// "vol 40" → `Some(Some(40))`; "vol" → `Some(None)`.
@@ -3049,6 +3052,20 @@ impl Provider for SpotifyProvider {
             return Ok(Outcome::Refresh("Búsquedas borradas".into()));
         }
         Ok(Outcome::Hide)
+    }
+
+    /// «Poner volumen…» con el número escrito en su casilla.
+    fn run_argument(&mut self, item: &ResultItem, id: u32, text: &str) -> Result<Outcome, String> {
+        if item.key != "spotify:volume" {
+            return self.run_custom(item, id);
+        }
+        let level = text
+            .trim()
+            .trim_end_matches('%')
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| "Escribe un número del 0 al 100".to_string())?;
+        self.run_custom(item, VOLUME_SET + level.min(100))
     }
 
     fn run_custom(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {
