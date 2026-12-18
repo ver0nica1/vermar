@@ -499,7 +499,7 @@ export component Launcher inherits Window {
     property <int> offset: root.has-card ? 1 : 0;
     // La fila elegida, si pide un dato (su casilla va al lado de la búsqueda).
     property <bool> sel-in-list: root.selected >= root.offset && root.selected - root.offset < root.results.length;
-    property <string> arg-hint: root.sel-in-list && !root.picker && !root.detail-open
+    property <string> arg-hint: root.sel-in-list && !root.emoji-mode && !root.store-mode && !root.detail-open
         ? root.results[root.selected - root.offset].argument : "";
     property <image> arg-icon: root.sel-in-list ? root.results[root.selected - root.offset].icon : @image-url("");
     property <bool> arg-has-icon: root.sel-in-list && root.results[root.selected - root.offset].has-icon;
@@ -859,6 +859,19 @@ export component Launcher inherits Window {
                 return accept;
             }
             if (root.arg-hint != "" && !root.actions-open && !root.menu-open && !root.category-open) {
+                // El volumen: un número escrito en la búsqueda se pasa a su
+                // casilla («vol40» deja «vol» arriba y 40 en la casilla).
+                if (!arg-input.has-focus && root.arg-hint == "Volumen" && !event.modifiers.control
+                        && !event.modifiers.alt && event.text.character-count == 1
+                        && event.text >= "0" && event.text <= "9") {
+                    arg-input.focus();
+                    if (root.arg-text.character-count < 3 && (root.arg-text + event.text).to-float() <= 100) {
+                        root.arg-text += event.text;
+                    }
+                    // El cursor al final, para seguir escribiendo ahí.
+                    arg-input.set-selection-offsets(root.arg-text.character-count, root.arg-text.character-count);
+                    return accept;
+                }
                 // El volumen: solo números, y hasta 100.
                 if (arg-input.has-focus && root.arg-hint == "Volumen" && !event.modifiers.control
                         && event.text.character-count == 1 && event.text >= " " && event.text <= "~") {

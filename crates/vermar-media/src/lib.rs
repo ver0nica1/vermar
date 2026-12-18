@@ -317,6 +317,8 @@ const UNLIKE: u32 = 16;
 const RADIO: u32 = 17;
 /// Abre un modo (`sp biblioteca`…); la clave del comando dice cuál.
 const OPEN_SUB: u32 = 18;
+/// La fila de la vista del volumen (`sp vol`), con su casilla.
+const VOLUME_ROW_KEY: &str = "spotify:row:volume";
 /// Volumen exacto: `VOLUME_SET + porcentaje` (0 a 100).
 const VOLUME_SET: u32 = 100;
 /// Filas de las listas: el número de fila va en la clave.
@@ -2238,28 +2240,19 @@ impl SpotifyProvider {
             },
             _ => String::new(),
         };
-        // De mayor a menor: un Enter sin escribir el número no silencia.
-        let mut levels: Vec<u32> = vec![100, 75, 50, 25, 0];
-        if let Some(v) = wanted {
-            levels.retain(|l| *l != v);
-            levels.insert(0, v);
-        }
-        let n = levels.len() as u32;
-        for (i, level) in levels.into_iter().enumerate() {
-            out.push(
-                ResultItem::new(
-                    format!("spotify:row:vol:{level}"),
-                    format!("Volumen al {level} %"),
-                    Action::Custom(VOLUME_SET + level),
-                )
-                .subtitle(current.clone())
+        // Como en Raycast: una sola fila y el número se escribe en su casilla,
+        // al lado de la búsqueda. Lo escrito después de "vol" ya no cuenta.
+        let _ = wanted;
+        out.push(
+            ResultItem::new(VOLUME_ROW_KEY, "Poner volumen", Action::Custom(OPEN_SUB))
+                .subtitle(current)
                 .kind("Spotify")
                 .primary_label("Poner")
+                .argument("Volumen")
                 .no_usage()
                 .icon(Icon::Builtin("sp-volume"))
-                .score(score::TOP + 400 + (n - i as u32)),
-            );
-        }
+                .score(score::TOP + 400),
+        );
     }
 
     /// La cola: lo que suena y lo que viene. Enter en lo que suena lo pausa o
@@ -3056,7 +3049,7 @@ impl Provider for SpotifyProvider {
 
     /// «Poner volumen…» con el número escrito en su casilla.
     fn run_argument(&mut self, item: &ResultItem, id: u32, text: &str) -> Result<Outcome, String> {
-        if item.key != "spotify:volume" {
+        if item.key != "spotify:volume" && item.key != VOLUME_ROW_KEY {
             return self.run_custom(item, id);
         }
         let level = text
