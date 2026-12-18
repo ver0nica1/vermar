@@ -12,6 +12,8 @@ export struct SearchHit {
     title: string,
     section: string,
     page: int,
+    // El comando al que lleva («Atajos y comandos», ya filtrado), o vacío.
+    command: string,
 }
 
 // Una herramienta en el menú lateral de Ajustes.
@@ -65,6 +67,167 @@ component ItemIcon inherits Rectangle {
     if !data.has-icon: GlyphTile {
         name: data.glyph;
         size: root.size;
+    }
+}
+
+// Una tecla del cuadro de grabar atajos, como las de Raycast: gris y opaca,
+// con un brillo arriba y el borde de abajo más oscuro, como una tecla de
+// verdad. `tone` la tiñe (rojo si el atajo ya es de alguien).
+component RecKey inherits Rectangle {
+    in property <string> text;
+    in property <color> tone: Theme.text;
+    in property <color> ink: Theme.text.mix(Theme.dim, 0.6);
+    // Cuánto del tono lleva el fondo y el borde.
+    in property <float> fill: 0.1;
+    in property <float> edge: 0.12;
+    // Medidas de las de Raycast.
+    height: 22px;
+    width: max(24px, label.preferred-width + 12px);
+    border-radius: 5px;
+    background: root.tone.mix(Theme.is-dark ? Theme.background : Theme.text.mix(Theme.background-secondary, 0.04), root.fill);
+    border-width: 1px;
+    border-color: root.tone.with-alpha(root.edge);
+    // El canto de abajo.
+    drop-shadow-offset-y: 1.5px;
+    drop-shadow-blur: 0px;
+    drop-shadow-color: root.tone.with-alpha(root.edge + 0.1);
+    // El brillo de arriba.
+    Rectangle {
+        x: 4px;
+        y: 1px;
+        width: parent.width - 8px;
+        height: 1px;
+        background: Theme.is-dark ? #ffffff14 : #ffffff99;
+    }
+    label := KeyText {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        font-size: 11px;
+        font-weight: 500;
+        color: root.ink;
+    }
+}
+
+// Una línea del globo de la (i): «Etiqueta:» en negrita y el texto al lado.
+component TipLine inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> text;
+    spacing: 4px;
+    Text {
+        text: root.label;
+        font-size: 11px;
+        font-weight: 600;
+        color: Theme.text;
+    }
+    Text {
+        text: root.text;
+        font-size: 11px;
+        color: Theme.text;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+    }
+}
+
+// Tarjeta que flota sobre la ventana: los avisos y el cuadro de atajos. Con
+// `tone` se tiñe desde la esquina de abajo a la izquierda, como los avisos de
+// la barra del buscador.
+component FloatCard inherits Rectangle {
+    in property <color> tone: transparent;
+    in property <color> fill: Theme.background;
+    in property <bool> toned;
+    // De dónde sale el color: 20deg abajo a la izquierda, 160deg arriba.
+    in property <angle> from: 20deg;
+    // El color entra poco a poco, como en los avisos de la barra.
+    property <float> amount: root.toned ? 1 : 0;
+    animate amount {
+        duration: root.toned ? 900ms : 150ms;
+        easing: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    border-radius: 12px;
+    background: root.fill;
+    border-width: 1px;
+    border-color: Theme.is-dark ? Theme.text.with-alpha(0.16) : Theme.line;
+    drop-shadow-blur: 28px;
+    drop-shadow-offset-y: 10px;
+    drop-shadow-color: Theme.shadow;
+
+    // Elevación suave usando el tono real del tema activo (sin tapar el borde 1px).
+    if Theme.is-dark: Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: parent.border-radius - 1px;
+        background: Theme.selection;
+        opacity: 0.72;
+    }
+    if Theme.is-dark: Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: parent.border-radius - 1px;
+        background: Theme.text.with-alpha(0.035);
+    }
+    if root.amount > 0: Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        border-radius: parent.border-radius - 1px;
+        background: @linear-gradient(root.from,
+            root.tone.with-alpha(0.20 * root.amount) 0%,
+            root.tone.with-alpha(0.177 * root.amount) 15%,
+            root.tone.with-alpha(0.126 * root.amount) 34%,
+            root.tone.with-alpha(0.074 * root.amount) 52%,
+            root.tone.with-alpha(0.018 * root.amount) 70%,
+            root.tone.with-alpha(0.0) 78%,
+            root.tone.with-alpha(0.0) 100%);
+    }
+    @children
+}
+
+// «Reemplazar ↵», «Cerrar Esc»: un botón del pie del cuadro de atajos.
+component FootAction inherits Rectangle {
+    in property <string> text;
+    in property <string> key;
+    // Otra tecla que hace lo mismo («Cerrar Esc o ↵»).
+    in property <string> key2;
+    in property <color> ink: Theme.dim;
+    callback clicked();
+    width: row.preferred-width;
+    height: 24px;
+    border-radius: 6px;
+    background: area.has-hover ? Theme.text.with-alpha(0.08) : transparent;
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    row := HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 4px;
+        spacing: 6px;
+        Text {
+            text: root.text;
+            font-size: 12px;
+            color: root.ink;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            Keycap { text: root.key; size: 18px; }
+        }
+        if root.key2 != "": Text {
+            text: "o";
+            font-size: 12px;
+            color: Theme.faint;
+            vertical-alignment: center;
+        }
+        if root.key2 != "": VerticalLayout {
+            alignment: center;
+            Keycap { text: root.key2; size: 18px; }
+        }
     }
 }
 
@@ -710,7 +873,8 @@ component HotkeyPillButton inherits Rectangle {
     callback clicked();
 
     height: 30px;
-    min-width: 72px;
+    // Mide lo que mida el atajo (con la tecla Windows sola queda casi cuadrado).
+    min-width: 34px;
     border-radius: 7px;
     border-width: 1px;
     border-color: area.has-hover ? Theme.dim.with-alpha(0.75) : Theme.line.with-alpha(0.95);
@@ -993,6 +1157,7 @@ component HotkeyRowTrigger inherits Rectangle {
         spacing: 4px;
         alignment: start;
         for key in root.keys: Keycap {
+            size: 19px;
             y: (parent.height - self.height) / 2;
             text: key;
         }
@@ -1001,6 +1166,38 @@ component HotkeyRowTrigger inherits Rectangle {
             font-size: 12px;
             color: Theme.faint;
             vertical-alignment: center;
+        }
+    }
+}
+
+// La casilla de una fila. Con `some`, una raya: hay unos sí y otros no.
+component Tick inherits Rectangle {
+    in property <bool> on;
+    in property <bool> some;
+    property <bool> filled: root.on || root.some;
+    callback clicked();
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    background: root.filled ? Theme.accent : box-area.has-hover ? Theme.text.with-alpha(0.08) : transparent;
+    border-width: root.filled ? 0px : 1.5px;
+    border-color: Theme.dim.with-alpha(0.7);
+    if root.on: Image {
+        width: 11px;
+        height: 11px;
+        source: @image-url("icons/check.svg");
+        colorize: Theme.on-accent;
+    }
+    if !root.on && root.some: Rectangle {
+        width: 9px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.on-accent;
+    }
+    box-area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
         }
     }
 }
@@ -1140,25 +1337,11 @@ component CommandRow inherits Rectangle {
             }
         }
         // Casilla de activación.
-        Rectangle {
+        Tick {
             y: (parent.height - self.height) / 2;
-            width: 18px;
-            height: 18px;
-            border-radius: 5px;
-            background: root.item.visible ? Theme.accent : box-area.has-hover ? Theme.text.with-alpha(0.08) : transparent;
-            border-width: root.item.visible ? 0px : 1.5px;
-            border-color: Theme.dim.with-alpha(0.7);
-            if root.item.visible: Image {
-                width: 11px;
-                height: 11px;
-                source: @image-url("icons/check.svg");
-                colorize: Theme.on-accent;
-            }
-            box-area := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.set-visible(root.item.key, !root.item.visible);
-                }
+            on: root.item.visible;
+            clicked => {
+                root.set-visible(root.item.key, !root.item.visible);
             }
         }
     }
@@ -1169,6 +1352,17 @@ component ItemList inherits Rectangle {
     in property <[ItemSetting]> items;
     in property <string> visible-label: "Visible";
     in property <bool> fit;
+    in property <length> max-h: 420px;
+    // Cuántos tienen el chulo puesto (para la casilla de arriba).
+    in property <int> on-count;
+    // Lo escrito en su filtro: al cambiar, la lista vuelve arriba.
+    in property <string> filter;
+    changed filter => {
+        item-list.content-y = 0;
+    }
+    property <bool> all-on: root.on-count == root.items.length;
+    property <length> head: root.items.length > 1 ? 36px : 0px;
+    callback set-all(bool);
     callback set-visible(string, bool);
     callback set-alias(string, string);
     callback open-hotkey(ItemSetting, length, length, length, length);
@@ -1177,8 +1371,58 @@ component ItemList inherits Rectangle {
     border-radius: 8px;
     background: Theme.text.with-alpha(0.03);
     clip: true;
-    height: root.fit ? root.items.length * 40px : 420px;
+    height: root.fit ? root.head + root.items.length * 40px : min(root.max-h, root.head + root.items.length * 40px);
+
+    // Arriba: cuántos hay activos, y poner o quitar todos los chulos.
+    if root.head > 0px: Rectangle {
+        y: 0px;
+        height: root.head;
+        Text {
+            x: 12px;
+            height: parent.height;
+            text: root.on-count + " de " + root.items.length + " activos";
+            font-size: 11px;
+            color: Theme.faint;
+            vertical-alignment: center;
+        }
+        all-area := TouchArea {
+            x: parent.width - self.width;
+            width: all-row.preferred-width;
+            mouse-cursor: pointer;
+            clicked => {
+                root.set-all(!root.all-on);
+            }
+        }
+        all-row := HorizontalLayout {
+            x: parent.width - self.width;
+            width: self.preferred-width;
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 10px;
+            Text {
+                text: root.all-on ? "Quitar todos" : "Seleccionar todo";
+                font-size: 12px;
+                color: all-area.has-hover ? Theme.text : Theme.dim;
+                vertical-alignment: center;
+            }
+            Tick {
+                y: (parent.height - self.height) / 2;
+                on: root.all-on;
+                some: root.on-count > 0;
+                clicked => {
+                    root.set-all(!root.all-on);
+                }
+            }
+        }
+        Rectangle {
+            y: parent.height - 1px;
+            height: 1px;
+            background: Theme.window-solid;
+        }
+    }
     item-list := ListView {
+        y: root.head;
+        height: parent.height - root.head;
         vertical-scrollbar-policy: always-off;
         for item[i] in root.items: CommandRow {
             item: item;
@@ -1200,7 +1444,8 @@ component ItemList inherits Rectangle {
     }
     ThemedScrollbar {
         x: parent.width - self.width;
-        height: parent.height;
+        y: root.head;
+        height: parent.height - root.head;
         content-height: item-list.content-height;
         visible-height: item-list.visible-height;
         content-y <=> item-list.content-y;
@@ -1356,7 +1601,7 @@ export component Settings inherits Window {
     in-out property <int> page: 0;
     in-out property <string> search;
     in property <[SearchHit]> hits;
-    in property <string> status;
+    in-out property <string> status;
     in property <bool> status-error;
 
     // --- General ---
@@ -1374,7 +1619,59 @@ export component Settings inherits Window {
     in-out property <ItemSetting> hotkey-modal-item;
     in-out property <bool> hotkey-modal-vermar: true;
     in-out property <[string]> hotkey-modal-keys;
+    // Por qué no se puede usar el atajo que se acaba de presionar (`taken`, en
+    // rojo). Si ya es de alguien, `owner-kind` dice de quién: 1 un comando
+    // (`owner`; se puede reemplazar), 2 Vermar.
     in-out property <string> hotkey-modal-error;
+    in-out property <[string]> hotkey-modal-taken;
+    in-out property <string> hotkey-modal-combo;
+    in-out property <int> hotkey-modal-owner-kind;
+    in-out property <ItemSetting> hotkey-modal-owner;
+    // Lo presionado no sirve para un atajo: se ve mientras se tiene presionado
+    // y al soltar vuelve el que había (como en Raycast).
+    in-out property <bool> hotkey-modal-bounce;
+    // El globo de la (i) del cuadro: si se ve y dónde está la (i).
+    property <bool> tip-on;
+    property <length> tip-x;
+    property <length> tip-y;
+    property <length> tip-h;
+    callback replace-hotkey(string, string) -> bool;
+    // Rust lo sube cada vez que guarda un atajo: arranca la cuenta atrás.
+    in-out property <int> hotkey-modal-saved;
+    // Tras guardar un atajo, como en Raycast: el cuadro se tiñe de verde desde
+    // arriba y a los 1,5 s se cierra. Enter cierra ya; presionar otras teclas
+    // lo detiene.
+    property <bool> counting;
+    changed hotkey-modal-saved => {
+        if (root.hotkey-modal-open) {
+            root.counting = true;
+            countdown.restart();
+        }
+    }
+    countdown := Timer {
+        interval: 1500ms;
+        running: root.counting;
+        triggered => {
+            root.counting = false;
+            root.close-hotkey-modal();
+        }
+    }
+    function stop-countdown() {
+        root.counting = false;
+    }
+    function clear-refusal() {
+        root.stop-countdown();
+        root.hotkey-modal-error = "";
+        root.hotkey-modal-taken = [];
+        root.hotkey-modal-combo = "";
+        root.hotkey-modal-owner-kind = 0;
+        root.hotkey-modal-bounce = false;
+    }
+    function accept-replace() {
+        if (root.replace-hotkey(root.hotkey-modal-key, root.hotkey-modal-combo)) {
+            root.close-hotkey-modal();
+        }
+    }
     property <length> hotkey-anchor-x: 0px;
     property <length> hotkey-anchor-y: 0px;
     property <length> hotkey-anchor-w: 0px;
@@ -1434,7 +1731,7 @@ export component Settings inherits Window {
         root.hotkey-modal-title = title;
         root.hotkey-modal-vermar = key == "";
         root.hotkey-modal-keys = keys;
-        root.hotkey-modal-error = "";
+        root.clear-refusal();
         root.hotkey-anchor-x = ax;
         root.hotkey-anchor-y = ay;
         root.hotkey-anchor-w = aw;
@@ -1456,7 +1753,9 @@ export component Settings inherits Window {
     function close-hotkey-modal() {
         if (root.hotkey-modal-open) {
             root.hotkey-modal-open = false;
-            root.hotkey-modal-error = "";
+            root.tip-on = false;
+            root.clear-refusal();
+            root.stop-countdown();
             root.rec-ctrl = false;
             root.rec-alt = false;
             root.rec-shift = false;
@@ -1470,14 +1769,28 @@ export component Settings inherits Window {
     in property <ToolPage> tool;
     in-out property <string> tool-id;
     in property <[ItemSetting]> tool-commands;
+    in property <int> tool-commands-on;
     callback open-tool(int);
     callback tool-set-active(bool);
     callback tool-uninstall();
     callback tool-open-store();
 
+    // Abre lo que encontró el buscador.
+    public function go-hit(hit: SearchHit) {
+        // Al cambiar de página desaparece la lista (y con ella `hit`).
+        let command = hit.command;
+        root.go(hit.page);
+        if (command != "") {
+            root.commands-filter = command;
+            root.commands-filter-edited(command);
+        }
+    }
+
     public function go(page: int) {
         root.close-hotkey-modal();
         root.search = "";
+        root.commands-filter = "";
+        root.commands-filter-edited("");
         root.page = page;
         if (page >= 10 && page - 10 < root.tools.length) {
             root.tool-id = root.tools[page - 10].id;
@@ -1487,6 +1800,7 @@ export component Settings inherits Window {
 
     // --- Aplicaciones ---
     in property <[ItemSetting]> apps;
+    in property <int> apps-on;
     in property <string> apps-summary;
     in property <bool> apps-loading;
     in property <[string]> apps-folders;
@@ -1497,6 +1811,8 @@ export component Settings inherits Window {
 
     // Ajustes por resultado (apps y comandos).
     callback item-set-visible(string, bool);
+    // Todos los de una lista ("apps", "commands" o "tool").
+    callback items-set-all(string, bool);
     callback item-set-alias(string, string);
     callback item-hotkey-recorded(string, string, bool, bool, bool, bool);
     callback item-clear-hotkey(string);
@@ -1517,6 +1833,9 @@ export component Settings inherits Window {
 
     // --- Comandos y scripts ---
     in property <[ItemSetting]> commands;
+    in property <int> commands-on;
+    in-out property <string> commands-filter;
+    callback commands-filter-edited(string);
     in property <string> scripts-folder;
     callback open-scripts-folder();
     // Traducir con DeepL.
@@ -1876,7 +2195,7 @@ export component Settings inherits Window {
                                 hit-area := TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => {
-                                        root.go(hit.page);
+                                        root.go-hit(hit);
                                     }
                                 }
                                 HorizontalLayout {
@@ -2100,8 +2419,27 @@ export component Settings inherits Window {
                         title: "Atajos y comandos";
                         subtitle: "Activa comandos y asigna alias o atajos rápidos.";
                     }
-                    ItemList {
+                    SearchBox {
+                        placeholder-text: "Filtrar por nombre, herramienta o alias…";
+                        text <=> root.commands-filter;
+                        edited(text) => {
+                            root.commands-filter-edited(text);
+                        }
+                    }
+                    if root.commands.length == 0: Text {
+                        text: "Ningún comando coincide con «" + root.commands-filter + "».";
+                        font-size: 12px;
+                        color: Theme.faint;
+                    }
+                    if root.commands.length > 0: ItemList {
+                        filter: root.commands-filter;
+                        // Cabe en la ventana: solo se desplaza la lista.
+                        max-h: 336px;
                         items: root.commands;
+                        on-count: root.commands-on;
+                        set-all(on) => {
+                            root.items-set-all("commands", on);
+                        }
                         visible-label: "Activo";
                         set-visible(key, on) => {
                             root.item-set-visible(key, on);
@@ -2200,6 +2538,10 @@ export component Settings inherits Window {
                         }
                         ItemList {
                             items: root.apps;
+                            on-count: root.apps-on;
+                            set-all(on) => {
+                                root.items-set-all("apps", on);
+                            }
                             set-visible(key, on) => {
                                 root.item-set-visible(key, on);
                             }
@@ -2764,6 +3106,10 @@ export component Settings inherits Window {
                     }
                     if root.tool-commands.length > 0: ItemList {
                         items: root.tool-commands;
+                        on-count: root.tool-commands-on;
+                        set-all(on) => {
+                            root.items-set-all("tool", on);
+                        }
                         fit: true;
                         visible-label: "Activo";
                         set-visible(key, on) => {
@@ -2881,12 +3227,17 @@ export component Settings inherits Window {
                 }
                 let has-mod = event.modifiers.control || event.modifiers.alt
                     || event.modifiers.shift || event.modifiers.meta;
+                if (event.text == Key.Return && !has-mod && root.hotkey-modal-owner-kind == 1) {
+                    root.accept-replace();
+                    return accept;
+                }
                 if (event.text == Key.Escape || (event.text == Key.Return && !has-mod)) {
                     root.close-hotkey-modal();
                     return accept;
                 }
                 if (event.text == Key.Control || event.text == Key.Shift || event.text == Key.Alt
                     || event.text == Key.Meta || event.text == Key.AltGr) {
+                    root.stop-countdown();
                     root.rec-ctrl = event.modifiers.control || event.text == Key.Control;
                     root.rec-alt = event.modifiers.alt || event.text == Key.Alt || event.text == Key.AltGr;
                     root.rec-shift = event.modifiers.shift || event.text == Key.Shift;
@@ -2915,13 +3266,24 @@ export component Settings inherits Window {
                 root.rec-alt = event.modifiers.alt && event.text != Key.Alt && event.text != Key.AltGr;
                 root.rec-shift = event.modifiers.shift && event.text != Key.Shift;
                 root.rec-meta = event.modifiers.meta && event.text != Key.Meta;
+                if (root.hotkey-modal-bounce) {
+                    root.clear-refusal();
+                }
                 accept
             }
         }
 
         // Tarjeta del popover anclada justo arriba del recuadro del comando/atajo.
-        Rectangle {
-            width: 310px;
+        hk-card := FloatCard {
+            property <bool> refused: root.hotkey-modal-error != ""
+                && !(root.rec-ctrl || root.rec-alt || root.rec-shift || root.rec-meta);
+            // Rojo desde abajo si no se puede; verde desde arriba al guardarlo.
+            toned: self.refused || root.counting;
+            tone: self.refused ? Theme.notice-bad : Theme.notice-ok;
+            from: self.refused ? 20deg : 160deg;
+            // Medidas de la de Raycast; un poco más oscura que la ventana.
+            width: 320px;
+            fill: Theme.is-dark ? Theme.background : Theme.text.mix(Theme.background-secondary, 0.04);
             height: popover-body.preferred-height;
             x: min(
                 max(root.hotkey-anchor-x + root.hotkey-anchor-w - self.width, 16px),
@@ -2930,34 +3292,6 @@ export component Settings inherits Window {
             y: root.hotkey-anchor-y - self.height - 8px >= 12px
                 ? root.hotkey-anchor-y - self.height - 8px
                 : min(root.hotkey-anchor-y + root.hotkey-anchor-h + 8px, parent.height - self.height - 12px);
-            border-radius: 12px;
-            background: Theme.background;
-            border-width: 1px;
-            border-color: Theme.is-dark
-                ? Theme.text.with-alpha(0.16)
-                : Theme.line;
-            drop-shadow-blur: 28px;
-            drop-shadow-offset-y: 10px;
-            drop-shadow-color: Theme.shadow;
-
-            // Elevación suave usando el tono real del tema activo (sin tapar el borde 1px).
-            if Theme.is-dark: Rectangle {
-                x: 1px;
-                y: 1px;
-                width: parent.width - 2px;
-                height: parent.height - 2px;
-                border-radius: parent.border-radius - 1px;
-                background: Theme.selection;
-                opacity: 0.72;
-            }
-            if Theme.is-dark: Rectangle {
-                x: 1px;
-                y: 1px;
-                width: parent.width - 2px;
-                height: parent.height - 2px;
-                border-radius: parent.border-radius - 1px;
-                background: Theme.text.with-alpha(0.035);
-            }
 
             // Absorbe los clics dentro del popover para no cerrarlo.
             TouchArea {
@@ -2967,15 +3301,17 @@ export component Settings inherits Window {
             }
 
             popover-body := VerticalLayout {
-                // Zona central: teclas grandes + indicación.
+                // Zona central: las teclas y la indicación, con las medidas del
+                // de Raycast (las teclas más abajo del centro, con aire arriba).
+                // Con un aviso, el aire de arriba se achica para no crecer tanto.
                 VerticalLayout {
-                    min-height: 118px;
+                    min-height: 130px;
                     padding-left: 20px;
                     padding-right: 20px;
-                    padding-top: 22px;
-                    padding-bottom: 18px;
+                    padding-top: root.hotkey-modal-error != "" ? 24px : 58px;
+                    padding-bottom: 21px;
                     spacing: 12px;
-                    alignment: center;
+                    alignment: end;
 
                     // Teclas activas (o modificadores en vivo mientras se presionan).
                     HorizontalLayout {
@@ -2984,107 +3320,35 @@ export component Settings inherits Window {
                         if root.rec-ctrl || root.rec-alt || root.rec-shift || root.rec-meta: HorizontalLayout {
                             spacing: 6px;
                             alignment: center;
-                            if root.rec-ctrl: Rectangle {
-                                height: 24px;
-                                width: max(26px, rc-lbl.preferred-width + 16px);
-                                border-radius: 5px;
-                                background: Theme.accent.with-alpha(0.22);
-                                border-width: 1px;
-                                border-color: Theme.accent.with-alpha(0.55);
-                                rc-lbl := Text {
-                                    text: "Ctrl";
-                                    font-size: 12px;
-                                    font-weight: 500;
-                                    color: Theme.text;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                            }
-                            if root.rec-alt: Rectangle {
-                                height: 24px;
-                                width: max(26px, ra-lbl.preferred-width + 16px);
-                                border-radius: 5px;
-                                background: Theme.accent.with-alpha(0.22);
-                                border-width: 1px;
-                                border-color: Theme.accent.with-alpha(0.55);
-                                ra-lbl := Text {
-                                    text: "Alt";
-                                    font-size: 12px;
-                                    font-weight: 500;
-                                    color: Theme.text;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                            }
-                            if root.rec-shift: Rectangle {
-                                height: 24px;
-                                width: max(26px, rs-lbl.preferred-width + 16px);
-                                border-radius: 5px;
-                                background: Theme.accent.with-alpha(0.22);
-                                border-width: 1px;
-                                border-color: Theme.accent.with-alpha(0.55);
-                                rs-lbl := Text {
-                                    text: "Shift";
-                                    font-size: 12px;
-                                    font-weight: 500;
-                                    color: Theme.text;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                            }
-                            if root.rec-meta: Rectangle {
-                                height: 24px;
-                                width: max(26px, rm-lbl.preferred-width + 16px);
-                                border-radius: 5px;
-                                background: Theme.accent.with-alpha(0.22);
-                                border-width: 1px;
-                                border-color: Theme.accent.with-alpha(0.55);
-                                rm-lbl := KeyText {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    text: "Win";
-                                    font-size: 12px;
-                                    font-weight: 500;
-                                    color: Theme.text;
-                                }
-                            }
+                            if root.rec-ctrl: RecKey { text: "Ctrl"; }
+                            if root.rec-alt: RecKey { text: "Alt"; }
+                            if root.rec-shift: RecKey { text: "Shift"; }
+                            if root.rec-meta: RecKey { text: "Win"; }
                         }
+                        // Las que no se pueden usar: en rojo si ya son de alguien; si
+                        // no sirven, igual que las demás hasta soltarlas.
                         if !(root.rec-ctrl || root.rec-alt || root.rec-shift || root.rec-meta)
-                            && root.hotkey-modal-keys.length > 0: HorizontalLayout {
+                            && root.hotkey-modal-taken.length > 0: HorizontalLayout {
                             spacing: 6px;
                             alignment: center;
-                            for key in root.hotkey-modal-keys: Rectangle {
-                                height: 24px;
-                                width: max(26px, mk-lbl.preferred-width + 16px);
-                                border-radius: 5px;
-                                background: Theme.text.with-alpha(0.08);
-                                border-width: 1px;
-                                border-color: Theme.text.with-alpha(0.13);
-                                mk-lbl := KeyText {
-                                    width: parent.width;
-                                    height: parent.height;
-                                    text: key;
-                                    font-size: 12px;
-                                    font-weight: 500;
-                                    color: Theme.text;
-                                }
+                            for key in root.hotkey-modal-taken: RecKey {
+                                text: key;
+                                tone: root.hotkey-modal-error != "" ? Theme.notice-bad : Theme.text;
+                                ink: root.hotkey-modal-error != "" ? Theme.notice-bad : Theme.text.mix(Theme.dim, 0.6);
+                                fill: root.hotkey-modal-error != "" ? 0.14 : 0.09;
+                                edge: root.hotkey-modal-error != "" ? 0.45 : 0.12;
                             }
                         }
                         if !(root.rec-ctrl || root.rec-alt || root.rec-shift || root.rec-meta)
-                            && root.hotkey-modal-keys.length == 0: Rectangle {
-                            height: 24px;
-                            width: empty-k.preferred-width + 20px;
-                            border-radius: 5px;
-                            background: Theme.text.with-alpha(0.08);
-                            border-width: 1px;
-                            border-color: Theme.text.with-alpha(0.14);
-                            empty-k := Text {
-                                text: "Sin atajo";
-                                font-size: 12px;
-                                color: Theme.dim;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
+                            && root.hotkey-modal-taken.length == 0 && root.hotkey-modal-keys.length > 0: HorizontalLayout {
+                            spacing: 6px;
+                            alignment: center;
+                            for key in root.hotkey-modal-keys: RecKey { text: key; }
+                        }
+                        if !(root.rec-ctrl || root.rec-alt || root.rec-shift || root.rec-meta)
+                            && root.hotkey-modal-taken.length == 0 && root.hotkey-modal-keys.length == 0: RecKey {
+                            text: "Sin atajo";
+                            ink: Theme.dim;
                         }
                     }
 
@@ -3092,35 +3356,74 @@ export component Settings inherits Window {
                     if root.hotkey-modal-error != "": Text {
                         text: root.hotkey-modal-error;
                         font-size: 12px;
-                        color: Theme.danger;
+                        color: root.hotkey-modal-owner-kind == 0 ? Theme.text : Theme.dim;
                         horizontal-alignment: center;
                         wrap: word-wrap;
                     }
+                    // Quién lo tiene: su ícono, su nombre y su herramienta.
+                    if root.hotkey-modal-owner-kind != 0: HorizontalLayout {
+                        alignment: center;
+                        spacing: 7px;
+                        VerticalLayout {
+                            alignment: center;
+                            if root.hotkey-modal-owner-kind == 2: Image {
+                                width: 20px;
+                                height: 20px;
+                                source: Theme.logo-20;
+                            }
+                            if root.hotkey-modal-owner-kind == 1: ItemIcon {
+                                data: root.hotkey-modal-owner;
+                                size: 20px;
+                            }
+                        }
+                        Text {
+                            max-width: 170px;
+                            text: root.hotkey-modal-owner-kind == 2 ? "Vermar" : root.hotkey-modal-owner.name;
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if root.hotkey-modal-owner-kind == 1 && root.hotkey-modal-owner.detail != "": Text {
+                            text: root.hotkey-modal-owner.detail;
+                            font-size: 12px;
+                            color: Theme.faint;
+                            vertical-alignment: center;
+                        }
+                    }
+                    // Mientras se tienen teclas presionadas no se ve (como en Raycast),
+                    // pero guarda su lugar para que nada salte.
                     if root.hotkey-modal-error == "": HorizontalLayout {
-                        spacing: 6px;
+                        opacity: root.rec-ctrl || root.rec-alt || root.rec-shift || root.rec-meta ? 0 : 1;
+                        spacing: 5px;
                         alignment: center;
                         Text {
                             text: root.hotkey-modal-keys.length > 0
                                 ? "Presiona teclas para cambiarlo"
                                 : "Presiona las teclas para el atajo";
-                            font-size: 12px;
+                            font-size: 13px;
                             color: Theme.faint;
                             vertical-alignment: center;
                         }
-                        Rectangle {
+                        // La (i), dibujada como la de Raycast: círculo y la «i» con su punto.
+                        info := Rectangle {
                             y: (parent.height - self.height) / 2;
-                            width: 15px;
-                            height: 15px;
-                            border-radius: 7.5px;
-                            border-width: 1px;
-                            border-color: Theme.faint;
-                            Text {
-                                text: "i";
-                                font-size: 10px;
-                                font-weight: 600;
-                                color: Theme.faint;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                            width: 14px;
+                            height: 14px;
+                            Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: @image-url("icons/info.svg");
+                                colorize: info-area.has-hover ? Theme.dim : Theme.faint;
+                            }
+                            info-area := TouchArea {
+                                changed has-hover => {
+                                    root.tip-on = self.has-hover;
+                                    root.tip-x = info.absolute-position.x + info.width / 2;
+                                    root.tip-y = info.absolute-position.y;
+                                    root.tip-h = info.height;
+                                }
                             }
                         }
                     }
@@ -3134,9 +3437,9 @@ export component Settings inherits Window {
 
                 // Barra inferior: logo + destino a la izquierda, "Cerrar Esc o ↵" a la derecha.
                 HorizontalLayout {
-                    height: 36px;
-                    padding-left: 12px;
-                    padding-right: 12px;
+                    height: 38px;
+                    padding-left: 16px;
+                    padding-right: 10px;
                     spacing: 8px;
 
                     HorizontalLayout {
@@ -3163,94 +3466,111 @@ export component Settings inherits Window {
                         }
                     }
 
-                    Rectangle {
-                        width: close-hint.preferred-width + 8px;
-                        height: 24px;
+                    if root.hotkey-modal-owner-kind == 1: FootAction {
                         y: (parent.height - self.height) / 2;
-                        border-radius: 6px;
-                        background: close-area.has-hover ? Theme.text.with-alpha(0.08) : transparent;
-                        close-area := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.close-hotkey-modal();
-                            }
+                        text: "Reemplazar";
+                        key: "↵";
+                        ink: Theme.notice-bad;
+                        clicked => {
+                            root.accept-replace();
                         }
-                        close-hint := HorizontalLayout {
-                            padding-left: 4px;
-                            padding-right: 4px;
-                            spacing: 5px;
-                            alignment: center;
-                            Text {
-                                text: "Cerrar";
-                                font-size: 11px;
-                                font-weight: 500;
-                                color: Theme.dim;
-                                vertical-alignment: center;
-                            }
-                            Rectangle {
-                                y: (parent.height - self.height) / 2;
-                                height: 19px;
-                                width: esc-lbl.preferred-width + 10px;
-                                border-radius: 4px;
-                                background: Theme.text.with-alpha(0.11);
-                                border-width: 1px;
-                                border-color: Theme.text.with-alpha(0.15);
-                                esc-lbl := Text {
-                                    text: "Esc";
-                                    font-size: 10px;
-                                    font-weight: 500;
-                                    color: Theme.text;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                            }
-                            Text {
-                                text: "o";
-                                font-size: 11px;
-                                color: Theme.faint;
-                                vertical-alignment: center;
-                            }
-                            Rectangle {
-                                y: (parent.height - self.height) / 2;
-                                height: 19px;
-                                width: 22px;
-                                border-radius: 4px;
-                                background: Theme.text.with-alpha(0.11);
-                                border-width: 1px;
-                                border-color: Theme.text.with-alpha(0.15);
-                                Image {
-                                    width: 11px;
-                                    height: 11px;
-                                    source: @image-url("icons/enter.svg");
-                                    colorize: Theme.text;
-                                }
-                            }
+                    }
+                    FootAction {
+                        y: (parent.height - self.height) / 2;
+                        text: "Cerrar";
+                        key: "Esc";
+                        key2: root.hotkey-modal-owner-kind == 1
+                            || root.rec-ctrl || root.rec-alt || root.rec-shift || root.rec-meta ? "" : "↵";
+                        clicked => {
+                            root.close-hotkey-modal();
                         }
+                    }
+                }
+            }
+            // Globo de la (i): qué sirve para un atajo.
+            // Va debajo de la (i), centrado, sin salirse de la ventana; si
+            // abajo no cabe, arriba.
+            if root.tip-on: Rectangle {
+                property <length> below: root.tip-y + root.tip-h + 6px;
+                width: min(tip.preferred-width, 300px);
+                opacity: 0.97;
+                height: tip.preferred-height;
+                x: clamp(root.tip-x - self.width / 2, 8px, root.width - self.width - 8px) - hk-card.absolute-position.x;
+                y: (self.below + self.height <= root.height - 8px
+                    ? self.below
+                    : max(8px, root.tip-y - self.height - 6px)) - hk-card.absolute-position.y;
+                // Como en Raycast: más claro que la ventana del atajo, con un
+                // borde gris fino.
+                border-radius: 5px;
+                background: Theme.is-dark ? Theme.text.mix(Theme.background, 0.1) : Theme.background;
+                border-width: 1px;
+                border-color: Theme.text.with-alpha(Theme.is-dark ? 0.18 : 0.22);
+                drop-shadow-blur: 10px;
+                drop-shadow-offset-y: 3px;
+                drop-shadow-color: Theme.shadow-subtle;
+                tip := VerticalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 4px;
+                    TipLine {
+                        label: "Combinación:";
+                        text: "Ctrl, Alt o Win junto con otra tecla";
+                    }
+                    TipLine {
+                        label: "Tecla sola:";
+                        text: root.hotkey-modal-key == "" ? "F1 a F24 o la tecla Windows" : "F1 a F24";
+                    }
+                    TipLine {
+                        label: "Retroceso:";
+                        text: "quita el atajo";
                     }
                 }
             }
         }
     }
 
-    // Aviso flotante abajo a la derecha.
-    if root.status != "": Rectangle {
-        x: parent.width - self.width - 20px;
-        y: parent.height - self.height - 20px;
-        width: min(toast.preferred-width + 28px, parent.width - 280px);
-        height: max(36px, toast.preferred-height + 16px);
+    // Aviso flotante abajo a la derecha, como los de la barra del buscador: un
+    // punto con resplandor y su color, que se pierde hacia la derecha. Con el
+    // mouse encima sale una X para quitarlo.
+    if root.status != "": FloatCard {
+        toned: true;
+        tone: root.status-error ? Theme.notice-bad : Theme.notice-ok;
+        x: parent.width - self.width - 16px;
+        y: parent.height - self.height - 16px;
+        width: min(toast.preferred-width + 52px, 420px);
+        height: max(38px, toast.preferred-height + 20px);
         border-radius: 10px;
-        background: root.status-error ? Theme.danger : Theme.text;
-        drop-shadow-blur: 14px;
-        drop-shadow-color: Theme.shadow-panel;
+        if !toast-area.has-hover: Image {
+            x: 0px;
+            y: (parent.height - self.height) / 2;
+            width: 40px;
+            height: 40px;
+            source: @image-url("icons/toast-dot.svg");
+            colorize: parent.tone;
+        }
+        if toast-area.has-hover: Image {
+            x: 14px;
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            source: @image-url("icons/close.svg");
+            colorize: Theme.dim;
+        }
         toast := Text {
+            x: 36px;
+            width: parent.width - 52px;
             text: root.status;
-            font-size: 13px;
+            font-size: 12px;
             font-weight: 500;
-            color: root.status-error ? white : Theme.background;
+            color: Theme.text;
             wrap: word-wrap;
-            width: parent.width - 28px;
-            horizontal-alignment: center;
             vertical-alignment: center;
+        }
+        toast-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.status = ""; }
         }
     }
 }

@@ -58,6 +58,10 @@ export global Theme {
     out property <color> shadow-subtle: shadow.transparentize(0.35);
     // ¿El tema activo es oscuro? Calculado por luminancia del fondo.
     out property <bool> is-dark: (background.red * 0.299 + background.green * 0.587 + background.blue * 0.114) < 128;
+    // Los avisos: verde, amarillo y rojo (los mismos en toda la app).
+    out property <color> notice-ok: is-dark ? #59d499 : #00ac5d;
+    out property <color> notice-warn: is-dark ? #ffc531 : #f8a300;
+    out property <color> notice-bad: is-dark ? #ff6363 : #e5484d;
     // Texto legible sobre botones con color de acento (oscuro sobre acentos pastel).
     out property <color> on-accent: (accent.red * 0.299 + accent.green * 0.587 + accent.blue * 0.114) > 162 ? #14141c : white;
 
@@ -71,7 +75,6 @@ export global Theme {
     // Logos al tamaño exacto en que se dibujan (achicar uno más grande lo
     // deja borroso).
     in-out property <image> logo-16: @image-url("icons/vermar-app-64.png");
-    in-out property <image> logo-26: @image-url("icons/vermar-app-64.png");
     in-out property <image> logo-20: @image-url("icons/vermar-app-64.png");
     in-out property <image> logo-24: @image-url("icons/vermar-app-64.png");
     in-out property <image> logo-30: @image-url("icons/vermar-app-64.png");
@@ -80,6 +83,26 @@ export global Theme {
 }
 
 // El nombre de una tecla; la tecla Windows ("Win") se dibuja con su logo.
+// El logo de Windows: cuatro cuadros dibujados en píxeles enteros de la
+// pantalla, para que se vea nítido a cualquier tamaño (una imagen tan pequeña
+// queda borrosa).
+export component WinLogo inherits Rectangle {
+    in property <length> size: 12px;
+    in property <color> ink: Theme.text;
+    property <length> gap: max(1phx, round(root.size * 0.09 / 1phx) * 1phx);
+    property <length> cell: max(2phx, round((root.size - root.gap) / 2 / 1phx) * 1phx);
+    property <length> span: root.cell * 2 + root.gap;
+    // Corre el dibujo para que empiece justo en un píxel.
+    property <length> ox: round((root.absolute-position.x + (root.width - root.span) / 2) / 1phx) * 1phx - root.absolute-position.x;
+    property <length> oy: round((root.absolute-position.y + (root.height - root.span) / 2) / 1phx) * 1phx - root.absolute-position.y;
+    width: root.size;
+    height: root.size;
+    Rectangle { x: root.ox; y: root.oy; width: root.cell; height: root.cell; background: root.ink; }
+    Rectangle { x: root.ox + root.cell + root.gap; y: root.oy; width: root.cell; height: root.cell; background: root.ink; }
+    Rectangle { x: root.ox; y: root.oy + root.cell + root.gap; width: root.cell; height: root.cell; background: root.ink; }
+    Rectangle { x: root.ox + root.cell + root.gap; y: root.oy + root.cell + root.gap; width: root.cell; height: root.cell; background: root.ink; }
+}
+
 export component KeyText {
     in property <string> text;
     in property <length> font-size: 12px;
@@ -98,41 +121,39 @@ export component KeyText {
         horizontal-alignment: center;
         vertical-alignment: center;
     }
-    if root.win: Image {
-        width: root.logo;
-        height: root.logo;
-        source: @image-url("icons/windows.svg");
-        colorize: root.color;
+    if root.win: WinLogo {
+        size: root.logo;
+        ink: root.color;
     }
 }
 
-// Tecla dibujada como una "tecla" (Ctrl, ↵, K, el logo de Windows...).
+// Tecla dibujada como una "tecla" (Ctrl, ↵, K, el logo de Windows...), como
+// en Raycast: pequeña y solo con su borde.
 export component Keycap inherits Rectangle {
     in property <string> text;
-    height: 21px;
-    width: root.text == "↵" || root.text == "Win" ? 22px : max(21px, label.preferred-width + 10px);
-    border-radius: 5px;
-    background: Theme.text.with-alpha(0.065);
+    in property <length> size: 17px;
+    height: root.size;
+    width: root.text == "↵" || root.text == "Win" ? root.size : max(root.size, label.preferred-width + root.size * 0.4);
+    border-radius: root.size * 0.24;
     border-width: 1px;
-    border-color: Theme.text.with-alpha(0.085);
-    if root.text == "Win": Image {
-        width: 10px;
-        height: 10px;
-        source: @image-url("icons/windows.svg");
-        colorize: Theme.dim;
+    border-color: Theme.text.with-alpha(0.22);
+    if root.text == "Win": WinLogo {
+        size: root.size * 0.5;
+        ink: Theme.dim;
     }
     label := Text {
         visible: root.text != "↵" && root.text != "Win";
         text: root.text;
-        font-size: 11px;
+        font-size: root.size * 0.54;
+        font-weight: 500;
         color: Theme.dim;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
     // La fuente del sistema no trae "↵": lo dibujamos.
     if root.text == "↵": Image {
-        width: 13px;
-        height: 13px;
+        width: root.size * 0.65;
+        height: root.size * 0.65;
         source: @image-url("icons/enter.svg");
         colorize: Theme.dim;
     }

@@ -32,6 +32,8 @@ thread_local! {
     /// Lista de apps de la ventana abierta (se va con ella al cerrarla).
     static APPS: RefCell<Option<Rc<ItemsModel>>> = const { RefCell::new(None) };
     static APPS_FILTER: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Lo escrito en el filtro de «Atajos y comandos».
+    static COMMANDS_FILTER: RefCell<String> = const { RefCell::new(String::new()) };
     /// Revisa cuándo termina de reescanear las apps.
     static APPS_POLL: slint::Timer = slint::Timer::default();
     /// Lista de comandos de la ventana abierta.
@@ -84,6 +86,17 @@ impl ItemsModel {
     pub fn set(&self, rows: Vec<ItemEntry>) {
         *self.rows.borrow_mut() = rows;
         self.notify.reset();
+    }
+
+    /// Cuántos tienen el chulo puesto.
+    fn on_count(&self) -> i32 {
+        self.rows.borrow().iter().filter(|r| r.visible).count() as i32
+    }
+
+    /// Las claves de los que cambian al poner (o quitar) todos los chulos.
+    fn not_yet(&self, on: bool) -> Vec<String> {
+        let rows = self.rows.borrow();
+        rows.iter().filter(|r| r.visible != on).map(|r| r.key.clone()).collect()
     }
 
     fn icon_ready(&self, key: &str) {
@@ -273,6 +286,233 @@ const ENTRIES: &[(&str, &str, &str)] = &[
     ("Carpeta de configuración", "config toml carpeta", "about"),
 ];
 
+/// Cuántos comandos muestra como mucho el buscador.
+const MAX_COMMAND_HITS: usize = 30;
+
+/// Lo escrito en un buscador: encuentra los textos que tienen todas las
+/// palabras, en cualquier orden y sin importar tildes ni mayúsculas.
+struct Words(Vec<String>);
+
+impl Words {
+    fn new(text: &str) -> Self {
+        Self(vermar_apps::sort_key(text).split_whitespace().map(str::to_string).collect())
+    }
+
+    /// `None`: no coincide. Si no, menos es mejor: primero lo que empieza así,
+    /// luego las palabras que empiezan así y al final lo que está en medio.
+    fn rank(&self, title: &str, more: &str) -> Option<u8> {
+        let title = vermar_apps::sort_key(title);
+        let more = vermar_apps::sort_key(more);
+        if !self.0.iter().all(|w| title.contains(w.as_str()) || more.contains(w.as_str())) {
+            return None;
+        }
+        let first = self.0.first().map_or("", String::as_str);
+        Some(if title.starts_with(first) {
+            0
+        } else if title.split_whitespace().any(|t| t.starts_with(first)) {
+            1
+        } else {
+            2
+        })
+    }
+}
+
+/// Lo que encuentra el buscador de Ajustes: primero las herramientas y las
+/// opciones, y después los comandos (que se abren en «Atajos y comandos»).
+fn search_hits(app: &crate::App, text: &str) -> Vec<SearchHit> {
+    let words = Words::new(text);
+    if words.0.is_empty() {
+        return Vec::new();
+    }
+    let cfg = app.config.borrow();
+    // Las de la Tienda que no están instaladas no tienen página.
+    let shown = |t: &crate::tools::Tool| t.store.is_none() || crate::tools::is_active(&cfg, t.id);
+    let mut pages: Vec<(u8, SearchHit)> = Vec::new();
+    for tool in crate::tools::TOOLS.iter().filter(|t| shown(t)) {
+        if let Some(rank) = words.rank(tool.name, tool.store.as_ref().map_or("", |s| s.keywords)) {
+            pages.push((
+                rank,
+                SearchHit {
+                    title: tool.name.into(),
+                    section: "Herramienta".into(),
+                    page: crate::tools::page_of(tool.id),
+                    command: SharedString::new(),
+                },
+            ));
+        }
+    }
+    for (title, more, key) in ENTRIES {
+        if crate::tools::TOOLS.iter().any(|t| t.id == *key && !shown(t)) {
+            continue;
+        }
+        if let Some(rank) = words.rank(title, more) {
+            let (page, section) = page_of_key(key);
+            pages.push((
+                rank,
+                SearchHit {
+                    title: (*title).into(),
+                    section: section.into(),
+                    page,
+                    command: SharedString::new(),
+                },
+            ));
+        }
+    }
+    let mut commands: Vec<(u8, (String, String), SearchHit)> = Vec::new();
+    for (provider, item) in app.engine.borrow_mut().all_commands_tagged() {
+        if let Some(rank) = words.rank(&item.title, "") {
+            let section = section_of(provider, &item);
+            commands.push((
+                rank,
+                command_order(provider, &section, &item.title),
+                SearchHit {
+                    title: item.title.as_str().into(),
+                    section: section.into(),
+                    page: 1,
+                    command: item.title.as_str().into(),
+                },
+            ));
+        }
+    }
+    pages.sort_by_key(|(rank, _)| *rank);
+    commands.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    let commands = commands.into_iter().take(MAX_COMMAND_HITS).map(|(_, _, hit)| hit);
+    pages.into_iter().map(|(_, hit)| hit).chain(commands).collect()
+}
+
+/// El texto gris de un comando en Ajustes: la herramienta de la que es.
+fn section_of(provider: &str, item: &vermar_core::ResultItem) -> String {
+    crate::tools::tool_name_of(provider, &item.key).map_or_else(|| item.subtitle.clone(), str::to_string)
+}
+
+/// El nombre de un resultado para un aviso: «Subir volumen» (Sistema).
+fn label_of(app: &crate::App, key: &str) -> String {
+    match app.engine.borrow_mut().owner_of(key) {
+        Some((item, Some(tool))) => format!("«{}» ({tool})", item.title),
+        Some((item, None)) => format!("«{}»", item.title),
+        None => "un comando que ya no está".into(),
+    }
+}
+
+/// Por qué no se puede poner un atajo.
+#[derive(Debug, PartialEq)]
+enum Refusal {
+    /// Es de otro resultado (su clave): se puede reemplazar.
+    Item(String),
+    /// Es el que abre Vermar.
+    Main,
+    /// Lo que se le dice a la persona.
+    Other(String),
+    /// No sirve para un atajo: no se dice nada y, al soltar las teclas,
+    /// vuelve el que había (la (i) explica qué sirve).
+    Invalid,
+}
+
+impl From<String> for Refusal {
+    fn from(text: String) -> Self {
+        Refusal::Other(text)
+    }
+}
+
+/// Muestra en el cuadro de grabar por qué no se puede usar `combo`.
+fn show_refusal(window: &Settings, combo: &str, refusal: Refusal) {
+    window.set_hotkey_modal_taken(keys_model(combo));
+    window.set_hotkey_modal_combo(combo.into());
+    window.set_hotkey_modal_bounce(refusal == Refusal::Invalid);
+    let (kind, text) = match refusal {
+        Refusal::Invalid => (0, String::new()),
+        Refusal::Main => (2, "Este atajo ya lo usa".to_string()),
+        Refusal::Other(text) => (0, text),
+        Refusal::Item(key) => {
+            let app = APP.with(|a| a.borrow().clone());
+            let owner = app.as_ref().and_then(|app| {
+                let (item, tool) = app.engine.borrow_mut().owner_of(&key)?;
+                let icon = app.icons.parts(&item.icon);
+                Some(ItemSetting {
+                    key: key.as_str().into(),
+                    name: item.title.into(),
+                    detail: tool.unwrap_or_default().into(),
+                    icon: icon.image,
+                    has_icon: icon.has_image,
+                    glyph: icon.glyph.into(),
+                    ..Default::default()
+                })
+            });
+            window.set_hotkey_modal_owner(owner.unwrap_or_else(|| ItemSetting {
+                name: "Un comando que ya no está".into(),
+                glyph: "app".into(),
+                ..Default::default()
+            }));
+            (1, "Este atajo ya lo usa".to_string())
+        }
+    };
+    window.set_hotkey_modal_owner_kind(kind);
+    window.set_hotkey_modal_error(text.into());
+}
+
+/// Avisa al cuadro que se guardó un atajo (arranca la cuenta atrás).
+fn bump_saved(window: &Settings) {
+    window.set_hotkey_modal_saved(window.get_hotkey_modal_saved().wrapping_add(1));
+}
+
+fn clear_refusal(window: &Settings) {
+    window.set_hotkey_modal_error(SharedString::new());
+    window.set_hotkey_modal_owner_kind(0);
+    window.set_hotkey_modal_bounce(false);
+    window.set_hotkey_modal_taken(keys_model(""));
+    window.set_hotkey_modal_combo(SharedString::new());
+}
+
+/// Le pone `combo` a `key` (vacía: el atajo de Vermar) y se lo quita a quien lo
+/// tenga. `false` si tampoco así se puede.
+fn replace_hotkey(window: &Settings, key: &str, combo: &str) -> bool {
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return false;
+    };
+    let Ok(h) = hotkey::validate(combo) else {
+        return false;
+    };
+    // Los de Vermar están sueltos mientras se graba: si no está libre, es que
+    // también lo tiene otra aplicación.
+    if !hotkey::is_available(&h) {
+        show_refusal(window, combo, Refusal::Other("Este atajo también lo usa otra aplicación".into()));
+        return false;
+    }
+    let owners: Vec<String> = {
+        let cfg = app.config.borrow();
+        cfg.items
+            .iter()
+            .filter(|(other, item)| *other != key && hotkey::Hotkey::parse(&item.hotkey).is_ok_and(|o| o == h))
+            .map(|(other, _)| other.clone())
+            .collect()
+    };
+    let name = owners.first().map(|owner| label_of(&app, owner));
+    let saved = live::save(|doc| {
+        for owner in &owners {
+            config::set_item(doc, owner, "hotkey", None);
+        }
+        if key.is_empty() {
+            config::set(doc, None, "hotkey", combo);
+        } else {
+            config::set_item(doc, key, "hotkey", Some(combo.into()));
+        }
+    });
+    match saved {
+        Ok(()) => {
+            window.set_hotkey_modal_keys(keys_model(combo));
+            clear_refusal(window);
+            if let Some(name) = name {
+                show_status(&format!("Atajo cambiado: {name} se quedó sin atajo"), false);
+            }
+            true
+        }
+        Err(e) => {
+            show_status(&format!("No se pudo guardar: {e}"), true);
+            false
+        }
+    }
+}
+
 /// Tamaño de la ventana (fijo: el de settings.slint), antes del tamaño de la
 /// interfaz. Como la de Raycast en tamaño pequeño.
 const SETTINGS_WIDTH: f32 = 800.0;
@@ -425,6 +665,7 @@ pub fn open() {
         window.set_tool_commands(ModelRc::from(model.clone()));
         TOOL_COMMANDS.with(|m| *m.borrow_mut() = Some(model));
         CURRENT_TOOL.with(|c| c.set(None));
+        COMMANDS_FILTER.with(|f| f.borrow_mut().clear());
     }
     window.set_version(env!("CARGO_PKG_VERSION").into());
     window.set_default_hotkey_label(DEFAULT_HOTKEY.replace('+', " + ").into());
@@ -601,7 +842,7 @@ pub fn refresh() {
             .collect::<Vec<_>>(),
     )));
     refresh_apps(&window);
-    refresh_commands(&app, &cfg);
+    refresh_commands(&window, &app, &cfg);
     refresh_tools(&window, &cfg);
     refresh_files(&window, &cfg);
     refresh_clipboard(&window, &cfg);
@@ -759,18 +1000,55 @@ fn refresh_clipboard(window: &Settings, cfg: &config::Config) {
     window.set_snippets(ModelRc::new(VecModel::from(rows)));
 }
 
+/// Dónde va un comando en las listas: agrupados por herramienta (`section`),
+/// de la A a la Z, y dentro de cada una también. Solo los del sistema
+/// conservan su propio orden, para que los del volumen queden juntos.
+fn command_order(provider: &str, section: &str, title: &str) -> (String, String) {
+    let title = if provider == "system" { String::new() } else { title_order(title) };
+    (title_order(section), title)
+}
+
+/// El título sin tildes ni mayúsculas, y con los números por su valor: el
+/// 25 % va antes que el 100 %.
+fn title_order(title: &str) -> String {
+    let mut out = String::new();
+    let mut digits = String::new();
+    for c in vermar_apps::sort_key(title).chars().chain(['\0']) {
+        if c.is_ascii_digit() {
+            digits.push(c);
+            continue;
+        }
+        if !digits.is_empty() {
+            out.push_str(&format!("{digits:0>6}"));
+            digits.clear();
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Comandos de todos los proveedores, con sus ajustes de config.toml.
-fn refresh_commands(app: &crate::App, cfg: &config::Config) {
-    let tagged = app.engine.borrow_mut().all_commands_tagged();
+fn refresh_commands(window: &Settings, app: &crate::App, cfg: &config::Config) {
+    let mut tagged = app.engine.borrow_mut().all_commands_tagged();
+    for (provider, item) in &mut tagged {
+        item.subtitle = section_of(provider, item);
+    }
+    // Es estable: los del sistema empatan y conservan su orden.
+    tagged.sort_by_cached_key(|(provider, item)| command_order(provider, &item.subtitle, &item.title));
     // Los de la herramienta abierta, para su página.
     let current = CURRENT_TOOL.with(|c| c.get());
     let mut mine: Vec<vermar_core::ResultItem> = Vec::new();
+    let words = Words::new(&COMMANDS_FILTER.with(|f| f.borrow().clone()));
+    let alias = |key: &str| cfg.items.get(key).map(|i| i.alias.as_str()).unwrap_or_default();
     let mut commands = Vec::with_capacity(tagged.len());
     for (provider, item) in tagged {
         if current.is_some() && crate::tools::tool_of(provider, &item.key) == current {
             mine.push(item.clone());
         }
-        commands.push(item);
+        // También por la herramienta («spotify») y por el alias.
+        if words.rank(&item.title, &format!("{} {}", item.subtitle, alias(&item.key))).is_some() {
+            commands.push(item);
+        }
     }
     let entry = |c: vermar_core::ResultItem| {
         let item = cfg.items.get(&c.key).cloned().unwrap_or_default();
@@ -788,26 +1066,14 @@ fn refresh_commands(app: &crate::App, cfg: &config::Config) {
     TOOL_COMMANDS.with(|m| {
         if let Some(model) = &*m.borrow() {
             model.set(tool_entries);
+            window.set_tool_commands_on(model.on_count());
         }
     });
-    let entries: Vec<ItemEntry> = commands
-        .into_iter()
-        .map(|c| {
-            let item = cfg.items.get(&c.key).cloned().unwrap_or_default();
-            ItemEntry {
-                name: c.title,
-                detail: c.subtitle,
-                icon: c.icon,
-                visible: !item.hidden,
-                alias: item.alias,
-                hotkey: item.hotkey,
-                key: c.key,
-            }
-        })
-        .collect();
+    let entries: Vec<ItemEntry> = commands.into_iter().map(entry).collect();
     COMMANDS.with(|m| {
         if let Some(model) = &*m.borrow() {
             model.set(entries);
+            window.set_commands_on(model.on_count());
         }
     });
 }
@@ -928,6 +1194,7 @@ fn refresh_apps(window: &Settings) {
     APPS.with(|m| {
         if let Some(model) = &*m.borrow() {
             model.set(entries);
+            window.set_apps_on(model.on_count());
         }
     });
 }
@@ -1107,21 +1374,21 @@ fn hotkey_text(key: &str, ctrl: bool, alt: bool, shift: bool, meta: bool) -> Opt
 
 /// Valida un atajo principal nuevo: formato, que esté libre y que no lo use
 /// ya un resultado.
-fn check_main_hotkey(text: &str) -> Result<(), String> {
-    let h = hotkey::validate(text)?;
+fn check_main_hotkey(text: &str) -> Result<(), Refusal> {
+    let h = hotkey::validate(text).map_err(|_| Refusal::Invalid)?;
     let Some(app) = APP.with(|a| a.borrow().clone()) else {
         return Ok(());
     };
     let cfg = app.config.borrow();
     for (key, item) in &cfg.items {
         if hotkey::Hotkey::parse(&item.hotkey).is_ok_and(|other| other == h) {
-            return Err(format!("{text} ya es el atajo de «{key}»"));
+            return Err(Refusal::Item(key.clone()));
         }
     }
     // El atajo actual cuenta como ocupado (lo tiene Vermar): está bien.
     let current = hotkey::Hotkey::parse(&app.main_hotkey.borrow()).ok();
     if current != Some(h) && !hotkey::is_available(&h) {
-        return Err(format!("{text} ya lo usa otra aplicación"));
+        return Err(Refusal::Other("Este atajo ya lo usa otra aplicación".into()));
     }
     Ok(())
 }
@@ -1134,7 +1401,17 @@ fn set_hotkey(window: &Settings, text: String) -> bool {
             true
         }
         Err(e) => {
-            window.set_hotkey_error(format!("No se guardó: {e}.").into());
+            let why = match e {
+                Refusal::Other(text) => text,
+                Refusal::Invalid => "Ese atajo no sirve".into(),
+                Refusal::Main => "Este atajo ya es el de Vermar".into(),
+                Refusal::Item(key) => {
+                    let app = APP.with(|a| a.borrow().clone());
+                    let name = app.map(|app| label_of(&app, &key)).unwrap_or_default();
+                    format!("{text} ya lo usa {name}")
+                }
+            };
+            window.set_hotkey_error(format!("No se guardó. {why}.").into());
             false
         }
     }
@@ -1162,27 +1439,27 @@ fn suspend_hotkeys() {
 
 /// Valida el atajo de un resultado: formato, que no lo use Vermar para otra
 /// cosa y que esté libre.
-fn check_item_hotkey(key: &str, text: &str) -> Result<(), String> {
-    let h = hotkey::validate(text)?;
+fn check_item_hotkey(key: &str, text: &str) -> Result<(), Refusal> {
+    let h = hotkey::validate(text).map_err(|_| Refusal::Invalid)?;
     if h.is_win_alone() {
-        return Err("la tecla Windows sola es solo para abrir Vermar".into());
+        return Err(Refusal::Invalid);
     }
     let Some(app) = APP.with(|a| a.borrow().clone()) else {
         return Ok(());
     };
     let cfg = app.config.borrow();
     if hotkey::Hotkey::parse(&cfg.hotkey).is_ok_and(|main| main == h) {
-        return Err(format!("{text} es el atajo principal de Vermar"));
+        return Err(Refusal::Main);
     }
     for (other, item) in &cfg.items {
         if other != key && hotkey::Hotkey::parse(&item.hotkey).is_ok_and(|o| o == h) {
-            return Err(format!("{text} ya es el atajo de «{other}»"));
+            return Err(Refusal::Item(other.clone()));
         }
     }
     // Mientras se graba, los atajos de Vermar están sueltos: si no está
     // libre, lo tiene otra aplicación.
     if !hotkey::is_available(&h) {
-        return Err(format!("{text} ya lo usa otra aplicación"));
+        return Err(Refusal::Other("Este atajo ya lo usa otra aplicación".into()));
     }
     Ok(())
 }
@@ -1196,7 +1473,7 @@ fn check_alias(key: &str, alias: &str) -> Result<(), String> {
     let wanted = alias.to_lowercase();
     for (other, item) in &cfg.items {
         if other != key && item.alias.trim().to_lowercase() == wanted {
-            return Err(format!("el alias «{alias}» ya es de «{other}»"));
+            return Err(format!("El alias «{alias}» ya lo usa {}", label_of(&app, other)));
         }
     }
     Ok(())
@@ -1262,20 +1539,10 @@ fn wire(window: &Settings) {
         let Some(window) = weak.upgrade() else {
             return;
         };
-        let mut fuzzy = vermar_core::Fuzzy::new();
-        fuzzy.set_query(text.trim());
-        let hits: Vec<SearchHit> = ENTRIES
-            .iter()
-            .filter(|(title, words, _)| fuzzy.best_score([*title, *words]).is_some())
-            .map(|(title, _, key)| {
-                let (page, section) = page_of_key(key);
-                SearchHit {
-                    title: (*title).into(),
-                    section: section.into(),
-                    page,
-                }
-            })
-            .collect();
+        let Some(app) = APP.with(|a| a.borrow().clone()) else {
+            return;
+        };
+        let hits = search_hits(&app, &text);
         window.set_hits(ModelRc::new(VecModel::from(hits)));
     });
 
@@ -1415,6 +1682,17 @@ fn wire(window: &Settings) {
     });
 
     // --- Comandos y scripts ---
+    let weak = window.as_weak();
+    window.on_commands_filter_edited(move |text| {
+        let before = COMMANDS_FILTER.with(|f| f.replace(text.to_string()));
+        if before != text.as_str()
+            && let Some(window) = weak.upgrade()
+            && let Some(app) = APP.with(|a| a.borrow().clone())
+        {
+            let cfg = app.config.borrow().clone();
+            refresh_commands(&window, &app, &cfg);
+        }
+    });
     window.on_open_scripts_folder(|| {
         if let Some(dir) = crate::scripts_dir() {
             let _ = std::fs::create_dir_all(&dir);
@@ -1578,10 +1856,24 @@ fn wire(window: &Settings) {
         let value = (!on).then(|| toml_edit::Value::from(true));
         save(|doc| config::set_item(doc, &key, "hidden", value));
     });
+    window.on_items_set_all(|list, on| {
+        let list = match list.as_str() {
+            "apps" => &APPS,
+            "commands" => &COMMANDS,
+            _ => &TOOL_COMMANDS,
+        };
+        let keys = list.with(|m| m.borrow().as_ref().map(|model| model.not_yet(on)).unwrap_or_default());
+        save(|doc| {
+            for key in &keys {
+                let value = (!on).then(|| toml_edit::Value::from(true));
+                config::set_item(doc, key, "hidden", value);
+            }
+        });
+    });
     window.on_item_set_alias(|key, alias| {
         let alias = alias.trim().to_string();
         if let Err(e) = check_alias(&key, &alias) {
-            show_status(&format!("No se guardó: {e}."), true);
+            show_status(&e, true);
             refresh();
             return;
         }
@@ -1599,7 +1891,8 @@ fn wire(window: &Settings) {
             if matches!(k.as_deref(), Some("Backspace") | Some("Delete")) {
                 save(|doc| config::set_item(doc, &key, "hotkey", None));
                 window.set_hotkey_modal_keys(keys_model(""));
-                window.set_hotkey_modal_error(SharedString::new());
+                clear_refusal(&window);
+                bump_saved(&window);
                 if window.get_hotkey_modal_open() {
                     suspend_hotkeys();
                 }
@@ -1607,21 +1900,24 @@ fn wire(window: &Settings) {
             }
         }
         let Some(combo) = hotkey_text(&text, ctrl, alt, shift, meta) else {
-            window.set_hotkey_modal_error("Esa tecla no sirve para un atajo.".into());
+            show_refusal(&window, "", Refusal::Invalid);
             return;
         };
         match check_item_hotkey(&key, &combo) {
             Ok(()) => {
                 save(|doc| config::set_item(doc, &key, "hotkey", Some(combo.as_str().into())));
                 window.set_hotkey_modal_keys(keys_model(&combo));
-                window.set_hotkey_modal_error(SharedString::new());
+                clear_refusal(&window);
+                bump_saved(&window);
                 if window.get_hotkey_modal_open() {
                     suspend_hotkeys();
                 }
             }
-            Err(e) => window.set_hotkey_modal_error(format!("{e}.").into()),
+            Err(e) => show_refusal(&window, &combo, e),
         }
     });
+    let weak = window.as_weak();
+    window.on_replace_hotkey(move |key, combo| weak.upgrade().is_some_and(|window| replace_hotkey(&window, &key, &combo)));
     window.on_item_clear_hotkey(|key| save(|doc| config::set_item(doc, &key, "hotkey", None)));
     let weak = window.as_weak();
     window.on_hotkey_recorded(move |key, ctrl, alt, shift, meta| {
@@ -1629,20 +1925,21 @@ fn wire(window: &Settings) {
             return;
         };
         let Some(text) = hotkey_text(&key, ctrl, alt, shift, meta) else {
-            window.set_hotkey_modal_error("Esa tecla no sirve para un atajo.".into());
+            show_refusal(&window, "", Refusal::Invalid);
             return;
         };
         match check_main_hotkey(&text) {
             Ok(()) => {
                 window.set_hotkey_error(SharedString::new());
-                window.set_hotkey_modal_error(SharedString::new());
+                clear_refusal(&window);
                 save(|doc| config::set(doc, None, "hotkey", text.as_str()));
                 window.set_hotkey_modal_keys(keys_model(&text));
+                bump_saved(&window);
                 if window.get_hotkey_modal_open() {
                     suspend_hotkeys();
                 }
             }
-            Err(e) => window.set_hotkey_modal_error(format!("{e}.").into()),
+            Err(e) => show_refusal(&window, &text, e),
         }
     });
     let weak = window.as_weak();
@@ -1653,7 +1950,7 @@ fn wire(window: &Settings) {
             && window.get_hotkey_modal_key().is_empty()
         {
             window.set_hotkey_modal_keys(keys_model(DEFAULT_HOTKEY));
-            window.set_hotkey_modal_error(SharedString::new());
+            clear_refusal(&window);
             suspend_hotkeys();
         }
     });
@@ -2035,6 +2332,38 @@ fn deepl_save(key: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn busca_por_palabras() {
+        let rank = |text: &str, title: &str, more: &str| Words::new(text).rank(title, more);
+        assert_eq!(rank("cola", "Cola de reproducción", ""), Some(0));
+        assert_eq!(rank("REPRODUCCION", "Cola de reproducción", ""), Some(1));
+        assert_eq!(rank("imizar", "Maximizar", ""), Some(2));
+        assert_eq!(rank("spotify volumen 25", "Volumen al 25 %", "Spotify"), Some(2));
+        assert_eq!(rank("volumen centrar", "Volumen al 25 %", "Spotify"), None);
+        // Sin nada escrito, sale todo.
+        assert!(rank("  ", "Centrar", "").is_some());
+    }
+
+    #[test]
+    fn comandos_en_orden() {
+        let mut list = vec![
+            ("wm", "Ventanas", "Centrar"),
+            ("system", "Sistema", "Subir volumen"),
+            ("spotify", "Spotify", "Volumen al 100 %"),
+            ("system", "Sistema", "Bajar volumen"),
+            ("spotify", "Spotify", "Volumen al 25 %"),
+            ("colors", "Colores", "Ícono"),
+            ("spotify", "Spotify", "Ir al álbum"),
+            ("web", "Búsqueda web", "Ver mi IP"),
+        ];
+        list.sort_by_cached_key(|(provider, section, title)| command_order(provider, section, title));
+        let titles: Vec<&str> = list.iter().map(|(_, _, title)| *title).collect();
+        assert_eq!(
+            titles,
+            ["Ver mi IP", "Ícono", "Subir volumen", "Bajar volumen", "Ir al álbum", "Volumen al 25 %", "Volumen al 100 %", "Centrar"]
+        );
+    }
 
     #[test]
     fn arma_el_texto_del_atajo() {

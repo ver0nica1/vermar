@@ -128,6 +128,15 @@ impl Engine {
         out
     }
 
+    /// El resultado de clave `key`, aunque su herramienta esté apagada, y el
+    /// nombre de esa herramienta (para los avisos de Ajustes).
+    pub fn owner_of(&mut self, key: &str) -> Option<(ResultItem, Option<&'static str>)> {
+        self.providers.iter_mut().find_map(|p| {
+            let item = p.resolve(key)?;
+            Some((item, crate::tools::tool_name_of(p.name(), key)))
+        })
+    }
+
     /// Arma el resultado de clave `key` con el proveedor que lo conozca.
     fn resolve(&mut self, key: &str) -> Option<ResultItem> {
         if self.off_keys.contains(key) {

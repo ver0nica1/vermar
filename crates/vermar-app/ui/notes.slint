@@ -886,12 +886,12 @@ export component NotesWindow inherits Window {
                 }
                 if (event.text == Key.DownArrow) {
                     root.action-selected = root.move-list(root.action-selected + 1, root.actions.length);
-                    actions-flick.content-y = min(0px, max(actions-flick.content-y, actions-flick.height - (root.action-selected + 1) * 38px - 12px));
+                    actions-flick.content-y = min(0px, max(actions-flick.content-y, actions-flick.height - (root.action-selected + 1) * 34px - 12px));
                     return accept;
                 }
                 if (event.text == Key.UpArrow) {
                     root.action-selected = root.move-list(root.action-selected - 1, root.actions.length);
-                    actions-flick.content-y = min(0px, max(actions-flick.content-y, -root.action-selected * 34px));
+                    actions-flick.content-y = min(0px, max(actions-flick.content-y, -root.action-selected * 31px));
                     return accept;
                 }
                 if (event.text == Key.Return) {
@@ -2348,7 +2348,7 @@ export component NotesWindow inherits Window {
             property <length> max-h: max(180px, root.height - root.header-h - root.toolbar-h - 24px);
             property <length> content-h: max(36px, actions-col.preferred-height);
             visible: root.actions-open;
-            width: min(root.width - 44px, 326px);
+            width: min(root.width - 44px, 290px);
             height: min(self.max-h, 43px + self.content-h + 12px);
             x: (root.width - self.width) / 2;
             y: Math.clamp(
@@ -2412,17 +2412,17 @@ export component NotesWindow inherits Window {
                     for action[j] in root.actions: VerticalLayout {
                         spacing: 0px;
                         if action.separator-before && j > 0: Rectangle {
-                            height: 11px;
+                            height: 9px;
                             Rectangle {
                                 x: 4px;
-                                y: 5px;
+                                y: 4px;
                                 width: parent.width - 8px;
                                 height: 1px;
                                 background: Theme.line.with-alpha(0.65);
                             }
                         }
                         Rectangle {
-                            height: 34px;
+                            height: 30px;
                             border-radius: 7px;
                             background: j == root.action-selected ? Theme.selected : transparent;
                             TouchArea {
@@ -2439,7 +2439,7 @@ export component NotesWindow inherits Window {
                             }
                             HorizontalLayout {
                                 padding-left: 10px;
-                                padding-right: 14px;
+                                padding-right: 10px;
                                 spacing: 10px;
                                 ActionIcon {
                                     y: (parent.height - self.height) / 2;
@@ -2449,7 +2449,7 @@ export component NotesWindow inherits Window {
                                 }
                                 Text {
                                     text: action.label;
-                                    font-size: 13px;
+                                    font-size: 12.5px;
                                     font-weight: j == root.action-selected ? 500 : 400;
                                     vertical-alignment: center;
                                     color: action.destructive ? Theme.danger : Theme.text;
@@ -2457,7 +2457,7 @@ export component NotesWindow inherits Window {
                                     horizontal-stretch: 1;
                                 }
                                 HorizontalLayout {
-                                    spacing: 4px;
+                                    spacing: 2px;
                                     for key in action.keys: Keycap {
                                         y: (parent.height - self.height) / 2;
                                         text: key;

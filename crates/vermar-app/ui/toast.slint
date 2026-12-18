@@ -14,9 +14,9 @@ export component Toast inherits Rectangle {
     in property <length> limit;
     callback dismiss();
 
-    property <color> tone: root.kind == "success" ? (Theme.is-dark ? #59d499 : #00ac5d)
-        : root.kind == "warning" ? (Theme.is-dark ? #ffc531 : #f8a300)
-        : root.kind == "failure" ? (Theme.is-dark ? #ff6363 : #e5484d)
+    property <color> tone: root.kind == "success" ? Theme.notice-ok
+        : root.kind == "warning" ? Theme.notice-warn
+        : root.kind == "failure" ? Theme.notice-bad
         : Theme.dim;
     // Cuánto color hay en la barra y cuánto se ve el punto (0 a 1).
     property <float> glow: root.kind == "pending" ? 0 : 1;

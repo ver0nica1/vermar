@@ -421,7 +421,6 @@ macro_rules! set_logos {
         g.set_scale(s);
         g.set_logo_16(crate::imgscale::vermar_logo(16.0, s, true));
         g.set_logo_20(crate::imgscale::vermar_logo(20.0, s, true));
-        g.set_logo_26(crate::imgscale::vermar_logo(26.0, s, true));
         g.set_logo_24(crate::imgscale::vermar_logo(24.0, s, true));
         g.set_logo_30(crate::imgscale::vermar_logo(30.0, s, true));
         g.set_logo_56(crate::imgscale::vermar_logo(56.0, s, false));

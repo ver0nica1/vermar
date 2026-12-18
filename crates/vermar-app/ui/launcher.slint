@@ -602,9 +602,9 @@ export component Launcher inherits Window {
         } else if (root.actions-open) {
             root.action-selected = Math.clamp(root.action-selected + delta, 0, max(0, root.actions.length - 1));
             if (delta > 0) {
-                actions-flick.content-y = min(0px, max(actions-flick.content-y, actions-flick.height - (root.action-selected + 1) * 36px - 10px));
+                actions-flick.content-y = min(0px, max(actions-flick.content-y, actions-flick.height - (root.action-selected + 1) * 34px - 10px));
             } else {
-                actions-flick.content-y = min(0px, max(actions-flick.content-y, -root.action-selected * 33px));
+                actions-flick.content-y = min(0px, max(actions-flick.content-y, -root.action-selected * 31px));
             }
         } else if (root.total > 0) {
             root.selected = Math.clamp(root.selected + delta, 0, root.total - 1);
@@ -2225,7 +2225,7 @@ export component Launcher inherits Window {
                             vertical-alignment: center;
                         }
                         if row.shortcut != "": HorizontalLayout {
-                            spacing: 3px;
+                            spacing: 2px;
                             alignment: center;
                             Keycap {
                                 y: (parent.height - self.height) / 2;
@@ -2820,13 +2820,13 @@ export component Launcher inherits Window {
         actions-panel := Rectangle {
             // Como en Raycast: angosto, filas bajas, alto limitado (lo demás
             // se desplaza) y el buscador abajo.
-            property <length> max-h: min(330px, max(180px, parent.height - 68px));
-            property <length> content-h: max(32px, actions-col.preferred-height);
+            property <length> max-h: min(300px, max(180px, parent.height - 68px));
+            property <length> content-h: max(30px, actions-col.preferred-height);
             visible: root.actions-open;
             x: parent.width - self.width - 10px;
             y: parent.height - self.height - 48px;
-            width: 350px;
-            height: min(self.max-h, 41px + self.content-h + 10px);
+            width: 300px;
+            height: min(self.max-h, 37px + self.content-h + 10px);
             border-radius: 12px;
             border-width: 1px;
             border-color: Theme.text.with-alpha(0.14);
@@ -2839,12 +2839,12 @@ export component Launcher inherits Window {
             // Buscador abajo, como en Raycast.
             Rectangle {
                 y: parent.height - self.height;
-                height: 41px;
+                height: 37px;
                 filter := TextInput {
                     x: 14px;
                     width: parent.width - 28px;
                     vertical-alignment: center;
-                    font-size: 13px;
+                    font-size: 12.5px;
                     color: Theme.text;
                     selection-background-color: Theme.accent.with-alpha(0.35);
                     single-line: true;
@@ -2859,7 +2859,7 @@ export component Launcher inherits Window {
                     vertical-alignment: center;
                     height: parent.height;
                     text: root.actions-submenu != "" ? root.actions-submenu + "…" : "Buscar acciones…";
-                    font-size: 13px;
+                    font-size: 12.5px;
                     color: Theme.faint;
                 }
                 Rectangle {
@@ -2873,7 +2873,7 @@ export component Launcher inherits Window {
                 x: 0px;
                 y: 0px;
                 width: parent.width;
-                height: max(0px, parent.height - 41px);
+                height: max(0px, parent.height - 37px);
                 content-height: actions-col.preferred-height + 10px;
                 actions-col := VerticalLayout {
                     x: 6px;
@@ -2893,7 +2893,7 @@ export component Launcher inherits Window {
                             }
                         }
                         Rectangle {
-                            height: 32px;
+                            height: 30px;
                             border-radius: 7px;
                             background: j == root.action-selected ? Theme.selected : transparent;
                             TouchArea {
@@ -2910,7 +2910,7 @@ export component Launcher inherits Window {
                             }
                             HorizontalLayout {
                                 padding-left: 10px;
-                                padding-right: 14px;
+                                padding-right: 10px;
                                 spacing: 10px;
                                 ActionIcon {
                                     y: (parent.height - self.height) / 2;
@@ -2920,7 +2920,7 @@ export component Launcher inherits Window {
                                 }
                                 Text {
                                     text: action.label;
-                                    font-size: 13px;
+                                    font-size: 12.5px;
                                     font-weight: j == root.action-selected ? 500 : 400;
                                     vertical-alignment: center;
                                     color: action.destructive ? Theme.danger : Theme.text;
@@ -2928,7 +2928,7 @@ export component Launcher inherits Window {
                                     horizontal-stretch: 1;
                                 }
                                 HorizontalLayout {
-                                    spacing: 4px;
+                                    spacing: 2px;
                                     if action.index < 0: Text {
                                         text: "›";
                                         font-size: 15px;
@@ -2956,7 +2956,7 @@ export component Launcher inherits Window {
                         Text {
                             x: 10px;
                             text: "Ninguna acción coincide";
-                            font-size: 13px;
+                            font-size: 12.5px;
                             color: Theme.faint;
                             vertical-alignment: center;
                         }
@@ -2966,7 +2966,7 @@ export component Launcher inherits Window {
             ThemedScrollbar {
                 x: parent.width - self.width - 1px;
                 y: 2px;
-                height: max(0px, parent.height - 45px);
+                height: max(0px, parent.height - 41px);
                 content-height: actions-flick.content-height;
                 visible-height: actions-flick.height;
                 content-y <=> actions-flick.content-y;
@@ -2978,8 +2978,8 @@ export component Launcher inherits Window {
             visible: root.menu-open;
             x: 8px;
             y: parent.height - self.height - 46px;
-            width: 300px;
-            height: min(parent.height - 64px, 41px + 48px + menu-col.preferred-height + 12px);
+            width: 250px;
+            height: min(parent.height - 64px, 37px + 41px + menu-col.preferred-height);
             border-radius: 12px;
             border-width: 1px;
             border-color: Theme.text.with-alpha(0.14);
@@ -2993,12 +2993,12 @@ export component Launcher inherits Window {
                 spacing: 0px;
                 // Buscador arriba (estilo Raycast).
                 Rectangle {
-                    height: 41px;
+                    height: 37px;
                     menu-filter := TextInput {
                         x: 14px;
                         width: parent.width - 28px;
                         vertical-alignment: center;
-                        font-size: 13px;
+                        font-size: 12.5px;
                         color: Theme.text;
                         selection-background-color: Theme.accent.with-alpha(0.35);
                         single-line: true;
@@ -3012,7 +3012,7 @@ export component Launcher inherits Window {
                         vertical-alignment: center;
                         height: parent.height;
                         text: "Buscar acciones…";
-                        font-size: 13px;
+                        font-size: 12.5px;
                         color: Theme.faint;
                     }
                     Rectangle {
@@ -3028,17 +3028,17 @@ export component Launcher inherits Window {
                     for item[j] in root.menu-items: VerticalLayout {
                         spacing: 0px;
                         if item.separator-before && j > 0: Rectangle {
-                            height: 11px;
+                            height: 9px;
                             Rectangle {
                                 x: 4px;
-                                y: 5px;
+                                y: 4px;
                                 width: parent.width - 8px;
                                 height: 1px;
                                 background: Theme.line.with-alpha(0.65);
                             }
                         }
                         Rectangle {
-                            height: 34px;
+                            height: 30px;
                             border-radius: 7px;
                             background: j == root.menu-selected ? Theme.selected : transparent;
                             TouchArea {
@@ -3065,7 +3065,7 @@ export component Launcher inherits Window {
                                 }
                                 Text {
                                     text: item.label;
-                                    font-size: 13px;
+                                    font-size: 12.5px;
                                     font-weight: j == root.menu-selected ? 500 : 400;
                                     vertical-alignment: center;
                                     color: item.destructive ? Theme.danger : Theme.text;
@@ -3073,7 +3073,7 @@ export component Launcher inherits Window {
                                     horizontal-stretch: 1;
                                 }
                                 HorizontalLayout {
-                                    spacing: 4px;
+                                    spacing: 2px;
                                     if item.modifier != "": Keycap {
                                         y: (parent.height - self.height) / 2;
                                         text: item.modifier;
@@ -3091,7 +3091,7 @@ export component Launcher inherits Window {
                         Text {
                             x: 10px;
                             text: "Ninguna acción coincide";
-                            font-size: 13px;
+                            font-size: 12.5px;
                             color: Theme.faint;
                             vertical-alignment: center;
                         }
@@ -3103,14 +3103,14 @@ export component Launcher inherits Window {
                 }
                 // Pie compacto: logo y versión de Vermar.
                 HorizontalLayout {
-                    height: 46px;
+                    height: 40px;
                     padding-left: 12px;
                     spacing: 10px;
                     Image {
                         y: (parent.height - self.height) / 2;
-                        width: 26px;
-                        height: 26px;
-                        source: Theme.logo-26;
+                        width: 24px;
+                        height: 24px;
+                        source: Theme.logo-24;
                     }
                     VerticalLayout {
                         alignment: center;

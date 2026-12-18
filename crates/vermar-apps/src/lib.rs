@@ -262,7 +262,7 @@ impl Provider for AppsProvider {
 }
 
 /// Para ordenar por nombre: minúsculas y sin tildes ("Ábaco" junto a "abc").
-fn sort_key(name: &str) -> String {
+pub fn sort_key(name: &str) -> String {
     name.chars()
         .map(|c| match c {
             'á' | 'à' | 'ä' | 'â' | 'Á' | 'À' | 'Ä' | 'Â' => 'a',

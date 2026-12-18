@@ -165,7 +165,7 @@ impl Hotkey {
 pub fn validate(text: &str) -> Result<Hotkey, String> {
     let h = Hotkey::parse(text)?;
     if !h.has_modifier() && !h.is_function_key() && !h.is_win_alone() {
-        return Err("el atajo necesita Ctrl, Alt o Win (salvo las teclas F1–F24)".into());
+        return Err("El atajo necesita Ctrl, Alt o Win (salvo las teclas F1–F24)".into());
     }
     Ok(h)
 }
