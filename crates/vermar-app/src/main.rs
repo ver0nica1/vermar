@@ -71,6 +71,8 @@ struct App {
     colors_view: Cell<Option<vermar_colors::View>>,
     /// Dentro de la Tienda: la barra muestra solo lo que se busca, sin "store ".
     store_view: Cell<bool>,
+    /// Dentro de SVG Logos: igual, sin "svgl " en la barra.
+    logos_view: Cell<bool>,
     /// Modo compacto sin texto: la ventana es solo la barra de búsqueda.
     collapsed: Cell<bool>,
     /// Atajos de las acciones del panel Ctrl+K abierto (mismo orden).
@@ -459,6 +461,7 @@ fn main() {
         spotify_trail: RefCell::new(Vec::new()),
         colors_view: Cell::new(None),
         store_view: Cell::new(false),
+        logos_view: Cell::new(false),
         collapsed: Cell::new(false),
         action_keys: RefCell::new(Vec::new()),
         action_submenus: RefCell::new(Vec::new()),
@@ -1381,6 +1384,7 @@ fn wire_callbacks(app: &Rc<App>) {
         set_colors_view(&a, None);
         set_spotify_view(&a, None);
         a.store_view.set(false);
+        a.logos_view.set(false);
         store::set_filter(0);
         a.emoji_category.set(0);
         a.logo_category.set(0);
@@ -1638,6 +1642,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             vermar_colors::View::Organize.set_filter(0);
             set_colors_view(app, None);
             app.store_view.set(false);
+            app.logos_view.set(false);
             app.ui.set_query(SharedString::new());
             refresh_results(app, "");
         }
@@ -1645,6 +1650,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             hide(app);
             set_colors_view(app, None);
             app.store_view.set(false);
+            app.logos_view.set(false);
             app.ui.set_query(SharedString::new());
             refresh_results(app, "");
             if let Some(previous) = *app.previous.borrow() {
@@ -1661,6 +1667,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             set_spotify_view(app, None);
             set_colors_view(app, None);
             app.store_view.set(false);
+            app.logos_view.set(false);
             app.ui
                 .invoke_set_query_text(text.as_str().into(), text.len() as i32);
             refresh_results(app, &text);
@@ -2456,6 +2463,26 @@ fn update_collapsed(app: &App) {
 }
 
 fn refresh_results_inner(app: &App, text: &str) {
+    // SVG Logos: al entrar con "svgl " o "logo " se quita el prefijo de la
+    // barra y queda vacía para buscar. Ya adentro, todo lo escrito se busca.
+    let logos_on = tools::is_active(&app.config.borrow(), "svgl");
+    if app.logos_view.get() {
+        if logos_on {
+            return refresh_logos(app, text);
+        }
+        app.logos_view.set(false);
+    } else if logos_on
+        && app.spotify_view.get().is_none()
+        && app.colors_view.get().is_none()
+        && !app.store_view.get()
+        && let Some(rest) = vermar_svgl::filter_of(text.trim_start())
+    {
+        app.logos_view.set(true);
+        let rest = rest.to_string();
+        app.ui
+            .invoke_set_query_text(rest.as_str().into(), rest.len() as i32);
+        return refresh_logos(app, &rest);
+    }
     // Los comandos de Spotify escriben el prefijo de su vista (y `sp ` es
     // "Ahora suena"): se entra a ella y en la barra queda solo lo que se busca.
     // Ya en una vista, escribir "sp " es parte de lo que se busca.
@@ -2545,18 +2572,13 @@ fn refresh_results_inner(app: &App, text: &str) {
         refresh_list(app, &inner, text);
         return;
     }
-    let (svgl_on, emoji_on, fonts_on) = {
+    let (emoji_on, fonts_on) = {
         let config = app.config.borrow();
         (
-            tools::is_active(&config, "svgl"),
             tools::is_active(&config, "emoji"),
             tools::is_active(&config, "google-fonts"),
         )
     };
-    if let Some(filter) = vermar_svgl::filter_of(text.trim_start()).filter(|_| svgl_on) {
-        refresh_logos(app, filter);
-        return;
-    }
     if let Some(filter) = vermar_fonts::filter_of(text.trim_start()).filter(|_| fonts_on) {
         refresh_fonts(app, filter);
         return;

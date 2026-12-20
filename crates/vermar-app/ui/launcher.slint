@@ -426,6 +426,8 @@ export component Launcher inherits Window {
     in property <string> actions-submenu;
     in-out property <bool> actions-open: false;
     in-out property <int> action-selected: 0;
+    // La acción elegida cambió con las flechas (con el mouse no se desplaza).
+    property <bool> action-by-key: false;
     // Texto pequeño abajo a la izquierda (errores, "Enter otra vez para confirmar").
     in property <string> hint: "";
     // El aviso de lo que se acaba de hacer (ver toast.slint). Va por encima
@@ -619,15 +621,19 @@ export component Launcher inherits Window {
             root.menu-selected = Math.clamp(root.menu-selected + delta, 0, root.menu-items.length - 1);
         } else if (root.actions-open) {
             root.action-selected = Math.clamp(root.action-selected + delta, 0, max(0, root.actions.length - 1));
-            if (delta > 0) {
-                actions-flick.content-y = min(0px, max(actions-flick.content-y, actions-flick.height - (root.action-selected + 1) * 34px - 10px));
-            } else {
-                actions-flick.content-y = min(0px, max(actions-flick.content-y, -root.action-selected * 31px));
-            }
+            // La fila elegida se pone a la vista ella misma (ver `show-action`).
+            root.action-by-key = true;
         } else if (root.total > 0) {
             root.selected = Math.clamp(root.selected + delta, 0, root.total - 1);
             root.scroll-to-selected();
         }
+    }
+
+    // Mantiene a la vista la acción elegida con las flechas: `top` y `row` son
+    // el lugar y el alto reales de su fila (con su línea separadora, si tiene).
+    function show-action(top: length, row: length) {
+        actions-flick.content-y = min(0px, max(-top, min(actions-flick.content-y,
+            actions-flick.height - top - row - 10px)));
     }
 
     function hover-emoji(index: int, name: string, cell-x: length, cell-y: length, mx: length, my: length) {
@@ -902,8 +908,9 @@ export component Launcher inherits Window {
                     root.close-actions-panel();
                 } else if (root.detail-open) {
                     root.close-detail();
-                } else if (root.spotify-search) {
-                    // Como en Raycast: Esc en una vista de Spotify vuelve atrás.
+                } else if (root.spotify-search || (root.emoji-mode && root.grid-kind == "logos")) {
+                    // Como en Raycast: Esc en una vista de Spotify (o en los
+                    // logos) vuelve atrás.
                     root.emoji-exit();
                 } else {
                     root.dismiss();
@@ -1333,6 +1340,7 @@ export component Launcher inherits Window {
                     height: parent.height;
                     text: root.spotify-search ? root.view-placeholder
                             : root.store-mode ? "Buscar en la Tienda…"
+                            : root.emoji-mode && root.grid-kind == "logos" ? "Buscar logos…"
                             : "Buscar apps, comandos, archivos…";
                     font-size: 18px;
                     font-weight: 350;
@@ -2987,8 +2995,14 @@ export component Launcher inherits Window {
                     y: 5px;
                     width: parent.width - 12px;
                     spacing: 1px;
-                    for action[j] in root.actions: VerticalLayout {
+                    for action[j] in root.actions: action-row := VerticalLayout {
                         spacing: 0px;
+                        property <bool> chosen: j == root.action-selected;
+                        changed chosen => {
+                            if (self.chosen && root.action-by-key) {
+                                root.show-action(action-row.y, action-row.height);
+                            }
+                        }
                         if action.separator-before && j > 0: Rectangle {
                             height: 9px;
                             Rectangle {
@@ -3009,8 +3023,12 @@ export component Launcher inherits Window {
                                     root.action-selected = j;
                                     root.run-selected-action();
                                 }
-                                changed has-hover => {
-                                    if (self.has-hover) {
+                                // Solo si el mouse se movió: al bajar con las
+                                // flechas la lista pasa por debajo de él.
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.move
+                                            && root.pointer-moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y)) {
+                                        root.action-by-key = false;
                                         root.action-selected = j;
                                     }
                                 }

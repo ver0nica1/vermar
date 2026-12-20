@@ -11,18 +11,18 @@
 //!   se guarda en `%LOCALAPPDATA%\vermar\svgl.json`; se renueva cada 7 días.
 //!   Buscar es local: no se consulta internet en cada tecla.
 //! - Cada SVG se baja solo cuando su ficha se ve (en hilos aparte) y queda en
-//!   `%LOCALAPPDATA%\vermar\svgl\`.
+//!   `%LOCALAPPDATA%\vermar\svgl\`. Primero los que están en pantalla, y
+//!   todos por las mismas conexiones (abrir una nueva tarda más que bajarlo).
 //! - Se muestra la variante del tema: la clara con tema oscuro y al revés.
 //!
 //! La cuadrícula la dibuja el launcher; este crate le da los datos con
 //! [`SvglControl`]. El proveedor solo aporta el comando "SVG Logos".
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use vermar_core::{Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, score};
 
@@ -32,6 +32,10 @@ const API: &str = "https://api.svgl.app";
 const RENEW_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
 const TIMEOUT: Duration = Duration::from_secs(8);
 const DOWNLOADERS: usize = 4;
+/// Fichas pedidas con menos que esto entre ellas: se dibujaron juntas.
+const SAME_FRAME: Duration = Duration::from_millis(30);
+/// Cuánto se espera para volver a pedir un logo que no se pudo bajar.
+const RETRY_AFTER: Duration = Duration::from_secs(15);
 
 const OPEN_MODE: u32 = 0;
 
@@ -193,23 +197,83 @@ pub enum Done {
     Message(String),
 }
 
+#[derive(Debug, PartialEq)]
 enum Job {
     Catalog,
     Svg(String),
+}
+
+/// Lo que falta bajar. Cada vez que se dibuja una ficha sin imagen se vuelve
+/// a pedir, así que lo último pedido es lo que está en pantalla: eso va
+/// primero, y lo que ya se pasó de largo queda para después.
+#[derive(Default)]
+struct Queue {
+    catalog: bool,
+    /// Los SVG que esperan, del que se vio hace más al más reciente.
+    waiting: Vec<(Instant, String)>,
+    /// Los que se están bajando ahora.
+    busy: HashSet<String>,
+    /// Los que no se pudieron bajar, y cuándo.
+    failed: HashMap<String, Instant>,
+}
+
+impl Queue {
+    /// Pide un SVG, o lo pasa al frente si ya esperaba. `false`: no hace falta
+    /// (se está bajando o acaba de fallar).
+    fn want(&mut self, url: &str, now: Instant) -> bool {
+        if self.busy.contains(url) || self.failed.contains_key(url) {
+            return false;
+        }
+        self.waiting.retain(|(_, u)| u != url);
+        self.waiting.push((now, url.to_string()));
+        true
+    }
+
+    /// Lo siguiente por bajar: de lo último que se dibujó, de arriba abajo.
+    fn next(&mut self) -> Option<Job> {
+        if std::mem::take(&mut self.catalog) {
+            return Some(Job::Catalog);
+        }
+        let newest = self.waiting.last()?.0;
+        let first = self
+            .waiting
+            .iter()
+            .position(|(seen, _)| newest.duration_since(*seen) <= SAME_FRAME)?;
+        let (_, url) = self.waiting.remove(first);
+        self.busy.insert(url.clone());
+        Some(Job::Svg(url))
+    }
+
+    fn finished(&mut self, url: &str, saved: bool, now: Instant) {
+        self.busy.remove(url);
+        if !saved {
+            self.failed.insert(url.to_string(), now);
+        }
+    }
+
+    /// Olvida los fallos viejos. `true`: hay alguno para volver a pedir.
+    fn retry(&mut self, now: Instant) -> bool {
+        let before = self.failed.len();
+        self.failed
+            .retain(|_, at| now.duration_since(*at) < RETRY_AFTER);
+        self.failed.len() != before
+    }
 }
 
 /// Lo compartido entre el proveedor, el control y los hilos de descarga.
 struct Inner {
     logos: Mutex<Vec<Logo>>,
     catalog: Mutex<Catalog>,
-    /// SVGs pedidos (para no pedirlos dos veces).
-    requested: Mutex<HashSet<String>>,
+    /// Lo que falta bajar, y el aviso a los hilos cuando entra algo.
+    queue: Mutex<Queue>,
+    more: Condvar,
+    /// Guarda las conexiones abiertas con svgl.app para el logo siguiente.
+    agent: ureq::Agent,
     /// Logos fijados (por id), en el orden en que se fijaron.
     pinned: Mutex<Vec<u64>>,
     /// Llegó algo nuevo (catálogo o un logo): el launcher redibuja.
     changed: AtomicBool,
     dark: AtomicBool,
-    jobs: Mutex<Sender<Job>>,
     dir: Option<PathBuf>,
     catalog_file: Option<PathBuf>,
     pinned_file: Option<PathBuf>,
@@ -220,8 +284,20 @@ impl Inner {
         m.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn send(&self, job: Job) {
-        let _ = Self::lock(&self.jobs).send(job);
+    fn ask_catalog(&self) {
+        Self::lock(&self.queue).catalog = true;
+        self.more.notify_one();
+    }
+
+    /// Espera hasta que haya algo por bajar.
+    fn next_job(&self) -> Job {
+        let mut queue = Self::lock(&self.queue);
+        loop {
+            if let Some(job) = queue.next() {
+                return job;
+            }
+            queue = self.more.wait(queue).unwrap_or_else(|e| e.into_inner());
+        }
     }
 
     fn svg_path(&self, url: &str) -> Option<PathBuf> {
@@ -250,7 +326,7 @@ impl Inner {
         {
             return Ok(text);
         }
-        let text = download(url)?;
+        let text = download(&self.agent, url)?;
         if let Some(path) = self.svg_path(url) {
             save(&path, &text);
         }
@@ -274,7 +350,8 @@ pub struct SvglControl {
 impl SvglControl {
     /// ¿Llegó algo desde la última vez que se preguntó?
     pub fn take_changed(&self) -> bool {
-        self.inner.changed.swap(false, Ordering::SeqCst)
+        let retry = Inner::lock(&self.inner.queue).retry(Instant::now());
+        self.inner.changed.swap(false, Ordering::SeqCst) || retry
     }
 
     /// Con tema oscuro se muestran (y copian) las variantes claras.
@@ -307,12 +384,12 @@ impl SvglControl {
                     *Inner::lock(&inner.logos) = logos;
                     *state = Catalog::Ready;
                     if old {
-                        inner.send(Job::Catalog); // renovar sin esperar
+                        inner.ask_catalog(); // renovar sin esperar
                     }
                 }
                 None => {
                     *state = Catalog::Loading;
-                    inner.send(Job::Catalog);
+                    inner.ask_catalog();
                 }
             }
         }
@@ -421,13 +498,14 @@ impl SvglControl {
         out
     }
 
-    /// Pide bajar el SVG de una ficha (si no está en la caché ni pedido).
+    /// Pide bajar el SVG de una ficha, si no está en la caché. Pedirlo otra
+    /// vez (sigue en pantalla) lo mantiene entre los primeros.
     pub fn request(&self, cell: &LogoCell) {
         let inner = &self.inner;
         if cell.path.as_ref().is_some_and(|p| !p.exists())
-            && Inner::lock(&inner.requested).insert(cell.url.clone())
+            && Inner::lock(&inner.queue).want(&cell.url, Instant::now())
         {
-            inner.send(Job::Svg(cell.url.clone()));
+            inner.more.notify_one();
         }
     }
 
@@ -524,11 +602,16 @@ fn sort_found(list: &mut [(u32, &Logo)], alphabetical: bool) {
     }
 }
 
-fn download(url: &str) -> Result<String, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+fn new_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
+        // Una conexión para cada hilo, si no se cierran al sobrar.
+        .max_idle_connections_per_host(DOWNLOADERS)
         .build()
-        .into();
+        .into()
+}
+
+fn download(agent: &ureq::Agent, url: &str) -> Result<String, String> {
     let text = agent
         .get(url)
         .call()
@@ -555,21 +638,12 @@ fn save(path: &Path, text: &str) {
 }
 
 /// Hilo de descargas: el catálogo y los SVG que se van mostrando.
-fn work(rx: Arc<Mutex<Receiver<Job>>>, inner: Arc<Inner>) {
+fn work(inner: Arc<Inner>) {
     loop {
-        let job = match rx.lock() {
-            Ok(rx) => match rx.recv() {
-                Ok(job) => job,
-                Err(_) => return,
-            },
-            Err(_) => return,
-        };
-        match job {
+        match inner.next_job() {
             Job::Catalog => {
-                let result = ureq::Agent::config_builder()
-                    .timeout_global(Some(TIMEOUT))
-                    .build()
-                    .new_agent()
+                let result = inner
+                    .agent
                     .get(API)
                     .call()
                     .ok()
@@ -594,11 +668,14 @@ fn work(rx: Arc<Mutex<Receiver<Job>>>, inner: Arc<Inner>) {
                 }
             }
             Job::Svg(url) => {
-                if let (Some(dir), Ok(text)) = (&inner.dir, download(&url)) {
-                    save(&dir.join(file_name(&url)), &text);
-                } else {
-                    // Que se pueda reintentar más tarde.
-                    Inner::lock(&inner.requested).remove(&url);
+                let path = inner.svg_path(&url);
+                if let (Some(path), Ok(text)) = (&path, download(&inner.agent, &url)) {
+                    save(path, &text);
+                }
+                let saved = path.is_some_and(|p| p.exists());
+                Inner::lock(&inner.queue).finished(&url, saved, Instant::now());
+                if !saved {
+                    continue; // nada nuevo que dibujar; se reintenta más tarde
                 }
             }
         }
@@ -615,7 +692,6 @@ pub struct SvglProvider {
 impl SvglProvider {
     /// `cache`: carpeta de caché de Vermar (`%LOCALAPPDATA%\vermar`).
     pub fn new(cache: Option<PathBuf>) -> Self {
-        let (tx, rx) = channel();
         let pinned_file = cache.as_ref().map(|c| c.join("svgl-pinned.txt"));
         let pinned = pinned_file
             .as_ref()
@@ -625,21 +701,21 @@ impl SvglProvider {
         let inner = Arc::new(Inner {
             logos: Mutex::new(Vec::new()),
             catalog: Mutex::new(Catalog::Missing),
-            requested: Mutex::new(HashSet::new()),
+            queue: Mutex::new(Queue::default()),
+            more: Condvar::new(),
+            agent: new_agent(),
             pinned: Mutex::new(pinned),
             changed: AtomicBool::new(false),
             dark: AtomicBool::new(true),
-            jobs: Mutex::new(tx),
             dir: cache.as_ref().map(|c| c.join("svgl")),
             catalog_file: cache.as_ref().map(|c| c.join("svgl.json")),
             pinned_file,
         });
-        let rx = Arc::new(Mutex::new(rx));
         for i in 0..DOWNLOADERS {
-            let (rx, inner) = (rx.clone(), inner.clone());
+            let inner = inner.clone();
             let _ = std::thread::Builder::new()
                 .name(format!("svgl-{i}"))
-                .spawn(move || work(rx, inner));
+                .spawn(move || work(inner));
         }
         Self { inner }
     }
@@ -720,6 +796,43 @@ mod tests {
         *p.inner.logos.lock().unwrap() = parse_catalog(SAMPLE).unwrap();
         *p.inner.catalog.lock().unwrap() = Catalog::Ready;
         p.control()
+    }
+
+    #[test]
+    fn primero_lo_que_esta_en_pantalla() {
+        let mut q = Queue::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let svg = |u: &str| Some(Job::Svg(u.to_string()));
+        // Una pantalla, y después se bajó por la lista hasta otra.
+        for u in ["a", "b", "c"] {
+            assert!(q.want(u, at(0)));
+        }
+        for u in ["x", "y", "b"] {
+            assert!(q.want(u, at(200)));
+        }
+        q.catalog = true;
+        assert_eq!(q.next(), Some(Job::Catalog), "sin catálogo no hay nada");
+        assert_eq!(q.next(), svg("x"), "lo de ahora, de arriba abajo");
+        assert_eq!(q.next(), svg("y"));
+        assert_eq!(q.next(), svg("b"), "seguía en pantalla");
+        assert_eq!(q.next(), svg("a"), "al final, lo que ya se pasó");
+        assert_eq!(q.next(), svg("c"));
+        assert_eq!(q.next(), None);
+    }
+
+    #[test]
+    fn no_baja_dos_veces_ni_insiste_si_falla() {
+        let mut q = Queue::default();
+        let start = Instant::now();
+        assert!(q.want("a", start));
+        q.next();
+        assert!(!q.want("a", start), "ya se está bajando");
+        q.finished("a", false, start);
+        assert!(!q.want("a", start), "acaba de fallar");
+        assert!(!q.retry(start));
+        assert!(q.retry(start + RETRY_AFTER), "ya se puede volver a pedir");
+        assert!(q.want("a", start + RETRY_AFTER));
     }
 
     #[test]
