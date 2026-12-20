@@ -6,7 +6,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
-    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
@@ -24,6 +24,12 @@ pub enum Content {
     Text(String),
     /// Imagen en formato DIB (un .bmp sin su cabecera de archivo).
     Image(Vec<u8>),
+}
+
+/// Cambia cada vez que alguien escribe en el portapapeles.
+pub fn sequence_number() -> u32 {
+    // SAFETY: solo lee un contador de Windows.
+    unsafe { GetClipboardSequenceNumber() }
 }
 
 /// Abre el portapapeles reintentando: otra app puede tenerlo abierto un instante.

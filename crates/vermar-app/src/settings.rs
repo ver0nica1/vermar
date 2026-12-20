@@ -44,8 +44,6 @@ thread_local! {
     static CURRENT_TOOL: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Revisa cuándo termina de indexar y actualiza la memoria en "Acerca de".
     static TICK: slint::Timer = slint::Timer::default();
-    /// Lo último que se supo de la clave de DeepL: (texto, ¿es un error?).
-    static DEEPL_STATUS: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
     /// Palabra original del snippet que se está editando ("" = nuevo).
     static SNIPPET_ORIGINAL: RefCell<String> = const { RefCell::new(String::new()) };
     /// Última escala DPI aplicada al logo e ícono de la ventana de ajustes.
@@ -257,8 +255,13 @@ const ENTRIES: &[(&str, &str, &str)] = &[
         "scripts",
     ),
     (
-        "Traducir con DeepL",
-        "deepl traducir traductor clave api google",
+        "Idiomas para traducir",
+        "traducir idioma principal secundario copiar pegar",
+        "translate",
+    ),
+    (
+        "Traducción rápida",
+        "traducir rapida idiomas lista",
         "translate",
     ),
     (
@@ -692,11 +695,8 @@ pub fn open() {
     window
         .window()
         .set_position(slint::PhysicalPosition::new(x, y));
-    // Lo que se sabía de DeepL era de la vez anterior: se vuelve a preguntar.
-    DEEPL_STATUS.with(|s| s.borrow_mut().take());
     let _ = window.show();
     refresh();
-    refresh_deepl_usage();
     // Centrar con su marco real (barra de título incluida), darle el foco y
     // el color a la barra de título: el sistema de ventanas la crea un instante
     // después de `show`.
@@ -825,6 +825,7 @@ pub fn refresh() {
     window.set_wm_cycle(cfg.windows.cycle);
     set_colors_format(&window, cfg.colors.format);
     set_spotify_options(&window, cfg.spotify.options);
+    set_translate_options(&window, &cfg.translate);
     window.set_colors_paste(cfg.colors.paste_first as i32);
     window.set_colors_show_name(cfg.colors.show_name);
     window.set_colors_names(
@@ -851,7 +852,6 @@ pub fn refresh() {
         window.set_spotify_client_id(cfg.spotify.client_id.as_str().into());
     }
     window.set_spotify_id_ok(vermar_media::is_client_id(&window.get_spotify_client_id()));
-    show_deepl(&window);
     window.set_scripts_folder(
         crate::scripts_dir()
             .map(|d| d.to_string_lossy().into_owned())
@@ -1739,16 +1739,34 @@ fn wire(window: &Settings) {
             crate::open_store_page(i);
         }
     });
-    window.on_deepl_save(|key| deepl_save(key.to_string()));
-    window.on_deepl_remove(|| {
-        crate::secret::remove(DEEPL);
-        if let Some(app) = APP.with(|a| a.borrow().clone()) {
-            app.translate.set_deepl_key(None);
-        }
-        set_deepl_status("Quitada: se usa el traductor gratuito de Google.", false);
+    // Traducir: cada cambio se guarda en `[translate]`.
+    window.on_tr_set_lang1(|i| {
+        let code = language_code(i);
+        save(|doc| config::set(doc, Some("translate"), "lang1", code));
     });
-    window.on_deepl_open_site(|| {
-        let _ = actions::open("https://www.deepl.com/pro-api");
+    window.on_tr_set_lang2(|i| {
+        let code = language_code(i);
+        save(|doc| config::set(doc, Some("translate"), "lang2", code));
+    });
+    window.on_tr_set_paste(|i| {
+        let action = if i == 1 { "paste" } else { "copy" };
+        save(|doc| config::set(doc, Some("translate"), "primary_action", action));
+    });
+    window.on_tr_quick_add(|i| {
+        let mut list = translate_options().quick_to;
+        let code = language_code(i).to_string();
+        if list.contains(&code) {
+            return show_status("Ese idioma ya está en la lista", false);
+        }
+        list.push(code);
+        save_quick(&list);
+    });
+    window.on_tr_quick_remove(|i| {
+        let mut list = translate_options().quick_to;
+        if list.len() > 1 && (i as usize) < list.len() {
+            list.remove(i as usize);
+            save_quick(&list);
+        }
     });
     window.on_clip_set_enabled(|on| save(|doc| config::set(doc, Some("clipboard"), "enabled", on)));
     window.on_clip_set_max(|n| {
@@ -2207,126 +2225,42 @@ fn refresh_tools(window: &Settings, cfg: &config::Config) {
 }
 
 // ---------------------------------------------------------------------------
-// Traducir con DeepL
+// Traducir
 // ---------------------------------------------------------------------------
 
-/// Nombre de la clave guardada (`%APPDATA%\vermar\deepl.key`, cifrada).
-pub const DEEPL: &str = "deepl";
-
-/// 1234567 → "1.234.567".
-fn thousands(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push('.');
-        }
-        out.push(c);
-    }
-    out
+/// Los ajustes de Traducir que están en uso.
+fn translate_options() -> vermar_translate::Options {
+    APP.with(|a| a.borrow().clone())
+        .map(|app| app.config.borrow().translate.clone())
+        .unwrap_or_default()
 }
 
-fn usage_text(used: u64, limit: u64) -> String {
-    if limit == 0 {
-        format!(
-            "DeepL activo · usaste {} caracteres este mes.",
-            thousands(used)
-        )
-    } else {
-        format!(
-            "DeepL activo · usaste {} de {} caracteres este mes.",
-            thousands(used),
-            thousands(limit)
-        )
-    }
+/// El idioma `i` de la lista (sin "Detectar idioma").
+fn language_code(i: i32) -> &'static str {
+    let languages = vermar_translate::languages();
+    languages[(i.max(0) as usize).min(languages.len() - 1)].0
 }
 
-fn set_deepl_status(text: &str, error: bool) {
-    DEEPL_STATUS.with(|s| *s.borrow_mut() = Some((text.to_string(), error)));
-    WINDOW.with(|w| {
-        if let Some(window) = &*w.borrow() {
-            show_deepl(window);
-        }
-    });
+fn save_quick(list: &[String]) {
+    let array: toml_edit::Array = list.iter().map(String::as_str).collect();
+    save(|doc| config::set(doc, Some("translate"), "quick_to", array));
 }
 
-/// La tarjeta de DeepL según la clave guardada y lo último que se supo.
-fn show_deepl(window: &Settings) {
-    let has_key = crate::secret::load(DEEPL).is_some();
-    window.set_deepl_has_key(has_key);
-    let (text, error) = DEEPL_STATUS
-        .with(|s| s.borrow().clone())
-        .unwrap_or_else(|| {
-            let text = if has_key {
-                "Traduce con DeepL; si no tiene el idioma o falla, con Google."
-            } else {
-                "Opcional: con una clave gratis de DeepL; sin ella se usa Google."
-            };
-            (text.to_string(), false)
-        });
-    window.set_deepl_status(text.into());
-    window.set_deepl_error(error);
-}
-
-/// Al abrir los ajustes con una clave: cuánto queda del mes (en segundo plano).
-pub fn refresh_deepl_usage() {
-    let Some(key) = crate::secret::load(DEEPL) else {
-        return;
-    };
-    std::thread::spawn(move || {
-        let result = vermar_translate::deepl::usage(&key);
-        let _ = slint::invoke_from_event_loop(move || match result {
-            Ok((used, limit)) => set_deepl_status(&usage_text(used, limit), false),
-            Err(vermar_translate::deepl::Error::BadKey) => set_deepl_status(
-                "DeepL ya no acepta la clave guardada: se usa Google. Pega una nueva.",
-                true,
-            ),
-            // Sin internet: se deja el texto de siempre.
-            Err(_) => {}
-        });
-    });
-}
-
-/// Comprueba la clave con DeepL y, si sirve, la guarda cifrada.
-fn deepl_save(key: String) {
-    let key = key.trim().to_string();
-    if key.is_empty() {
-        return;
-    }
-    WINDOW.with(|w| {
-        if let Some(window) = &*w.borrow() {
-            window.set_deepl_checking(true);
-        }
-    });
-    set_deepl_status("Comprobando la clave con DeepL…", false);
-    std::thread::spawn(move || {
-        let result = vermar_translate::deepl::usage(&key);
-        let _ = slint::invoke_from_event_loop(move || {
-            WINDOW.with(|w| {
-                if let Some(window) = &*w.borrow() {
-                    window.set_deepl_checking(false);
-                }
-            });
-            match result {
-                Ok((used, limit)) => match crate::secret::save(DEEPL, &key) {
-                    Ok(()) => {
-                        if let Some(app) = APP.with(|a| a.borrow().clone()) {
-                            app.translate.set_deepl_key(Some(key));
-                        }
-                        set_deepl_status(&usage_text(used, limit), false);
-                    }
-                    Err(e) => set_deepl_status(&format!("No se pudo guardar: {e}"), true),
-                },
-                Err(vermar_translate::deepl::Error::BadKey) => {
-                    set_deepl_status("DeepL no aceptó esa clave; no se guardó. Revísala.", true)
-                }
-                Err(e) => set_deepl_status(
-                    &format!("{}; no se guardó. Prueba de nuevo.", e.message()),
-                    true,
-                ),
-            }
-        });
-    });
+/// Ajustes > Traducir según la configuración.
+fn set_translate_options(window: &Settings, t: &vermar_translate::Options) {
+    let languages = vermar_translate::languages();
+    let names: Vec<SharedString> = languages.iter().map(|(_, n)| (*n).into()).collect();
+    let index = |code: &str| languages.iter().position(|(c, _)| *c == code).unwrap_or(0) as i32;
+    window.set_tr_languages(ModelRc::new(VecModel::from(names)));
+    window.set_tr_lang1(index(&t.lang1));
+    window.set_tr_lang2(index(&t.lang2));
+    window.set_tr_paste(t.paste_first as i32);
+    let quick: Vec<SharedString> = t
+        .quick_to
+        .iter()
+        .map(|c| vermar_translate::language_name(c).into())
+        .collect();
+    window.set_tr_quick(ModelRc::new(VecModel::from(quick)));
 }
 
 #[cfg(test)]

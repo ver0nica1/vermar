@@ -1,105 +1,224 @@
-//! Traducir mientras escribes (como "Translate" de Raycast).
+//! Traducir (como "Google Translate" de Raycast).
 //!
-//! `tr hola mundo` (o `traducir hola mundo`) muestra la traducción en la lista:
-//! del español al inglés, y de cualquier otro idioma al español. Para elegir el
-//! idioma: `tr gracias >fr`, `tr gracias >francés` o `tr fr: gracias`.
+//! Vistas (el launcher esconde su prefijo en la barra):
+//! - **Traducir** (`tr hola`): la traducción con el conjunto de idiomas
+//!   elegido arriba a la derecha. Con un solo idioma de destino sale también
+//!   la traducción de vuelta; con varios, una fila por idioma. Debajo de cada
+//!   una, su pronunciación si Google la da.
+//! - **Traducción rápida** (`trrapida hola`): el texto a los idiomas de
+//!   Ajustes > Traducir, cada uno en su fila; arriba se elige el de origen.
+//! - **Formulario de traducción**: un formulario con el texto, los dos
+//!   idiomas, la traducción y la pronunciación (lo dibuja el launcher).
 //!
-//! - Enter copia la traducción; Ctrl+Enter la pega en la ventana de antes.
-//! - Ctrl+K: copiar el original o abrir en Google Traductor.
+//! Y comandos sin ventana: traducir lo seleccionado en cualquier programa y
+//! copiarlo, pegarlo en su lugar o verlo en un aviso (los hace la app con
+//! [`Outcome::App`], porque necesitan el teclado y la ventana de antes).
 //!
-//! Con una clave de DeepL (en Ajustes) traduce con DeepL, el servicio oficial
-//! (ver [`deepl`]); sin clave, o si DeepL no tiene el idioma o falla, usa el
-//! traductor gratuito de Google (sin clave; no es un servicio oficial).
-//! Las consultas van en un hilo aparte y esperan a que dejes de escribir un
-//! momento, para no mandar una por cada tecla.
+//! Traduce con el traductor gratuito de Google (sin clave; no es un servicio
+//! oficial).
+//! Las consultas van en un hilo aparte y, mientras escribes, esperan a que
+//! pares un momento; lo pegado se traduce enseguida.
 
-pub mod deepl;
+pub mod speak;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use vermar_core::{Action, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix};
 
 pub const PREFIX: &str = "tr";
 const LONG_PREFIX: &str = "traducir";
-/// Espera tras la última tecla antes de consultar.
-const DEBOUNCE: Duration = Duration::from_millis(300);
+/// Prefijo (por dentro) de la Traducción rápida.
+pub const QUICK_PREFIX: &str = "trrapida";
+/// Prefijo (por dentro) del Formulario de traducción.
+pub const FORM_PREFIX: &str = "trform";
+/// "Detectar el idioma".
+pub const AUTO: &str = "auto";
+/// Espera tras la última tecla antes de consultar (como Raycast).
+const DEBOUNCE: Duration = Duration::from_millis(250);
 const TIMEOUT: Duration = Duration::from_secs(6);
+/// Más largo que esto no se manda (el límite de Google).
+pub const MAX_CHARS: usize = 5000;
 
-const OPEN_MODE: u32 = 0;
+const OPEN_TRANSLATE: u32 = 0;
 const NOTHING: u32 = 1;
+const OPEN_QUICK: u32 = 2;
+const OPEN_QUICK_VIEW: u32 = 3;
+const OPEN_FORM: u32 = 4;
+const INSTANT_COPY: u32 = 5;
+const INSTANT_PASTE: u32 = 6;
+const INSTANT_VIEW: u32 = 7;
+const PREV_SET: u32 = 8;
+const NEXT_SET: u32 = 9;
+const MANAGE: u32 = 10;
+const SWAP: u32 = 11;
+const PICK_FROM: u32 = 12;
+const PICK_TO: u32 = 13;
+/// Ver la fila `FULL + n` entera, en el formulario.
+const FULL: u32 = 200;
+/// Escuchar la fila `SPEAK + n`.
+const SPEAK: u32 = 100;
 
-/// Lo que se pide traducir: (texto, idioma de destino o `None` = automático).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Request {
-    pub text: String,
-    pub target: Option<String>,
+/// Lo que hace la app (no el proveedor) para cada comando: leer lo
+/// seleccionado en el programa de antes, el formulario o el aviso flotante.
+pub mod app {
+    pub const TRANSLATE: &str = "translate:open";
+    pub const QUICK: &str = "translate:quick";
+    pub const QUICK_VIEW: &str = "translate:quick-view";
+    pub const FORM: &str = "translate:form";
+    pub const INSTANT_COPY: &str = "translate:instant-copy";
+    pub const INSTANT_PASTE: &str = "translate:instant-paste";
+    pub const INSTANT_VIEW: &str = "translate:instant-view";
+    /// Escuchar: `translate:speak` (la app lee [`super::TranslateControl::take_speech`]).
+    pub const SPEAK: &str = "translate:speak";
+    /// Cambió el conjunto de idiomas elegido (hay que guardarlo).
+    pub const SET_CHANGED: &str = "translate:set-changed";
+    /// Abrir Ajustes > Traducir.
+    pub const MANAGE: &str = "translate:manage";
+    /// Formulario: elegir el idioma de origen o el de destino.
+    pub const PICK_FROM: &str = "translate:pick-from";
+    pub const PICK_TO: &str = "translate:pick-to";
+    /// Abrir el formulario con un texto (lo da [`super::TranslateControl::take_form_text`]).
+    pub const FORM_WITH: &str = "translate:form-with";
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Translation {
-    pub text: String,
-    /// Idioma que se detectó y al que se tradujo (códigos de Google).
-    pub from: String,
-    pub to: String,
-    /// Quién tradujo: "DeepL" o "Google".
-    pub engine: &'static str,
-}
+// --- Idiomas ---
 
-#[derive(Debug, Clone)]
-enum Answer {
-    Pending,
-    Done(Translation),
-    Failed(String),
-}
-
-/// Idiomas de Google Translate (códigos).
-const CODES: &[&str] = &[
-    "af", "am", "ar", "az", "be", "bg", "bn", "bs", "ca", "ceb", "co", "cs", "cy", "da", "de",
-    "el", "en", "eo", "es", "et", "eu", "fa", "fi", "fr", "fy", "ga", "gd", "gl", "gu", "ha",
-    "haw", "he", "hi", "hmn", "hr", "ht", "hu", "hy", "id", "ig", "is", "it", "ja", "jv", "ka",
-    "kk", "km", "kn", "ko", "ku", "ky", "la", "lb", "lo", "lt", "lv", "mg", "mi", "mk", "ml", "mn",
-    "mr", "ms", "mt", "my", "ne", "nl", "no", "ny", "or", "pa", "pl", "ps", "pt", "ro", "ru", "rw",
-    "sd", "si", "sk", "sl", "sm", "sn", "so", "sq", "sr", "st", "su", "sv", "sw", "ta", "te", "tg",
-    "th", "tk", "tl", "tr", "tt", "ug", "uk", "ur", "uz", "vi", "xh", "yi", "yo", "zh-CN", "zh-TW",
-    "zu",
+/// Los idiomas de Google Translate: (código, nombre en español).
+const LANGUAGES: &[(&str, &str)] = &[
+    ("af", "Afrikáans"),
+    ("sq", "Albanés"),
+    ("de", "Alemán"),
+    ("am", "Amárico"),
+    ("ar", "Árabe"),
+    ("hy", "Armenio"),
+    ("az", "Azerí"),
+    ("bn", "Bengalí"),
+    ("be", "Bielorruso"),
+    ("my", "Birmano"),
+    ("bs", "Bosnio"),
+    ("bg", "Búlgaro"),
+    ("km", "Camboyano"),
+    ("kn", "Canarés"),
+    ("ca", "Catalán"),
+    ("ceb", "Cebuano"),
+    ("cs", "Checo"),
+    ("ny", "Chichewa"),
+    ("zh-CN", "Chino"),
+    ("zh-TW", "Chino tradicional"),
+    ("si", "Cingalés"),
+    ("ko", "Coreano"),
+    ("co", "Corso"),
+    ("ht", "Criollo haitiano"),
+    ("hr", "Croata"),
+    ("da", "Danés"),
+    ("sk", "Eslovaco"),
+    ("sl", "Esloveno"),
+    ("es", "Español"),
+    ("eo", "Esperanto"),
+    ("et", "Estonio"),
+    ("eu", "Euskera"),
+    ("fi", "Finés"),
+    ("fr", "Francés"),
+    ("fy", "Frisón"),
+    ("gd", "Gaélico escocés"),
+    ("cy", "Galés"),
+    ("gl", "Gallego"),
+    ("ka", "Georgiano"),
+    ("el", "Griego"),
+    ("gu", "Guyaratí"),
+    ("ha", "Hausa"),
+    ("haw", "Hawaiano"),
+    ("he", "Hebreo"),
+    ("hi", "Hindi"),
+    ("hmn", "Hmong"),
+    ("hu", "Húngaro"),
+    ("ig", "Igbo"),
+    ("id", "Indonesio"),
+    ("en", "Inglés"),
+    ("ga", "Irlandés"),
+    ("is", "Islandés"),
+    ("it", "Italiano"),
+    ("ja", "Japonés"),
+    ("jv", "Javanés"),
+    ("kk", "Kazajo"),
+    ("rw", "Kinyarwanda"),
+    ("ky", "Kirguís"),
+    ("ku", "Kurdo"),
+    ("lo", "Lao"),
+    ("la", "Latín"),
+    ("lv", "Letón"),
+    ("lt", "Lituano"),
+    ("lb", "Luxemburgués"),
+    ("mk", "Macedonio"),
+    ("ml", "Malayalam"),
+    ("ms", "Malayo"),
+    ("mg", "Malgache"),
+    ("mt", "Maltés"),
+    ("mi", "Maorí"),
+    ("mr", "Maratí"),
+    ("mn", "Mongol"),
+    ("nl", "Neerlandés"),
+    ("ne", "Nepalí"),
+    ("no", "Noruego"),
+    ("or", "Oriya"),
+    ("pa", "Panyabí"),
+    ("ps", "Pastún"),
+    ("fa", "Persa"),
+    ("pl", "Polaco"),
+    ("pt", "Portugués"),
+    ("ro", "Rumano"),
+    ("ru", "Ruso"),
+    ("sm", "Samoano"),
+    ("sr", "Serbio"),
+    ("st", "Sesoto"),
+    ("sn", "Shona"),
+    ("sd", "Sindi"),
+    ("so", "Somalí"),
+    ("sw", "Suajili"),
+    ("sv", "Sueco"),
+    ("su", "Sundanés"),
+    ("tl", "Tagalo"),
+    ("th", "Tailandés"),
+    ("ta", "Tamil"),
+    ("tt", "Tártaro"),
+    ("tg", "Tayiko"),
+    ("te", "Telugu"),
+    ("tr", "Turco"),
+    ("tk", "Turkmeno"),
+    ("uk", "Ucraniano"),
+    ("ug", "Uigur"),
+    ("ur", "Urdu"),
+    ("uz", "Uzbeko"),
+    ("vi", "Vietnamita"),
+    ("xh", "Xhosa"),
+    ("yi", "Yidis"),
+    ("yo", "Yoruba"),
+    ("zu", "Zulú"),
 ];
 
-/// Nombres en español de los idiomas más usados (sin tildes) → código.
-const NAMES: &[(&str, &str)] = &[
-    ("ingles", "en"),
-    ("espanol", "es"),
+/// Otros nombres con que se escribe un idioma (sin tildes) → código.
+const ALIASES: &[(&str, &str)] = &[
     ("castellano", "es"),
-    ("frances", "fr"),
-    ("portugues", "pt"),
-    ("aleman", "de"),
-    ("italiano", "it"),
-    ("japones", "ja"),
-    ("chino", "zh-CN"),
-    ("coreano", "ko"),
-    ("ruso", "ru"),
-    ("arabe", "ar"),
-    ("hindi", "hi"),
-    ("turco", "tr"),
-    ("neerlandes", "nl"),
     ("holandes", "nl"),
-    ("griego", "el"),
-    ("polaco", "pl"),
-    ("sueco", "sv"),
-    ("catalan", "ca"),
-    ("latin", "la"),
-    ("hebreo", "he"),
-    ("ucraniano", "uk"),
-    ("vietnamita", "vi"),
-    ("tailandes", "th"),
+    ("chino simplificado", "zh-CN"),
+    ("jemer", "km"),
+    ("filipino", "tl"),
+    ("vasco", "eu"),
+    ("english", "en"),
+    ("spanish", "es"),
 ];
 
-/// "fr", "FR", "francés" → "fr"; `None` si no es un idioma conocido.
-pub fn resolve_language(word: &str) -> Option<&'static str> {
-    let plain: String = word
+/// Los idiomas en orden alfabético: (código, nombre).
+pub fn languages() -> &'static [(&'static str, &'static str)] {
+    LANGUAGES
+}
+
+/// Minúsculas y sin tildes, para comparar nombres.
+fn fold(word: &str) -> String {
+    word.trim()
         .chars()
         .map(|c| match c {
             'á' | 'Á' => 'a',
@@ -110,114 +229,242 @@ pub fn resolve_language(word: &str) -> Option<&'static str> {
             'ñ' | 'Ñ' => 'n',
             c => c.to_ascii_lowercase(),
         })
-        .collect();
-    NAMES
+        .collect()
+}
+
+/// "fr", "FR", "francés" → "fr"; `None` si no es un idioma conocido.
+pub fn resolve_language(word: &str) -> Option<&'static str> {
+    let plain = fold(word);
+    LANGUAGES
         .iter()
-        .find(|(name, _)| *name == plain)
-        .map(|(_, code)| *code)
-        .or_else(|| CODES.iter().find(|c| c.eq_ignore_ascii_case(word)).copied())
+        .find(|(code, name)| fold(name) == plain || code.eq_ignore_ascii_case(word.trim()))
+        .map(|(code, _)| *code)
+        .or_else(|| ALIASES.iter().find(|(n, _)| *n == plain).map(|(_, c)| *c))
+        .or(match plain.as_str() {
+            "zh" => Some("zh-CN"),
+            "iw" => Some("he"),
+            "jw" => Some("jv"),
+            _ => None,
+        })
 }
 
-/// Nombre del idioma para mostrar ("en" → "Inglés").
+/// Nombre del idioma para mostrar ("en" → "Inglés", "auto" → "Detectar idioma").
 pub fn language_name(code: &str) -> String {
-    let name = match code {
-        "es" => "Español",
-        "en" => "Inglés",
-        "fr" => "Francés",
-        "pt" => "Portugués",
-        "de" => "Alemán",
-        "it" => "Italiano",
-        "ja" => "Japonés",
-        "zh-CN" | "zh" => "Chino",
-        "zh-TW" => "Chino tradicional",
-        "ko" => "Coreano",
-        "ru" => "Ruso",
-        "ar" => "Árabe",
-        "hi" => "Hindi",
-        "tr" => "Turco",
-        "nl" => "Neerlandés",
-        "el" => "Griego",
-        "pl" => "Polaco",
-        "sv" => "Sueco",
-        "ca" => "Catalán",
-        "la" => "Latín",
-        "he" | "iw" => "Hebreo",
-        "uk" => "Ucraniano",
-        "vi" => "Vietnamita",
-        "th" => "Tailandés",
-        "gl" => "Gallego",
-        "eu" => "Euskera",
-        other => return other.to_uppercase(),
-    };
-    name.to_string()
+    if code == AUTO {
+        return "Detectar idioma".into();
+    }
+    match resolve_language(code).and_then(|c| LANGUAGES.iter().find(|(k, _)| *k == c)) {
+        Some((_, name)) => (*name).to_string(),
+        None => code.to_uppercase(),
+    }
 }
 
-/// Separa el texto del idioma elegido: `gracias >fr`, `gracias >francés` o
-/// `fr: gracias`. Un `>` seguido de algo que no es un idioma no cuenta
-/// (`el precio es > 100`).
-pub fn parse(input: &str) -> Request {
-    let input = input.trim();
-    if let Some((text, lang)) = input.rsplit_once('>') {
-        let (text, lang) = (text.trim(), lang.trim());
-        if !text.is_empty()
-            && !lang.contains(char::is_whitespace)
-            && let Some(code) = resolve_language(lang)
-        {
-            return Request {
-                text: text.to_string(),
-                target: Some(code.to_string()),
-            };
+/// ¿Es el mismo idioma? ("pt" y "pt-BR" sí).
+pub fn same_language(a: &str, b: &str) -> bool {
+    let base = |s: &str| s.split('-').next().unwrap_or(s).to_ascii_lowercase();
+    !a.is_empty() && !b.is_empty() && base(a) == base(b)
+}
+
+// --- Conjuntos de idiomas y ajustes ---
+
+/// Un conjunto de idiomas: de cuál (o `auto`) a cuáles.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LangSet {
+    pub from: String,
+    pub to: Vec<String>,
+}
+
+impl LangSet {
+    /// "Detectar idioma → Inglés, Español".
+    pub fn label(&self) -> String {
+        let to: Vec<String> = self.to.iter().map(|c| language_name(c)).collect();
+        format!("{} → {}", language_name(&self.from), to.join(", "))
+    }
+
+    /// Como se guarda en config.toml: `auto>en,es`.
+    pub fn to_config(&self) -> String {
+        format!("{}>{}", self.from, self.to.join(","))
+    }
+
+    /// Lee `auto>en,es`; `None` si algún idioma no existe.
+    pub fn from_config(text: &str) -> Option<Self> {
+        let (from, to) = text.split_once('>')?;
+        let from = match from.trim() {
+            AUTO => AUTO,
+            other => resolve_language(other)?,
+        };
+        let to: Vec<String> = to
+            .split(',')
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| resolve_language(t).map(str::to_string))
+            .collect::<Option<_>>()?;
+        (!to.is_empty()).then(|| Self {
+            from: from.to_string(),
+            to,
+        })
+    }
+}
+
+/// Ajustes > Traducir (en config.toml, `[translate]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Options {
+    /// Idioma de origen preferido (`auto`: detectarlo).
+    pub from: String,
+    /// Idioma principal y secundario: si el texto ya está en el principal,
+    /// se traduce al secundario.
+    pub lang1: String,
+    pub lang2: String,
+    /// Enter pega la traducción en vez de copiarla.
+    pub paste_first: bool,
+    /// Al abrir Traducir o Traducción rápida con su atajo, se llena con lo
+    /// que tengas seleccionado.
+    pub autofill: bool,
+    /// En las listas con varios idiomas, la traducción al mismo idioma del
+    /// texto (p. ej. Español → Español) va al final.
+    pub cross_last: bool,
+    /// Proxy HTTP para las traducciones (vacío: ninguno).
+    pub proxy: String,
+    /// Los conjuntos guardados.
+    pub sets: Vec<LangSet>,
+    /// El conjunto elegido en Traducir y en el formulario (`None`: de
+    /// `from` a `lang1`).
+    pub selected: Option<LangSet>,
+    /// Traducción rápida: de qué idioma y a cuáles.
+    pub quick_from: String,
+    pub quick_to: Vec<String>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            from: AUTO.into(),
+            lang1: "en".into(),
+            lang2: "es".into(),
+            paste_first: false,
+            autofill: true,
+            cross_last: false,
+            proxy: String::new(),
+            sets: Vec::new(),
+            selected: None,
+            quick_from: AUTO.into(),
+            quick_to: vec!["en".into(), "es".into()],
         }
     }
-    if let Some((lang, text)) = input.split_once(':')
-        && let Some(code) = resolve_language(lang.trim()).filter(|_| lang.len() <= 6)
-        && !text.trim().is_empty()
-    {
-        return Request {
-            text: text.trim().to_string(),
-            target: Some(code.to_string()),
-        };
+}
+
+impl Options {
+    /// El conjunto de los ajustes: de `from` a los dos idiomas.
+    pub fn preferences_set(&self) -> LangSet {
+        let mut to = vec![self.lang1.clone()];
+        if !same_language(&self.lang2, &self.lang1) {
+            to.push(self.lang2.clone());
+        }
+        LangSet {
+            from: self.from.clone(),
+            to,
+        }
     }
-    Request {
-        text: input.to_string(),
-        target: None,
+
+    /// El conjunto elegido ahora.
+    pub fn current_set(&self) -> LangSet {
+        self.selected.clone().unwrap_or_else(|| LangSet {
+            from: self.from.clone(),
+            to: vec![self.lang1.clone()],
+        })
+    }
+
+    /// Los que se pueden elegir arriba a la derecha: el de los ajustes y los
+    /// guardados (sin repetir).
+    pub fn all_sets(&self) -> Vec<LangSet> {
+        let mut all = vec![self.preferences_set()];
+        for set in &self.sets {
+            if !all.contains(set) {
+                all.push(set.clone());
+            }
+        }
+        all
     }
 }
 
-/// "gracias >zz": un `>` al final con algo que parece idioma pero no lo es.
-fn unknown_language(input: &str) -> Option<String> {
-    let (text, lang) = input.trim().rsplit_once('>')?;
-    let lang = lang.trim();
-    let looks_like_language = !text.trim().is_empty()
-        && (2..=12).contains(&lang.chars().count())
-        && lang.chars().all(char::is_alphabetic);
-    (looks_like_language && resolve_language(lang).is_none()).then(|| lang.to_string())
+// --- Traducciones ---
+
+/// Una traducción de `text` de un idioma (o `auto`) a otro.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub text: String,
+    pub from: String,
+    pub to: String,
 }
 
-/// Lee la respuesta de Google: `[[["traducción", "original", …], …], null, "idioma"]`.
-pub fn parse_response(json: &serde_json::Value) -> Option<(String, String)> {
+impl Key {
+    pub fn new(text: &str, from: &str, to: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            from: from.to_string(),
+            to: to.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Translation {
+    pub original: String,
+    pub text: String,
+    /// Cómo se pronuncia (la escritura latina de "Привіт" es "Pryvit"), si
+    /// Google la da y no es igual a la traducción.
+    pub pronunciation: Option<String>,
+    /// Idioma que se detectó (o el que se pidió) y al que se tradujo.
+    pub from: String,
+    pub to: String,
+}
+
+impl Translation {
+    /// "Inglés → Español".
+    pub fn languages(&self) -> String {
+        format!("{} → {}", language_name(&self.from), language_name(&self.to))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Answer {
+    Done(Translation),
+    Failed(String),
+}
+
+/// Lee la respuesta de Google: `[[["traducción", "original", …], …,
+/// [null, null, "pronunciación", "del original"]], null, "idioma"]`.
+pub fn parse_response(json: &serde_json::Value) -> Option<(String, String, Option<String>)> {
     let parts = json.get(0)?.as_array()?;
     let text: String = parts
         .iter()
         .filter_map(|p| p.get(0).and_then(|t| t.as_str()))
         .collect();
-    let from = json
-        .get(2)
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    // La pronunciación va en una parte sin texto: la de la traducción en [2]
+    // o, si esa escritura no la necesita, la del original en [3].
+    let pronunciation = parts
+        .iter()
+        .filter(|p| p.get(0).is_some_and(|t| t.is_null()))
+        .find_map(|p| {
+            [2, 3]
+                .iter()
+                .find_map(|&i| p.get(i).and_then(|v| v.as_str()))
+                .map(|s| s.trim().to_string())
+        })
+        .filter(|s| !s.is_empty());
+    let from = json.get(2).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let text = text.trim().to_string();
-    (!text.is_empty()).then_some((text, from))
+    (!text.is_empty()).then_some((text, from, pronunciation))
 }
 
-fn fetch(agent: &ureq::Agent, text: &str, to: &str) -> Result<(String, String), String> {
+fn fetch_google(agent: &ureq::Agent, key: &Key) -> Result<Translation, String> {
     let mut response = agent
         .get("https://translate.googleapis.com/translate_a/single")
         .query("client", "gtx")
-        .query("sl", "auto")
+        .query("sl", &key.from)
+        .query("tl", &key.to)
         .query("dt", "t")
-        .query("tl", to)
-        .query("q", text)
+        .query("dt", "rm")
+        .query("q", &key.text)
         .header("User-Agent", "Mozilla/5.0")
         .call()
         .map_err(|e| match e {
@@ -231,61 +478,76 @@ fn fetch(agent: &ureq::Agent, text: &str, to: &str) -> Result<(String, String), 
         .body_mut()
         .read_json()
         .map_err(|_| "Google devolvió una respuesta que no se entiende".to_string())?;
-    parse_response(&json).ok_or_else(|| "Google no devolvió ninguna traducción".to_string())
-}
-
-/// Traduce con DeepL si hay clave y tiene el idioma; si no (o si falla), con
-/// Google. Devuelve (traducción, idioma detectado, quién tradujo).
-fn fetch_any(
-    agent: &ureq::Agent,
-    key: Option<&str>,
-    text: &str,
-    to: &str,
-) -> Result<(String, String, &'static str), String> {
-    if let Some(key) = key
-        && deepl::target(to).is_some()
-        && let Ok((t, from)) = deepl::fetch(agent, key, text, to)
-    {
-        return Ok((t, from, "DeepL"));
-    }
-    fetch(agent, text, to).map(|(t, from)| (t, from, "Google"))
-}
-
-/// Traduce `request` (con la regla automática si no trae idioma).
-fn translate(
-    agent: &ureq::Agent,
-    key: Option<&str>,
-    request: &Request,
-) -> Result<Translation, String> {
-    let to = request.target.as_deref().unwrap_or("es");
-    let (text, from, engine) = fetch_any(agent, key, &request.text, to)?;
-    if request.target.is_none() && from == "es" {
-        // Ya estaba en español: al inglés.
-        let (text, _, engine) = fetch_any(agent, key, &request.text, "en")?;
-        return Ok(Translation {
-            text,
-            from,
-            to: "en".into(),
-            engine,
-        });
-    }
+    let (text, detected, pronunciation) =
+        parse_response(&json).ok_or_else(|| "Google no devolvió ninguna traducción".to_string())?;
     Ok(Translation {
+        pronunciation: pronunciation.filter(|p| *p != text && *p != key.text),
+        original: key.text.clone(),
         text,
-        from,
-        to: to.to_string(),
-        engine,
+        from: if key.from == AUTO { detected } else { key.from.clone() },
+        to: key.to.clone(),
     })
 }
 
-struct Shared {
-    answers: Mutex<HashMap<Request, Answer>>,
-    /// Clave de DeepL (si la pusiste en Ajustes).
-    deepl_key: Mutex<Option<String>>,
-    /// Llegó una traducción nueva (el launcher la vuelve a mostrar).
-    changed: AtomicBool,
+/// Traduce con Google.
+fn fetch(agent: &ureq::Agent, key: &Key) -> Result<Translation, String> {
+    fetch_google(agent, key)
 }
 
-/// Para el launcher: saber si llegó una traducción nueva que mostrar.
+fn new_agent(proxy: &str) -> ureq::Agent {
+    let mut config = ureq::Agent::config_builder()
+        .timeout_global(Some(TIMEOUT))
+        .http_status_as_error(true);
+    if let Ok(proxy) = ureq::Proxy::new(proxy.trim()) {
+        config = config.proxy(Some(proxy));
+    }
+    config.build().into()
+}
+
+/// ¿Se escribió (o borró) una sola letra? Entonces se espera a que pares;
+/// lo pegado o seleccionado se traduce enseguida.
+pub fn is_one_letter_edit(before: &str, after: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (before.chars().collect(), after.chars().collect());
+    if a.len().abs_diff(b.len()) != 1 {
+        return false;
+    }
+    let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
+    let start = short.iter().zip(&long).take_while(|(x, y)| x == y).count();
+    short[start..] == long[start + 1..]
+}
+
+// --- Lo compartido con la app ---
+
+/// Lo que hay que traducir ahora: si `urgent`, sin esperar a que pares.
+struct Batch {
+    keys: Vec<Key>,
+    urgent: bool,
+    at: Instant,
+}
+
+struct Shared {
+    answers: Mutex<HashMap<Key, Answer>>,
+    /// Las que se están consultando.
+    busy: Mutex<HashSet<Key>>,
+    batch: Mutex<Option<Batch>>,
+    wake: Condvar,
+    options: Mutex<Options>,
+    agent: Mutex<ureq::Agent>,
+    /// Llegó una traducción nueva (el launcher la vuelve a mostrar).
+    changed: AtomicBool,
+    /// Lo último que se pidió (para saber si fue una letra o un pegado).
+    last_text: Mutex<String>,
+    /// Lo que pidió escuchar la última acción: (texto, idioma).
+    speech: Mutex<Option<(String, String)>>,
+    /// El texto con que abrir el formulario ("Ver texto completo").
+    form_text: Mutex<Option<String>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Para el launcher, Ajustes y los comandos sin ventana.
 #[derive(Clone)]
 pub struct TranslateControl {
     shared: Arc<Shared>,
@@ -297,25 +559,398 @@ impl TranslateControl {
         self.shared.changed.swap(false, Ordering::SeqCst)
     }
 
-    /// Cambia la clave de DeepL (`None`: solo Google). Lo ya traducido se
-    /// olvida para que se vuelva a traducir con el traductor nuevo.
-    pub fn set_deepl_key(&self, key: Option<String>) {
-        let key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-        if let Ok(mut current) = self.shared.deepl_key.lock() {
-            if *current == key {
-                return;
+    pub fn options(&self) -> Options {
+        lock(&self.shared.options).clone()
+    }
+
+    /// Los ajustes nuevos (de config.toml).
+    pub fn set_options(&self, options: Options) {
+        let mut current = lock(&self.shared.options);
+        if current.proxy != options.proxy {
+            *lock(&self.shared.agent) = new_agent(&options.proxy);
+        }
+        *current = options;
+    }
+
+    /// Elige el conjunto de idiomas (sin guardarlo: eso lo hace la app).
+    pub fn select_set(&self, set: LangSet) {
+        lock(&self.shared.options).selected = Some(set);
+    }
+
+    pub fn set_quick_from(&self, code: &str) {
+        lock(&self.shared.options).quick_from = code.to_string();
+    }
+
+    /// La respuesta para `key`, si ya llegó.
+    pub fn answer(&self, key: &Key) -> Option<Answer> {
+        lock(&self.shared.answers).get(key).cloned()
+    }
+
+    /// Pide estas traducciones (las que falten). Reemplaza lo pedido antes:
+    /// lo que ya no se ve no se consulta. Lo que es una letra más (o menos)
+    /// que lo anterior espera a que pares de escribir.
+    pub fn want(&self, text: &str, keys: Vec<Key>) {
+        let urgent = {
+            let mut last = lock(&self.shared.last_text);
+            let typing = is_one_letter_edit(&last, text);
+            *last = text.to_string();
+            !typing
+        };
+        let keys: Vec<Key> = {
+            let answers = lock(&self.shared.answers);
+            let busy = lock(&self.shared.busy);
+            keys.into_iter()
+                .filter(|k| !k.text.trim().is_empty())
+                .filter(|k| !answers.contains_key(k) && !busy.contains(k))
+                .collect()
+        };
+        let mut batch = lock(&self.shared.batch);
+        if keys.is_empty() {
+            *batch = None;
+            return;
+        }
+        if batch.as_ref().is_some_and(|b| b.keys == keys) {
+            return; // ya pedido: que no vuelva a empezar la espera
+        }
+        *batch = Some(Batch {
+            keys,
+            urgent,
+            at: Instant::now(),
+        });
+        self.shared.wake.notify_all();
+    }
+
+    /// Traduce ya, en este hilo (para los comandos sin ventana): con la
+    /// regla de los dos idiomas.
+    pub fn translate_now(&self, text: &str, from: &str, targets: &[String]) -> Result<Translation, String> {
+        let agent = lock(&self.shared.agent).clone();
+        let get = |key: Key| -> Result<Translation, String> {
+            if let Some(Answer::Done(t)) = self.answer(&key) {
+                return Ok(t);
             }
-            *current = key;
+            let t = fetch(&agent, &key)?;
+            lock(&self.shared.answers).insert(key, Answer::Done(t.clone()));
+            Ok(t)
+        };
+        let resolved = smart(text, from, targets, |key| match get(key) {
+            Ok(t) => Some(Ok(t)),
+            Err(e) => Some(Err(e)),
+        });
+        match resolved {
+            Smart::Done(t) => Ok(t),
+            Smart::Failed(e) => Err(e),
+            Smart::Waiting(_) => Err("No se pudo traducir".into()),
         }
-        if let Ok(mut answers) = self.shared.answers.lock() {
-            answers.clear();
+    }
+
+    /// Para "Escuchar": lo que eligió la última acción.
+    pub fn take_speech(&self) -> Option<(String, String)> {
+        lock(&self.shared.speech).take()
+    }
+
+    /// La traducción "inteligente" para el formulario y las vistas: si ya
+    /// está, la da; si falta, la pide (`want` se llama aparte con todo lo que
+    /// la vista necesita).
+    pub fn smart(&self, text: &str, from: &str, targets: &[String]) -> Smart {
+        smart(text, from, targets, |key| self.answer(&key).map(|a| match a {
+            Answer::Done(t) => Ok(t),
+            Answer::Failed(e) => Err(e),
+        }))
+    }
+
+    /// Para "Ver texto completo": el texto con que abrir el formulario.
+    pub fn take_form_text(&self) -> Option<String> {
+        lock(&self.shared.form_text).take()
+    }
+
+    /// Lo que muestra el formulario para `text`: del idioma elegido (o el
+    /// detectado) al de destino, y la traducción si ya llegó.
+    pub fn form(&self, text: &str) -> Form {
+        let set = self.options().current_set();
+        let to = set.to.first().cloned().unwrap_or_else(|| "en".into());
+        let text = text.trim();
+        let key = Key::new(text, &set.from, &to);
+        let result = match text.is_empty() {
+            true => None,
+            false => self.answer(&key).map(|a| match a {
+                Answer::Done(t) => Ok(t),
+                Answer::Failed(e) => Err(e),
+            }),
+        };
+        let detected = match &result {
+            Some(Ok(t)) if set.from == AUTO && !t.from.is_empty() => Some(t.from.clone()),
+            _ => None,
+        };
+        Form {
+            key,
+            from: set.from,
+            to,
+            detected,
+            result,
         }
+    }
+
+    /// El agente HTTP (con el proxy de Ajustes), para "Escuchar".
+    pub fn agent(&self) -> ureq::Agent {
+        lock(&self.shared.agent).clone()
+    }
+}
+
+/// Lo que muestra el formulario.
+#[derive(Debug, Clone)]
+pub struct Form {
+    /// La consulta (para pedirla si falta).
+    pub key: Key,
+    pub from: String,
+    pub to: String,
+    /// El idioma que se detectó, si el de origen es "Detectar idioma".
+    pub detected: Option<String>,
+    /// `None`: no hay texto, o todavía no llega.
+    pub result: Option<Result<Translation, String>>,
+}
+
+impl Form {
+    /// "Inglés (detectado)", o el nombre del idioma elegido.
+    pub fn from_label(&self) -> String {
+        match &self.detected {
+            Some(code) => format!("{} (detectado)", language_name(code)),
+            None => language_name(&self.from),
+        }
+    }
+
+    pub fn to_label(&self) -> String {
+        language_name(&self.to)
+    }
+
+    /// El conjunto al intercambiar los idiomas (desde el detectado, si hay).
+    pub fn swapped(&self) -> LangSet {
+        let from = self.detected.clone().unwrap_or_else(|| self.from.clone());
+        let to = if from == AUTO { "en".to_string() } else { from };
+        LangSet {
+            from: self.to.clone(),
+            to: vec![to],
+        }
+    }
+}
+
+/// Cómo va una traducción "inteligente".
+#[derive(Debug, Clone)]
+pub enum Smart {
+    Done(Translation),
+    Failed(String),
+    /// Falta esta consulta.
+    Waiting(Key),
+}
+
+/// Con varios idiomas de destino, como Raycast: se traduce al primero; si el
+/// texto ya estaba en ese idioma, al segundo. `get` da la respuesta de una
+/// consulta, o `None` si todavía no está.
+pub fn smart(
+    text: &str,
+    from: &str,
+    targets: &[String],
+    mut get: impl FnMut(Key) -> Option<Result<Translation, String>>,
+) -> Smart {
+    let Some(first) = targets.first() else {
+        return Smart::Failed("No hay idioma de destino".into());
+    };
+    let second = targets.get(1);
+    let mut target = first;
+    if from != AUTO
+        && same_language(from, first)
+        && let Some(second) = second
+    {
+        target = second;
+    }
+    let key = Key::new(text, from, target);
+    let t = match get(key.clone()) {
+        None => return Smart::Waiting(key),
+        Some(Err(e)) => return Smart::Failed(e),
+        Some(Ok(t)) => t,
+    };
+    if from == AUTO
+        && same_language(&t.from, target)
+        && let Some(second) = second
+    {
+        let key = Key::new(text, &t.from, second);
+        return match get(key.clone()) {
+            None => Smart::Waiting(key),
+            Some(Err(e)) => Smart::Failed(e),
+            Some(Ok(t)) => Smart::Done(t),
+        };
+    }
+    Smart::Done(t)
+}
+
+/// Hilo de las consultas: espera a que dejes de escribir y traduce lo que se
+/// esté viendo, todas las del momento a la vez.
+fn work(shared: Arc<Shared>) {
+    loop {
+        let keys = {
+            let mut batch = lock(&shared.batch);
+            loop {
+                match batch.as_ref() {
+                    None => batch = shared.wake.wait(batch).unwrap_or_else(|e| e.into_inner()),
+                    Some(b) if b.urgent || b.at.elapsed() >= DEBOUNCE => break,
+                    Some(b) => {
+                        let left = DEBOUNCE.saturating_sub(b.at.elapsed());
+                        batch = shared
+                            .wake
+                            .wait_timeout(batch, left)
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0;
+                    }
+                }
+            }
+            let keys = batch.take().map(|b| b.keys).unwrap_or_default();
+            lock(&shared.busy).extend(keys.iter().cloned());
+            keys
+        };
+        let agent = lock(&shared.agent).clone();
+        let results: Vec<(Key, Answer)> = std::thread::scope(|s| {
+            let handles: Vec<_> = keys
+                .into_iter()
+                .map(|key| {
+                    let agent = &agent;
+                    s.spawn(move || {
+                        let answer = match fetch(agent, &key) {
+                            Ok(t) => Answer::Done(t),
+                            Err(e) => Answer::Failed(e),
+                        };
+                        (key, answer)
+                    })
+                })
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        {
+            let mut answers = lock(&shared.answers);
+            // Que la caché no crezca sin límite en una sesión larga.
+            if answers.len() > 300 {
+                answers.clear();
+            }
+            let mut busy = lock(&shared.busy);
+            for (key, answer) in results {
+                busy.remove(&key);
+                answers.insert(key, answer);
+            }
+        }
+        shared.changed.store(true, Ordering::SeqCst);
+    }
+}
+
+// --- Vistas ---
+
+/// Las vistas del traductor (el launcher esconde su prefijo en la barra).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Translate,
+    Quick,
+    Form,
+}
+
+impl View {
+    pub fn prefix(self) -> &'static str {
+        match self {
+            View::Translate => PREFIX,
+            View::Quick => QUICK_PREFIX,
+            View::Form => FORM_PREFIX,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            View::Translate => "Traducir",
+            View::Quick => "Traducción rápida",
+            View::Form => "Traducir en formulario",
+        }
+    }
+
+    pub fn placeholder(self) -> &'static str {
+        match self {
+            View::Form => "",
+            _ => "Escribe el texto a traducir…",
+        }
+    }
+}
+
+/// ¿Es una vista del traductor? Devuelve cuál y lo que se escribió.
+pub fn view_of(raw: &str) -> Option<(View, &str)> {
+    if let Some(rest) = strip_prefix(raw, QUICK_PREFIX) {
+        return Some((View::Quick, rest));
+    }
+    if let Some(rest) = strip_prefix(raw, FORM_PREFIX) {
+        return Some((View::Form, rest));
+    }
+    strip_prefix(raw, LONG_PREFIX)
+        .or_else(|| strip_prefix(raw, PREFIX))
+        .map(|rest| (View::Translate, rest))
+}
+
+/// Lo que se elige en el selector de arriba a la derecha.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pick {
+    /// Abrir Ajustes > Traducir.
+    Manage,
+    /// Traducir: este conjunto de idiomas.
+    Set(LangSet),
+    /// Traducción rápida: desde este idioma.
+    QuickFrom(String),
+}
+
+impl TranslateControl {
+    /// Las opciones del selector de la vista: (texto, ícono, qué hace).
+    pub fn picks(&self, view: View) -> Vec<(String, &'static str, Pick)> {
+        let options = self.options();
+        match view {
+            // El formulario tiene sus propias casillas de idioma.
+            View::Form => Vec::new(),
+            View::Translate => {
+                let mut out = Vec::new();
+                let current = options.current_set();
+                let mut all = options.all_sets();
+                if !all.contains(&current) {
+                    all.insert(0, current);
+                }
+                out.extend(all.into_iter().map(|s| (s.label(), "language", Pick::Set(s))));
+                out
+            }
+            View::Quick => {
+                let to: Vec<String> = options.quick_to.iter().map(|c| language_name(c)).collect();
+                let mut out = vec![(
+                    format!("Traducir a → {}", to.join(", ")),
+                    "pencil",
+                    Pick::Manage,
+                )];
+                out.push((language_name(AUTO), "language", Pick::QuickFrom(AUTO.into())));
+                out.extend(
+                    LANGUAGES
+                        .iter()
+                        .map(|(c, n)| ((*n).to_string(), "language", Pick::QuickFrom((*c).into()))),
+                );
+                out
+            }
+        }
+    }
+
+    /// Cuál de [`picks`](Self::picks) está elegida.
+    pub fn picked(&self, view: View) -> usize {
+        let options = self.options();
+        let picks = self.picks(view);
+        let want = match view {
+            View::Quick => Pick::QuickFrom(options.quick_from.clone()),
+            _ => Pick::Set(options.current_set()),
+        };
+        picks.iter().position(|(_, _, p)| *p == want).unwrap_or(0)
     }
 }
 
 pub struct TranslateProvider {
     shared: Arc<Shared>,
-    requests: Sender<Request>,
+    /// Lo que dice cada fila mostrada y en qué idioma (para "Escuchar").
+    shown: Vec<(String, String)>,
+    /// El texto original de cada fila (para "Ver texto completo").
+    originals: Vec<String>,
 }
 
 impl Default for TranslateProvider {
@@ -328,17 +963,24 @@ impl TranslateProvider {
     pub fn new() -> Self {
         let shared = Arc::new(Shared {
             answers: Mutex::new(HashMap::new()),
-            deepl_key: Mutex::new(None),
+            busy: Mutex::new(HashSet::new()),
+            batch: Mutex::new(None),
+            wake: Condvar::new(),
+            options: Mutex::new(Options::default()),
+            agent: Mutex::new(new_agent("")),
             changed: AtomicBool::new(false),
+            last_text: Mutex::new(String::new()),
+            speech: Mutex::new(None),
+            form_text: Mutex::new(None),
         });
-        let (tx, rx) = channel();
         let worker = shared.clone();
         let _ = std::thread::Builder::new()
             .name("translate".into())
-            .spawn(move || work(rx, worker));
+            .spawn(move || work(worker));
         Self {
             shared,
-            requests: tx,
+            shown: Vec::new(),
+            originals: Vec::new(),
         }
     }
 
@@ -347,77 +989,54 @@ impl TranslateProvider {
             shared: self.shared.clone(),
         }
     }
+
+    fn control_ref(&self) -> TranslateControl {
+        self.control()
+    }
 }
 
-/// Hilo de las consultas: espera a que dejes de escribir y traduce solo lo
-/// último que pediste.
-fn work(rx: Receiver<Request>, shared: Arc<Shared>) {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
-        .http_status_as_error(true)
-        .build()
-        .into();
-    while let Ok(mut request) = rx.recv() {
-        // Si llegan más pedidos seguidos (vas escribiendo), vale el último.
-        loop {
-            match rx.recv_timeout(DEBOUNCE) {
-                Ok(newer) => request = newer,
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => return,
-            }
-        }
-        let key = shared.deepl_key.lock().ok().and_then(|k| k.clone());
-        let answer = match translate(&agent, key.as_deref(), &request) {
-            Ok(t) => Answer::Done(t),
-            Err(e) => Answer::Failed(e),
-        };
-        if let Ok(mut answers) = shared.answers.lock() {
-            // Que la caché no crezca sin límite en una sesión larga.
-            if answers.len() > 200 {
-                answers.retain(|_, a| matches!(a, Answer::Pending));
-            }
-            answers.insert(request, answer);
-        }
-        shared.changed.store(true, Ordering::SeqCst);
-    }
+/// Los comandos: (clave, título, qué hace, ícono, palabras para buscarlo).
+const COMMANDS: &[(&str, &str, u32, &str, &str)] = &[
+    (app::TRANSLATE, "Traducir", OPEN_TRANSLATE, "translate", "translate traductor idioma ingles español google"),
+    (app::FORM, "Traducir en formulario", OPEN_FORM, "translate", "translate form formulario traducir texto largo"),
+    (app::QUICK, "Traducción rápida", OPEN_QUICK, "translate", "quick translate rapida varios idiomas seleccionado"),
+    (app::INSTANT_COPY, "Traducir y copiar", INSTANT_COPY, "translate", "instant translate copy instantanea copiar seleccionado"),
+    (app::INSTANT_PASTE, "Traducir y pegar", INSTANT_PASTE, "translate", "instant translate paste instantanea pegar reemplazar seleccionado"),
+    (app::INSTANT_VIEW, "Traducir y ver", INSTANT_VIEW, "translate", "instant translate view instantanea ver aviso seleccionado"),
+];
+
+fn command(key: &str) -> Option<(ResultItem, &'static str)> {
+    let &(key, title, id, glyph, words) = COMMANDS.iter().find(|c| c.0 == key)?;
+    Some((
+        ResultItem::new(key, title, Action::Custom(id))
+            .icon(Icon::Builtin(glyph))
+            .kind("Comando")
+            .subtitle("Traducir")
+            .primary_label(if id >= INSTANT_COPY { "Traducir" } else { "Abrir" }),
+        words,
+    ))
 }
 
 fn info(title: impl Into<String>, subtitle: impl Into<String>) -> ResultItem {
     ResultItem::new("translate:info", title, Action::Custom(NOTHING))
         .subtitle(subtitle)
         .icon(Icon::Builtin("translate"))
-        .kind("Traducir")
+        .kind("")
+        .primary_label("")
         .no_usage()
         .score(score::TOP)
 }
 
-fn open_item() -> ResultItem {
-    ResultItem::new("translate:open", "Traducir", Action::Custom(OPEN_MODE))
-        .icon(Icon::Builtin("translate"))
-        .kind("Comando")
-        .primary_label("Abrir")
-}
-
 /// `https://translate.google.com/?sl=auto&tl=en&text=…`
-fn google_url(text: &str, to: &str) -> String {
-    let mut encoded = String::new();
-    for b in text.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                encoded.push(b as char)
-            }
-            _ => encoded.push_str(&format!("%{b:02X}")),
-        }
-    }
-    format!("https://translate.google.com/?sl=auto&tl={to}&text={encoded}&op=translate")
+pub fn google_url(text: &str, from: &str, to: &str) -> String {
+    format!(
+        "https://translate.google.com/?sl={from}&tl={to}&text={}&op=translate",
+        encode(text)
+    )
 }
 
-/// La página de DeepL con el texto: `https://www.deepl.com/translator#auto/en/hola`.
-fn deepl_url(text: &str, to: &str) -> String {
-    let mut out = format!(
-        "https://www.deepl.com/translator#auto/{}/",
-        to.split('-').next().unwrap_or(to).to_ascii_lowercase()
-    );
+fn encode(text: &str) -> String {
+    let mut out = String::new();
     for b in text.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
             out.push(b as char);
@@ -428,8 +1047,245 @@ fn deepl_url(text: &str, to: &str) -> String {
     out
 }
 
-fn filter_of(raw: &str) -> Option<&str> {
-    strip_prefix(raw, LONG_PREFIX).or_else(|| strip_prefix(raw, PREFIX))
+/// Separa el texto del idioma elegido a mano: `gracias >fr`, `gracias
+/// >francés` o `fr: gracias`. Un `>` seguido de algo que no es un idioma no
+/// cuenta (`el precio es > 100`).
+pub fn parse(input: &str) -> (String, Option<&'static str>) {
+    let input = input.trim();
+    if let Some((text, lang)) = input.rsplit_once('>') {
+        let (text, lang) = (text.trim(), lang.trim());
+        if !text.is_empty()
+            && !lang.contains(char::is_whitespace)
+            && let Some(code) = resolve_language(lang)
+        {
+            return (text.to_string(), Some(code));
+        }
+    }
+    if let Some((lang, text)) = input.split_once(':')
+        && let Some(code) = resolve_language(lang.trim()).filter(|_| lang.len() <= 6)
+        && !text.trim().is_empty()
+    {
+        return (text.trim().to_string(), Some(code));
+    }
+    (input.to_string(), None)
+}
+
+/// Una fila de traducción, con sus acciones (como las de Raycast).
+fn row(
+    n: usize,
+    title: &str,
+    t: &Translation,
+    original: &str,
+    paste_first: bool,
+    accessory: String,
+) -> ResultItem {
+    let (copy, paste) = (Action::Copy(title.to_string()), Action::Paste(title.to_string()));
+    let (main, other, other_label) = if paste_first {
+        (paste, copy, "Copiar traducción")
+    } else {
+        (copy, paste, "Pegar traducción")
+    };
+    ResultItem::new(format!("translate:row:{n}"), title, main)
+        .primary_label(if paste_first { "Pegar traducción" } else { "Copiar traducción" })
+        .icon(Icon::Builtin("none"))
+        .kind("")
+        .accessory(accessory)
+        .no_usage()
+        .score(score::TOP - n as u32)
+        .extra(other_label, other)
+        .extra_key("Ver texto completo", Action::Custom(FULL + n as u32), "Ctrl+F")
+        .extra_key("Escuchar", Action::Custom(SPEAK + n as u32), "Ctrl+T")
+        .extra_key(
+            "Abrir en Google Traductor",
+            Action::Open(google_url(original, &t.from, &t.to)),
+            "Alt+Enter",
+        )
+        .extra("Copiar el original", Action::Copy(original.to_string()))
+}
+
+impl TranslateProvider {
+    /// La vista Traducir.
+    fn translate_rows(&mut self, input: &str, out: &mut Vec<ResultItem>) {
+        let control = self.control_ref();
+        let options = control.options();
+        let (text, chosen) = parse(input);
+        // Sin texto, la lista vacía (como en Raycast).
+        if text.is_empty() {
+            return control.want("", Vec::new());
+        }
+        let mut set = options.current_set();
+        if let Some(code) = chosen {
+            set.to = vec![code.to_string()];
+        }
+        let mut need = Vec::new();
+        let mut rows: Vec<(String, Translation, String)> = Vec::new();
+        let mut failed = None;
+        if set.to.len() == 1 {
+            // Ida y vuelta: la traducción y, de nuevo, al idioma del texto.
+            let to = &set.to[0];
+            let mut from = set.from.clone();
+            if from != AUTO && same_language(&from, to) {
+                from = AUTO.into(); // no tiene sentido español → español
+            }
+            match control.answer(&Key::new(&text, &from, to)) {
+                None => need.push(Key::new(&text, &from, to)),
+                Some(Answer::Failed(e)) => failed = Some(e),
+                Some(Answer::Done(t)) => {
+                    let back = Key::new(&t.text, &t.to, &t.from);
+                    rows.push((t.text.clone(), t.clone(), text.clone()));
+                    match control.answer(&back) {
+                        None => need.push(back),
+                        Some(Answer::Done(b)) => rows.push((b.text.clone(), b, t.text.clone())),
+                        Some(Answer::Failed(_)) => {}
+                    }
+                }
+            }
+        } else {
+            for to in &set.to {
+                let key = Key::new(&text, &set.from, to);
+                match control.answer(&key) {
+                    None => need.push(key),
+                    Some(Answer::Failed(e)) => failed = Some(e),
+                    Some(Answer::Done(t)) => rows.push((t.text.clone(), t, text.clone())),
+                }
+            }
+            if options.cross_last {
+                rows.sort_by_key(|(_, t, _)| same_language(&t.from, &t.to));
+            }
+        }
+        let waiting = !need.is_empty();
+        control.want(&text, need);
+        self.show_rows(rows, options.paste_first, true, out);
+        if let Some(e) = failed {
+            out.push(info(e, "Revisa la conexión y vuelve a escribir"));
+        } else if waiting && out.is_empty() {
+            out.push(info("Traduciendo…", text));
+        }
+    }
+
+    /// La vista Traducción rápida: una fila por idioma.
+    fn quick_rows(&mut self, input: &str, out: &mut Vec<ResultItem>) {
+        let control = self.control_ref();
+        let options = control.options();
+        let text = input.trim().to_string();
+        if text.is_empty() {
+            return control.want("", Vec::new());
+        }
+        let mut need = Vec::new();
+        let mut rows = Vec::new();
+        let mut failed = None;
+        for to in &options.quick_to {
+            let key = Key::new(&text, &options.quick_from, to);
+            match control.answer(&key) {
+                None => need.push(key),
+                Some(Answer::Failed(e)) => failed = Some(e),
+                Some(Answer::Done(t)) => rows.push((t.text.clone(), t, text.clone())),
+            }
+        }
+        if options.cross_last {
+            rows.sort_by_key(|(_, t, _)| same_language(&t.from, &t.to));
+        }
+        let waiting = !need.is_empty();
+        control.want(&text, need);
+        self.show_rows(rows, options.paste_first, false, out);
+        if let Some(e) = failed {
+            out.push(info(e, "Revisa la conexión y vuelve a escribir"));
+        } else if waiting && out.is_empty() {
+            out.push(info("Traduciendo…", text));
+        }
+    }
+
+    /// Las filas: la traducción y, debajo, su pronunciación. `pair`: a la
+    /// derecha "Inglés → Español" (si no, solo el idioma de destino).
+    fn show_rows(
+        &mut self,
+        rows: Vec<(String, Translation, String)>,
+        paste_first: bool,
+        pair: bool,
+        out: &mut Vec<ResultItem>,
+    ) {
+        self.shown.clear();
+        self.originals.clear();
+        for (title, t, original) in rows {
+            let accessory = if pair { t.languages() } else { language_name(&t.to) };
+            let n = self.shown.len();
+            self.shown.push((title.clone(), t.to.clone()));
+            self.originals.push(original.clone());
+            out.push(row(n, &title, &t, &original, paste_first, accessory.clone()));
+            if let Some(p) = &t.pronunciation {
+                let n = self.shown.len();
+                self.shown.push((p.clone(), t.to.clone()));
+                self.originals.push(original.clone());
+                out.push(row(n, p, &t, &original, paste_first, accessory).subtitle("Pronunciación"));
+            }
+        }
+        // Cambiar de conjunto, como en Raycast (Ctrl+Shift+↑/↓).
+        if pair {
+            for item in out.iter_mut().filter(|i| i.key.starts_with("translate:row:")) {
+                let taken = std::mem::replace(item, ResultItem::new("", "", Action::Custom(NOTHING)));
+                *item = taken
+                    .extra_key("Conjunto de idiomas anterior", Action::Custom(PREV_SET), "Ctrl+Shift+Up")
+                    .extra_key("Conjunto de idiomas siguiente", Action::Custom(NEXT_SET), "Ctrl+Shift+Down");
+            }
+        }
+    }
+}
+
+impl TranslateProvider {
+    fn form_row(&mut self, input: &str, out: &mut Vec<ResultItem>) {
+        let control = self.control_ref();
+        let options = control.options();
+        let form = control.form(input);
+        let text = input.trim().to_string();
+        if form.result.is_none() && !text.is_empty() {
+            control.want(&text, vec![form.key.clone()]);
+        } else {
+            control.want(&text, Vec::new());
+        }
+        self.shown.clear();
+        let done = match &form.result {
+            Some(Ok(t)) => Some(t.clone()),
+            _ => None,
+        };
+        let title = done.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+        let mut item = match &done {
+            Some(t) => {
+                self.shown.push((t.text.clone(), t.to.clone()));
+                let (copy, paste) = (Action::Copy(t.text.clone()), Action::Paste(t.text.clone()));
+                let (main, label, other, other_label) = match options.paste_first {
+                    true => (paste, "Pegar traducción", copy, "Copiar traducción"),
+                    false => (copy, "Copiar traducción", paste, "Pegar traducción"),
+                };
+                let mut item = ResultItem::new("translate:form", title.clone(), main)
+                    .primary_label(label)
+                    .extra(other_label, other)
+                    .extra_key("Copiar el texto", Action::Copy(text.clone()), "Ctrl+Shift+C");
+                if let Some(p) = &t.pronunciation {
+                    item = item.extra_key("Copiar la pronunciación", Action::Copy(p.clone()), "Ctrl+Shift+P");
+                }
+                item.extra_key("Escuchar", Action::Custom(SPEAK), "Ctrl+T")
+            }
+            None => ResultItem::new("translate:form", "", Action::Custom(NOTHING))
+                .primary_label(if text.is_empty() { "Escribe el texto" } else { "Traduciendo…" })
+                .extra_key("Copiar el texto", Action::Copy(text.clone()), "Ctrl+Shift+C"),
+        };
+        let swap = format!("{} ⇄ {}", form.from_label().replace(" (detectado)", ""), form.to_label());
+        item = item
+            .extra_key(
+                "Abrir en Google Traductor",
+                Action::Open(google_url(&text, &form.from, &form.to)),
+                "Alt+Enter",
+            )
+            .extra_key(swap, Action::Custom(SWAP), "Ctrl+Shift+S")
+            .extra_key("Cambiar el idioma de origen", Action::Custom(PICK_FROM), "Ctrl+Shift+F")
+            .extra_key("Cambiar el idioma de destino", Action::Custom(PICK_TO), "Ctrl+Shift+T");
+        out.push(
+            item.icon(Icon::Builtin("translate"))
+                .kind("Traducción")
+                .no_usage()
+                .score(score::TOP),
+        );
+    }
 }
 
 impl Provider for TranslateProvider {
@@ -438,99 +1294,91 @@ impl Provider for TranslateProvider {
     }
 
     fn claims(&self, raw: &str) -> bool {
-        filter_of(raw).is_some()
+        view_of(raw).is_some()
     }
 
     fn query(&mut self, query: &mut Query, out: &mut Vec<ResultItem>) {
-        let Some(input) = filter_of(query.raw) else {
-            if !query.text.is_empty()
-                && let Some(s) = query
-                    .fuzzy
-                    .best_score(["Traducir", "translate traductor idioma ingles español"])
-            {
-                out.push(
-                    open_item()
-                        .subtitle("Traduce mientras escribes")
-                        .score(score::FUZZY_BASE + s),
-                );
+        let Some((view, input)) = view_of(query.raw) else {
+            if !query.text.is_empty() {
+                for &(key, ..) in COMMANDS {
+                    if let Some((item, words)) = command(key)
+                        && let Some(s) = query.fuzzy.best_score([item.title.as_str(), words])
+                    {
+                        out.push(item.score(score::FUZZY_BASE + s));
+                    }
+                }
             }
             return;
         };
-        if input.is_empty() {
-            out.push(info(
-                "Escribe el texto a traducir",
-                "Del español al inglés; de otro idioma al español. «>fr» elige el idioma",
-            ));
-            return;
-        }
-        if let Some(lang) = unknown_language(input) {
-            out.push(info(
-                format!("No conozco el idioma «{lang}»"),
-                "Usa su código (en, fr, pt…) o su nombre en español (>francés)",
-            ));
-            return;
-        }
-        let request = parse(input);
-        let answer = self
-            .shared
-            .answers
-            .lock()
-            .ok()
-            .and_then(|a| a.get(&request).cloned());
-        match answer {
-            Some(Answer::Done(t)) => {
-                let subtitle = format!(
-                    "{} → {} · {}",
-                    language_name(&t.from),
-                    language_name(&t.to),
-                    t.engine
-                );
-                out.push(
-                    ResultItem::new(
-                        format!("translate:{}", t.text),
-                        t.text.clone(),
-                        Action::Copy(t.text.clone()),
-                    )
-                    .subtitle(subtitle)
-                    .icon(Icon::Builtin("translate"))
-                    .kind("Traducción")
-                    .no_usage()
-                    .score(score::TOP)
-                    .extra("Pegar", Action::Paste(t.text.clone()))
-                    .extra("Copiar el original", Action::Copy(request.text.clone()))
-                    .extra(
-                        "Abrir en Google Traductor",
-                        Action::Open(google_url(&request.text, &t.to)),
-                    )
-                    .extra(
-                        "Abrir en DeepL",
-                        Action::Open(deepl_url(&request.text, &t.to)),
-                    ),
-                );
-            }
-            Some(Answer::Failed(e)) => out.push(info(e, "Revisa la conexión y vuelve a escribir")),
-            Some(Answer::Pending) => out.push(info("Traduciendo…", request.text.clone())),
-            None => {
-                if let Ok(mut answers) = self.shared.answers.lock() {
-                    answers.insert(request.clone(), Answer::Pending);
-                }
-                let _ = self.requests.send(request.clone());
-                out.push(info("Traduciendo…", request.text));
-            }
+        match view {
+            View::Translate => self.translate_rows(input, out),
+            View::Quick => self.quick_rows(input, out),
+            // El formulario lo dibuja el launcher: aquí va su fila escondida,
+            // con las acciones (Ctrl+K) y lo que hace Enter.
+            View::Form => self.form_row(input, out),
         }
     }
 
     fn commands(&mut self, out: &mut Vec<ResultItem>) {
-        out.push(open_item().subtitle("Google"));
+        for &(key, ..) in COMMANDS {
+            if let Some((item, _)) = command(key) {
+                out.push(item);
+            }
+        }
     }
 
     fn resolve(&mut self, key: &str) -> Option<ResultItem> {
-        (key == "translate:open").then(|| open_item().subtitle("Google"))
+        command(key).map(|(item, _)| item)
     }
 
     fn run_custom(&mut self, _item: &ResultItem, id: u32) -> Result<Outcome, String> {
         match id {
-            OPEN_MODE => Ok(Outcome::SetQuery(format!("{PREFIX} "))),
+            OPEN_TRANSLATE => Ok(Outcome::App(app::TRANSLATE)),
+            OPEN_QUICK => Ok(Outcome::App(app::QUICK)),
+            OPEN_QUICK_VIEW => Ok(Outcome::App(app::QUICK_VIEW)),
+            OPEN_FORM => Ok(Outcome::App(app::FORM)),
+            INSTANT_COPY => Ok(Outcome::App(app::INSTANT_COPY)),
+            INSTANT_PASTE => Ok(Outcome::App(app::INSTANT_PASTE)),
+            INSTANT_VIEW => Ok(Outcome::App(app::INSTANT_VIEW)),
+            MANAGE => Ok(Outcome::App(app::MANAGE)),
+            PICK_FROM => Ok(Outcome::App(app::PICK_FROM)),
+            PICK_TO => Ok(Outcome::App(app::PICK_TO)),
+            SWAP => {
+                let control = self.control_ref();
+                let text = lock(&self.shared.last_text).clone();
+                control.select_set(control.form(&text).swapped());
+                Ok(Outcome::App(app::SET_CHANGED))
+            }
+            id if id >= FULL => {
+                let n = (id - FULL) as usize;
+                let Some(original) = self.originals.get(n).cloned() else {
+                    return Ok(Outcome::Message(String::new()));
+                };
+                *lock(&self.shared.form_text) = Some(original);
+                Ok(Outcome::App(app::FORM_WITH))
+            }
+            PREV_SET | NEXT_SET => {
+                let control = self.control_ref();
+                let options = control.options();
+                let all = options.all_sets();
+                let now = all.iter().position(|s| *s == options.current_set());
+                let n = all.len();
+                let next = match (now, id == NEXT_SET) {
+                    (Some(i), true) => (i + 1) % n,
+                    (Some(i), false) => (i + n - 1) % n,
+                    (None, _) => 0,
+                };
+                control.select_set(all[next].clone());
+                Ok(Outcome::App(app::SET_CHANGED))
+            }
+            id if id >= SPEAK => {
+                let n = (id - SPEAK) as usize;
+                let Some((text, lang)) = self.shown.get(n).cloned() else {
+                    return Ok(Outcome::Message(String::new()));
+                };
+                *lock(&self.shared.speech) = Some((text, lang));
+                Ok(Outcome::App(app::SPEAK))
+            }
             _ => Ok(Outcome::Message(String::new())),
         }
     }
@@ -540,62 +1388,114 @@ impl Provider for TranslateProvider {
 mod tests {
     use super::*;
 
-    fn req(text: &str, target: Option<&str>) -> Request {
-        Request {
+    fn t(text: &str, from: &str, to: &str) -> Translation {
+        Translation {
+            original: String::new(),
             text: text.into(),
-            target: target.map(Into::into),
+            pronunciation: None,
+            from: from.into(),
+            to: to.into(),
         }
     }
 
     #[test]
     fn separa_el_idioma_del_texto() {
-        assert_eq!(parse("hola mundo"), req("hola mundo", None));
-        assert_eq!(parse("gracias >fr"), req("gracias", Some("fr")));
-        assert_eq!(parse("gracias > francés"), req("gracias", Some("fr")));
-        assert_eq!(
-            parse("buenos días >Japonés"),
-            req("buenos días", Some("ja"))
-        );
-        assert_eq!(parse("pt: buenas noches"), req("buenas noches", Some("pt")));
-        assert_eq!(parse("zh-CN: hola"), req("hola", Some("zh-CN")));
-        // No son idiomas.
-        assert_eq!(parse("el precio es > 100"), req("el precio es > 100", None));
-        assert_eq!(parse("nota: comprar pan"), req("nota: comprar pan", None));
+        assert_eq!(parse("hola mundo"), ("hola mundo".into(), None));
+        assert_eq!(parse("gracias >fr"), ("gracias".into(), Some("fr")));
+        assert_eq!(parse("gracias > francés"), ("gracias".into(), Some("fr")));
+        assert_eq!(parse("buenos días >Japonés"), ("buenos días".into(), Some("ja")));
+        assert_eq!(parse("pt: buenas noches"), ("buenas noches".into(), Some("pt")));
+        assert_eq!(parse("zh-CN: hola"), ("hola".into(), Some("zh-CN")));
+        assert_eq!(parse("el precio es > 100"), ("el precio es > 100".into(), None));
+        assert_eq!(parse("nota: comprar pan"), ("nota: comprar pan".into(), None));
     }
 
     #[test]
-    fn avisa_si_el_idioma_no_existe() {
-        assert_eq!(unknown_language("hola >zz").as_deref(), Some("zz"));
-        assert_eq!(unknown_language("hola >fr"), None);
-        assert_eq!(unknown_language("el precio es > 100"), None);
-    }
-
-    #[test]
-    fn lee_la_respuesta_de_google() {
+    fn lee_la_respuesta_de_google_con_pronunciacion() {
         let json: serde_json::Value = serde_json::from_str(
-            r#"[[["Hello ","Hola ",null,null,10],["world","mundo",null,null,10]],null,"es",null]"#,
+            r#"[[["Привіт ","Hello ",null,null,10],["світ","world",null,null,10],[null,null,"Pryvit svit"]],null,"en",null]"#,
         )
         .unwrap();
         assert_eq!(
             parse_response(&json),
-            Some(("Hello world".to_string(), "es".to_string()))
+            Some(("Привіт світ".to_string(), "en".to_string(), Some("Pryvit svit".to_string())))
         );
         assert_eq!(parse_response(&serde_json::json!([[], null, "es"])), None);
     }
 
     #[test]
-    fn el_prefijo_es_tr_o_traducir() {
-        let p = TranslateProvider::new();
-        assert!(p.claims("tr hola"));
-        assert!(p.claims("traducir hola"));
-        assert!(!p.claims("tren"));
-        assert!(!p.claims("tr"));
+    fn idiomas_por_codigo_o_nombre() {
+        assert_eq!(resolve_language("FR"), Some("fr"));
+        assert_eq!(resolve_language("francés"), Some("fr"));
+        assert_eq!(resolve_language("Castellano"), Some("es"));
+        assert_eq!(resolve_language("zh"), Some("zh-CN"));
+        assert_eq!(resolve_language("klingon"), None);
+        assert_eq!(language_name("en"), "Inglés");
+        assert_eq!(language_name(AUTO), "Detectar idioma");
+        assert!(same_language("pt", "pt-BR"));
+        assert!(!same_language("pt", "es"));
+        // Todos tienen nombre y están en orden alfabético.
+        let names: Vec<String> = LANGUAGES.iter().map(|(_, n)| fold(n)).collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
     }
 
     #[test]
-    fn nombres_de_idiomas() {
-        assert_eq!(language_name("en"), "Inglés");
-        assert_eq!(language_name("xx"), "XX");
-        assert!(google_url("¿qué?", "en").contains("text=%C2%BFqu%C3%A9%3F"));
+    fn conjuntos_en_la_configuracion() {
+        let set = LangSet::from_config("auto>en,es").unwrap();
+        assert_eq!(set.to, ["en", "es"]);
+        assert_eq!(set.to_config(), "auto>en,es");
+        assert_eq!(set.label(), "Detectar idioma → Inglés, Español");
+        assert_eq!(LangSet::from_config("es>francés").unwrap().to, ["fr"]);
+        assert_eq!(LangSet::from_config("es>xx"), None);
+        assert_eq!(LangSet::from_config("es>"), None);
+        let options = Options::default();
+        assert_eq!(options.current_set().to, ["en"]);
+        assert_eq!(options.preferences_set().to, ["en", "es"]);
+    }
+
+    #[test]
+    fn dos_idiomas_como_raycast() {
+        let targets = vec!["en".to_string(), "es".to_string()];
+        // Un texto en francés: al principal.
+        let r = smart("bonjour", AUTO, &targets, |k| {
+            Some(Ok(t("hello", "fr", &k.to)))
+        });
+        assert!(matches!(r, Smart::Done(t) if t.to == "en"));
+        // Ya estaba en inglés: al secundario, desde el idioma detectado.
+        let r = smart("hello", AUTO, &targets, |k| {
+            Some(Ok(if k.to == "en" { t("hello", "en", "en") } else { t("hola", &k.from, "es") }))
+        });
+        assert!(matches!(r, Smart::Done(t) if t.to == "es" && t.from == "en"));
+        // Falta la respuesta: dice cuál.
+        let r = smart("hello", AUTO, &targets, |_| None);
+        assert!(matches!(r, Smart::Waiting(k) if k.to == "en"));
+        // Con el idioma de origen fijo, ni pregunta por el principal.
+        let r = smart("hello", "en", &targets, |k| Some(Ok(t("hola", "en", &k.to))));
+        assert!(matches!(r, Smart::Done(t) if t.to == "es"));
+    }
+
+    #[test]
+    fn una_letra_espera_lo_pegado_no() {
+        assert!(is_one_letter_edit("hol", "hola"));
+        assert!(is_one_letter_edit("hola", "hol"));
+        assert!(is_one_letter_edit("hla", "hola"));
+        assert!(!is_one_letter_edit("", "hola mundo"));
+        assert!(!is_one_letter_edit("hola", "hola"));
+        assert!(!is_one_letter_edit("hola", "hora"));
+    }
+
+    #[test]
+    fn vistas_y_prefijos() {
+        assert_eq!(view_of("tr hola"), Some((View::Translate, "hola")));
+        assert_eq!(view_of("traducir hola"), Some((View::Translate, "hola")));
+        assert_eq!(view_of("trrapida hola"), Some((View::Quick, "hola")));
+        assert_eq!(view_of("trform "), Some((View::Form, "")));
+        assert_eq!(view_of("tren"), None);
+        let p = TranslateProvider::new();
+        assert!(p.claims("tr hola"));
+        assert!(!p.claims("tr"));
+        assert!(google_url("¿qué?", AUTO, "en").contains("text=%C2%BFqu%C3%A9%3F"));
     }
 }

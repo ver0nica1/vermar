@@ -1838,14 +1838,19 @@ export component Settings inherits Window {
     callback commands-filter-edited(string);
     in property <string> scripts-folder;
     callback open-scripts-folder();
-    // Traducir con DeepL.
-    in property <bool> deepl-has-key;
-    in property <bool> deepl-checking;
-    in property <string> deepl-status;
-    in property <bool> deepl-error;
-    callback deepl-save(string);
-    callback deepl-remove();
-    callback deepl-open-site();
+    // Traducir: los idiomas, qué hace Enter y los de la Traducción rápida.
+    in property <[string]> tr-languages;
+    in property <int> tr-lang1;
+    in property <int> tr-lang2;
+    // 0: Enter copia; 1: Enter pega.
+    in property <int> tr-paste;
+    in property <[string]> tr-quick;
+    in-out property <int> tr-quick-new: 0;
+    callback tr-set-lang1(int);
+    callback tr-set-lang2(int);
+    callback tr-set-paste(int);
+    callback tr-quick-add(int);
+    callback tr-quick-remove(int);
 
     // --- Portapapeles y snippets ---
     in-out property <bool> clip-enabled;
@@ -2720,22 +2725,58 @@ export component Settings inherits Window {
                         }
                     }
 
-                    // --- Traducir (DeepL) ---
+                    // --- Traducir ---
                     if root.tool-id == "translate": Card {
                         SettingRow {
-                            title: root.deepl-has-key ? "Conectado a DeepL" : "Traducir con DeepL";
-                            description: root.deepl-status;
-                            if root.deepl-has-key: SButton {
-                                text: "Quitar clave";
-                                enabled: !root.deepl-checking;
-                                clicked => {
-                                    root.deepl-remove();
+                            title: "Idioma principal";
+                            description: "Al que se traduce.";
+                            Dropdown {
+                                options: root.tr-languages;
+                                current: root.tr-lang1;
+                                changed(i) => {
+                                    root.tr-set-lang1(i);
                                 }
                             }
-                            if !root.deepl-has-key: SButton {
-                                text: "Clave gratis";
-                                clicked => {
-                                    root.deepl-open-site();
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: "Idioma secundario";
+                            description: "Si el texto ya está en el principal.";
+                            Dropdown {
+                                options: root.tr-languages;
+                                current: root.tr-lang2;
+                                changed(i) => {
+                                    root.tr-set-lang2(i);
+                                }
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: "Acción principal";
+                            description: "Lo que hace Enter.";
+                            Segmented {
+                                options: ["Copiar", "Pegar"];
+                                current: root.tr-paste;
+                                changed(i) => {
+                                    root.tr-set-paste(i);
+                                }
+                            }
+                        }
+                    }
+                    if root.tool-id == "translate": SectionHeading {
+                        text: "Traducción rápida: traducir a";
+                    }
+                    if root.tool-id == "translate": Card {
+                        for lang[i] in root.tr-quick: VerticalLayout {
+                            if i > 0: Divider { }
+                            SettingRow {
+                                title: lang;
+                                SButton {
+                                    text: "Quitar";
+                                    enabled: root.tr-quick.length > 1;
+                                    clicked => {
+                                        root.tr-quick-remove(i);
+                                    }
                                 }
                             }
                         }
@@ -2746,29 +2787,23 @@ export component Settings inherits Window {
                             padding-top: 10px;
                             padding-bottom: 12px;
                             spacing: 8px;
-                            deepl-field := SInput {
-                                horizontal-stretch: 1;
-                                password: true;
-                                enabled: !root.deepl-checking;
-                                placeholder-text: root.deepl-has-key
-                                    ? "Pega otra clave para reemplazarla…"
-                                    : "Pega aquí tu clave de DeepL (termina en :fx)…";
-                                accepted(text) => {
-                                    if (text != "") {
-                                        root.deepl-save(text);
-                                        self.text = "";
-                                    }
+                            Dropdown {
+                                options: root.tr-languages;
+                                current: root.tr-quick-new;
+                                changed(i) => {
+                                    root.tr-quick-new = i;
                                 }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
                             }
                             VerticalLayout {
                                 alignment: center;
                                 SButton {
-                                    text: root.deepl-checking ? "Comprobando…" : "Guardar";
+                                    text: "Agregar";
                                     primary: true;
-                                    enabled: !root.deepl-checking && deepl-field.text != "";
                                     clicked => {
-                                        root.deepl-save(deepl-field.text);
-                                        deepl-field.text = "";
+                                        root.tr-quick-add(root.tr-quick-new);
                                     }
                                 }
                             }

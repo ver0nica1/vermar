@@ -128,19 +128,18 @@ Ajustes → Comandos y scripts.
 **Traducir** usa el traductor gratuito de Google, el mismo que usa la extensión de Raycast: no
 pide clave, pero no es un servicio oficial y podría dejar de funcionar si Google lo cambia. El
 texto se envía a Google (necesita internet; sin conexión, lo avisa). Consulta cuando dejas de
-escribir 0,3 s, en un hilo aparte, así no se traba el launcher.
-
-**Con DeepL** (opcional, recomendado): crea una cuenta gratuita en
-[deepl.com/pro-api](https://www.deepl.com/pro-api) (la "API Free" da 500.000 caracteres al
-mes), copia tu clave y pégala en Ajustes → Comandos y scripts → "Traducir con DeepL". Vermar
-la comprueba con DeepL antes de guardarla y te muestra cuánto llevas usado del mes.
-- Desde ahí se traduce con DeepL, un servicio oficial. Debajo de cada traducción dice quién
-  tradujo ("Español → Inglés · DeepL").
-- Si DeepL no tiene el idioma (DeepL tiene unos 30; Google, más de 100), se le acaba el cupo
-  del mes o falla, esa traducción se hace con Google, y lo verás en el subtítulo.
-- La clave se guarda **cifrada** con la protección de datos de Windows en
-  `%APPDATA%\vermar\deepl.key`: solo tu usuario, en este equipo, puede leerla. No va en
-  config.toml. "Quitar clave" la borra.
+escribir un cuarto de segundo (lo pegado, enseguida), en un hilo aparte, así no se traba el launcher.
+- **Traducir** (`tr`): la traducción, la de vuelta y, debajo, cómo se pronuncia. Arriba a la
+  derecha (`Ctrl+P`) se elige si va solo al idioma principal o también al secundario.
+- **Traducción rápida**: el texto a varios idiomas a la vez, uno por fila.
+- **Traducir en formulario**: para textos largos (hasta 5.000 caracteres), con el idioma de
+  origen y de destino.
+- **Traducir y copiar / pegar / ver**: traducen lo que tengas seleccionado en cualquier
+  programa sin abrir Vermar; "ver" lo muestra en un aviso abajo en la pantalla.
+- En `Ctrl+K`: Escuchar (`Ctrl+T`), Abrir en Google Traductor (`Alt+Enter`) y Ver texto completo
+  (`Ctrl+F`).
+- En Ajustes → Traducir: el idioma principal y el secundario, si Enter copia o pega, y los
+  idiomas de la Traducción rápida (`[translate]` en `config.toml`).
 
 **Cerrar procesos** en detalle:
 - **Cerrar** (Enter) es como la ✕ de la ventana: la app puede preguntar si guardar. Si no tiene
@@ -346,8 +345,8 @@ Los mismos comandos existen en la barra: escribe `ajustes`, `inicio con windows`
 ## Configuración inicial
 
 La primera vez que abres Vermar aparece una bienvenida de cinco pasos: el atajo para abrirlo,
-la apariencia (como Windows, clara u oscura), qué herramientas quieres, tus cuentas (Spotify y
-la clave de DeepL, las dos opcionales) y unos atajos para empezar. Todo se aplica al momento.
+la apariencia (como Windows, clara u oscura), qué herramientas quieres, tu cuenta de Spotify
+(opcional) y unos atajos para empezar. Todo se aplica al momento.
 Para verla de nuevo: menú de Vermar (las tres líneas, abajo a la izquierda) → **Configuración
 inicial**.
 
@@ -363,7 +362,7 @@ Como en Raycast, el menú lateral tiene **arriba lo de Vermar** (General, Atajos
 Acerca de) y **abajo todas las herramientas**. Cada herramienta tiene su página: el ícono, el
 nombre y qué hace; un interruptor para prenderla o apagarla; sus ajustes
 propios (las carpetas de apps y de archivos, el portapapeles, los snippets, la carpeta de
-scripts, la clave de DeepL, la cuenta de Spotify); qué usa, y sus comandos, con alias y atajo.
+scripts, los idiomas de Traducir, la cuenta de Spotify); qué usa, y sus comandos, con alias y atajo.
 
 Los cambios se guardan en silencio y se ven al instante, también en el launcher si lo tienes
 abierto (hacer clic en Ajustes no lo cierra): el tema cambia con un fundido corto y el tamaño

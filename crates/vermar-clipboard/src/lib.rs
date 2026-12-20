@@ -29,6 +29,52 @@ pub fn read_text() -> Option<String> {
     }
 }
 
+/// Hasta cuándo no se guardan las copias (ver [`pause_history`]).
+static PAUSED_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Durante `time`, lo que se copie no entra al historial (p. ej. al copiar
+/// por dentro lo seleccionado para traducirlo).
+pub fn pause_history(time: Duration) {
+    *PAUSED_UNTIL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + time);
+}
+
+fn history_paused() -> bool {
+    PAUSED_UNTIL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|until| Instant::now() < until)
+}
+
+/// El texto seleccionado en la ventana que tiene el foco: `send_copy` manda
+/// Ctrl+C, se lee lo copiado y el portapapeles vuelve a quedar como estaba
+/// (sin que nada de esto entre al historial). `None` si no había texto
+/// seleccionado. Espera un poco: no llamar desde la interfaz.
+pub fn copy_selection(send_copy: impl FnOnce()) -> Option<String> {
+    pause_history(Duration::from_millis(2000));
+    let before = winclip::sequence_number();
+    let saved = winclip::read(MAX_TEXT_BYTES, MAX_IMAGE_BYTES);
+    send_copy();
+    let start = Instant::now();
+    while winclip::sequence_number() == before && start.elapsed() < Duration::from_millis(600) {
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    if winclip::sequence_number() == before {
+        pause_history(Duration::ZERO);
+        return None; // nada seleccionado: el programa no copió nada
+    }
+    // Algunos programas escriben el texto en dos pasos.
+    std::thread::sleep(Duration::from_millis(40));
+    let text = read_text();
+    let _ = match saved {
+        Some(winclip::Content::Text(old)) => set_text(&old),
+        Some(winclip::Content::Image(dib)) => winclip::set_image(&dib),
+        None => Ok(()),
+    };
+    // El aviso del cambio llega un instante después: que tampoco se guarde.
+    pause_history(Duration::from_millis(500));
+    text.filter(|t| !t.trim().is_empty())
+}
+
 /// Prefijo que activa el historial en la barra de búsqueda.
 pub const PREFIX: &str = "cb";
 
@@ -96,7 +142,7 @@ impl ClipboardProvider {
         winclip::spawn_monitor(move || {
             {
                 let s = shared_settings.lock().unwrap_or_else(|e| e.into_inner());
-                if !s.enabled {
+                if !s.enabled || history_paused() {
                     return;
                 }
                 // Copias de apps ignoradas (gestores de contraseñas…): no se guardan.

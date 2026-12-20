@@ -146,16 +146,6 @@ export struct MediaCard {
     action: string,
 }
 
-// Tarjeta de traducción dividida (`tr `), estilo Apple/Raycast.
-export struct TranslateCard {
-    source-text: string,
-    source-lang: string,
-    translated-text: string,
-    target-lang: string,
-    pending: bool,
-    action: string,
-}
-
 // Una celda y una fila (o encabezado) de la cuadrícula de emojis.
 export struct EmojiCell {
     emoji: string,
@@ -224,6 +214,8 @@ component CategoryIcon inherits Image {
         : icon == "podcast" ? @image-url("icons/filters/microphone.svg")
         : icon == "episode" ? @image-url("icons/filters/headphones.svg")
         : icon == "size-large" ? @image-url("icons/filters/grid-1.svg")
+        : icon == "pencil" ? @image-url("icons/filters/pencil.svg")
+        : icon == "language" ? @image-url("icons/filters/globe-01.svg")
         : @image-url("icons/filters/app-window-grid-2x2.svg");
 }
 
@@ -357,7 +349,6 @@ export component Launcher inherits Window {
     in property <string> card-kind: "calc";
     in property <MediaCard> media;
     in property <CalcCard> card;
-    in property <TranslateCard> translate;
     // Índice "virtual": 0 = tarjeta (si hay), luego las filas.
     in-out property <int> selected: 0;
     in-out property <string> query;
@@ -394,6 +385,20 @@ export component Launcher inherits Window {
     in property <image> wheel;
     // Letra sin tiempos: una página para leer, en el lugar de la lista.
     in property <bool> sheet-open: false;
+    // Formulario de traducción (como el de Raycast): el texto, los idiomas,
+    // la traducción y la pronunciación.
+    in property <bool> form-open: false;
+    in-out property <string> form-text;
+    in property <string> form-from;
+    in property <string> form-to;
+    in property <string> form-result;
+    in property <string> form-pron;
+    // Lo que dice la casilla de la traducción mientras está vacía.
+    in property <string> form-status;
+    callback form-edited(string);
+    // 0: el idioma de origen; 1: el de destino.
+    callback form-pick(int);
+    property <bool> show-form: root.form-open && !root.emoji-mode && !root.detail-open;
     in property <string> sheet-title;
     in property <string> sheet-artist;
     in property <string> sheet-text;
@@ -414,6 +419,8 @@ export component Launcher inherits Window {
     in property <string> emoji-category-icon: "all";
     in-out property <int> emoji-category: 0;
     in-out property <bool> category-open: false;
+    // El ancho del selector (más ancho para los conjuntos de idiomas).
+    in property <length> category-width: 212px;
     in-out property <int> category-hover: 0;
     in-out property <bool> emoji-hover-visible: false;
     in-out property <string> emoji-hover-name: "";
@@ -540,7 +547,6 @@ export component Launcher inherits Window {
     property <string> current-action: root.detail-open ? root.detail.action
         : root.emoji-mode ? root.colors ? root.swatch-action : (root.emoji-count > 0 ? (root.fonts ? "Copiar <link>" : root.logos ? "Copiar SVG" : "Pegar") : "")
         : root.has-card && root.selected == 0 ? (root.card-kind == "media" ? root.media.action
-            : root.card-kind == "translate" ? root.translate.action
             : root.card.action)
         : root.selected - root.offset < root.results.length ? root.results[root.selected - root.offset].action : "";
 
@@ -661,9 +667,31 @@ export component Launcher inherits Window {
         cat-filter.focus();
     }
 
+    // El selector de arriba a la derecha, abierto desde Rust (los idiomas
+    // del formulario).
+    public function open-picker() {
+        root.open-category-dropdown();
+    }
+
+    public function focus-form() {
+        form-input.focus();
+        form-input.set-selection-offsets(root.form-text.character-count, root.form-text.character-count);
+    }
+
     function close-category-dropdown() {
         root.category-open = false;
-        input.focus();
+        if (root.show-form) {
+            form-input.focus();
+        } else {
+            input.focus();
+        }
+    }
+    // Avisa a Rust cuando se cierra el selector (de cualquier forma).
+    callback category-closed();
+    changed category-open => {
+        if (!self.category-open) {
+            root.category-closed();
+        }
     }
 
     public function scroll-to-emoji-row(row: int, is-first-row: bool) {
@@ -864,6 +892,20 @@ export component Launcher inherits Window {
                 }
                 return accept;
             }
+            // Formulario de traducción: en sus casillas se escribe normal (Enter
+            // es otra línea). Ctrl+Enter hace la acción principal; Esc, los
+            // atajos con Ctrl y Alt+Enter siguen abajo.
+            if (root.show-form && (form-input.has-focus || form-result-input.has-focus)
+                    && !root.actions-open && !root.menu-open && !root.category-open) {
+                if (event.modifiers.control && event.text == Key.Return) {
+                    root.activate(0);
+                    return accept;
+                }
+                if (event.text != Key.Escape && !event.modifiers.control
+                        && !(event.modifiers.alt && event.text == Key.Return)) {
+                    return reject;
+                }
+            }
             if (root.arg-hint != "" && !root.actions-open && !root.menu-open && !root.category-open) {
                 // El volumen: un número escrito en la búsqueda se pasa a su
                 // casilla («vol40» deja «vol» arriba y 40 en la casilla).
@@ -956,6 +998,13 @@ export component Launcher inherits Window {
                     root.open-actions-panel();
                 }
                 return accept;
+            }
+            // Alt+Enter: el atajo de una acción (p. ej. "Abrir en Google Traductor").
+            if (event.modifiers.alt && event.text == Key.Return && !root.emoji-mode && !root.detail-open
+                    && !root.menu-open && !root.category-open && !root.actions-open) {
+                if (root.key-shortcut("Alt+Enter")) {
+                    return accept;
+                }
             }
             if (root.picker && (root.category-open || root.emoji-categories.length > 0) && event.modifiers.control && (event.text == "p" || event.text == "P")) {
                 if (root.category-open) {
@@ -1198,6 +1247,8 @@ export component Launcher inherits Window {
                         color: Theme.text;
                         selection-background-color: Theme.accent.with-alpha(0.35);
                         single-line: true;
+                        // En el formulario se escribe en sus casillas.
+                        read-only: root.show-form;
                         text <=> root.query;
                         edited => {
                             root.selected = 0;
@@ -1811,127 +1862,6 @@ export component Launcher inherits Window {
             }
 
             // --- Tarjeta de traducción dividida (`tr `, estilo Apple / Raycast) ---
-            if root.has-card && root.card-kind == "translate": VerticalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                padding-top: 6px;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    height: 24px;
-                    Text {
-                        text: "Traducción";
-                        font-size: 12px;
-                        font-weight: 500;
-                        color: Theme.faint;
-                        vertical-alignment: center;
-                    }
-                }
-                Rectangle {
-                    height: 132px;
-                    border-radius: 14px;
-                    border-width: 1px;
-                    border-color: root.selected == 0 ? Theme.accent.with-alpha(0.6) : Theme.line.with-alpha(0.65);
-                    background: root.selected == 0 ? Theme.selected : Theme.text.with-alpha(0.045);
-                    TouchArea {
-                        clicked => {
-                            root.selected = 0;
-                            root.activate(0);
-                        }
-                        pointer-event(event) => {
-                            if (event.kind == PointerEventKind.move) {
-                                root.hover-result(0, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                            }
-                        }
-                    }
-                    HorizontalLayout {
-                        padding: 14px;
-                        spacing: 0px;
-                        // Panel izquierdo: texto original + idioma detectado.
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 10px;
-                            Text {
-                                text: root.translate.source-text;
-                                font-size: 15px;
-                                color: Theme.text.with-alpha(0.84);
-                                wrap: word-wrap;
-                                overflow: elide;
-                                vertical-stretch: 1;
-                                vertical-alignment: center;
-                                horizontal-alignment: center;
-                            }
-                            HorizontalLayout {
-                                alignment: center;
-                                Pill {
-                                    text: root.translate.source-lang;
-                                }
-                            }
-                        }
-                        // Divisor central con flecha circular estilo Apple.
-                        Rectangle {
-                            width: 44px;
-                            Rectangle {
-                                width: 1px;
-                                height: parent.height + 28px;
-                                background: Theme.line.with-alpha(0.7);
-                            }
-                            Rectangle {
-                                width: 28px;
-                                height: 28px;
-                                border-radius: 14px;
-                                border-width: 1px;
-                                border-color: Theme.line;
-                                background: Theme.background;
-                                Text {
-                                    text: "→";
-                                    font-size: 15px;
-                                    color: Theme.dim;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-                        // Panel derecho: resultado traducido + idioma destino destacado.
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 10px;
-                            Text {
-                                text: root.translate.pending ? "Traduciendo…" : root.translate.translated-text;
-                                font-size: 16px;
-                                font-weight: root.translate.pending ? 400 : 600;
-                                color: root.translate.pending ? Theme.faint : Theme.text;
-                                wrap: word-wrap;
-                                overflow: elide;
-                                vertical-stretch: 1;
-                                vertical-alignment: center;
-                                horizontal-alignment: center;
-                            }
-                            HorizontalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    height: 22px;
-                                    width: min(tr-target.preferred-width + 18px, 200px);
-                                    border-radius: 11px;
-                                    border-width: 1px;
-                                    border-color: #38a1ff44;
-                                    background: #007aff24;
-                                    tr-target := Text {
-                                        text: root.translate.target-lang;
-                                        font-size: 11.5px;
-                                        font-weight: 500;
-                                        color: #60a5fa;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        width: parent.width - 12px;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             // --- Tarjeta de la calculadora (medidas de Raycast) ---
             if root.has-card && root.card-kind == "calc": VerticalLayout {
                 padding-left: 8px;
@@ -2200,7 +2130,7 @@ export component Launcher inherits Window {
                             self.content-y = 0px;
                         }
                     }
-                    visible: !root.emoji-mode && !parent.hidden-by-media && !root.detail-open && !root.show-wheel && !root.show-sheet;
+                    visible: !root.emoji-mode && !parent.hidden-by-media && !root.detail-open && !root.show-wheel && !root.show-sheet && !root.show-form;
                     width: parent.width;
                     height: parent.hidden-by-media ? 0px : parent.height;
                     for row[i] in root.results: Rectangle {
@@ -2605,8 +2535,189 @@ export component Launcher inherits Window {
                     visible-height: sheet.height;
                     content-y <=> sheet.content-y;
                 }
+                // Formulario de traducción, como el de Raycast: el nombre de
+                // cada casilla a la izquierda y la casilla a la derecha.
+                form := Flickable {
+                    visible: root.show-form;
+                    width: parent.width;
+                    height: parent.height;
+                    content-width: self.width;
+                    content-height: form-page.preferred-height;
+                    form-page := VerticalLayout {
+                        width: parent.width;
+                        padding-left: 24px;
+                        padding-right: 28px;
+                        padding-top: 16px;
+                        padding-bottom: 20px;
+                        spacing: 12px;
+                        HorizontalLayout {
+                            spacing: 14px;
+                            VerticalLayout {
+                                width: 104px;
+                                padding-top: 9px;
+                                alignment: start;
+                                Text {
+                                    text: "Texto";
+                                    horizontal-alignment: right;
+                                    font-size: 13px;
+                                    color: Theme.dim;
+                                }
+                            }
+                            Rectangle {
+                                height: max(104px, form-input.preferred-height + 18px);
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: form-input.has-focus ? Theme.accent : Theme.line;
+                                background: Theme.soft;
+                                form-input := TextInput {
+                                    x: 10px;
+                                    y: 9px;
+                                    width: parent.width - 20px;
+                                    height: parent.height - 18px;
+                                    font-size: 14px;
+                                    color: Theme.text;
+                                    selection-background-color: Theme.accent.with-alpha(0.35);
+                                    single-line: false;
+                                    wrap: word-wrap;
+                                    text <=> root.form-text;
+                                    edited => {
+                                        root.form-edited(self.text);
+                                    }
+                                }
+                                if root.form-text == "": Text {
+                                    x: 10px;
+                                    y: 9px;
+                                    text: "Escribe o pega el texto a traducir";
+                                    font-size: 14px;
+                                    color: Theme.faint;
+                                }
+                                TouchArea {
+                                    // Clic en el espacio vacío de la casilla: al texto.
+                                    z: -1;
+                                    clicked => {
+                                        root.focus-form();
+                                    }
+                                }
+                            }
+                        }
+                        for field[k] in [
+                            { label: "Desde", value: root.form-from, keys: "Ctrl+Shift+F" },
+                            { label: "A", value: root.form-to, keys: "Ctrl+Shift+T" },
+                        ]: HorizontalLayout {
+                            spacing: 14px;
+                            Text {
+                                width: 104px;
+                                text: field.label;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                font-size: 13px;
+                                color: Theme.dim;
+                            }
+                            pick-box := Rectangle {
+                                height: 32px;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: pick-area.has-hover ? Theme.accent.with-alpha(0.6) : Theme.line;
+                                background: Theme.soft;
+                                pick-area := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.form-pick(k);
+                                    }
+                                }
+                                Text {
+                                    x: 10px;
+                                    width: parent.width - 20px - 16px;
+                                    height: parent.height;
+                                    vertical-alignment: center;
+                                    text: field.value;
+                                    font-size: 14px;
+                                    color: Theme.text;
+                                    overflow: elide;
+                                }
+                                // Flecha hacia abajo, como en un desplegable.
+                                Path {
+                                    x: parent.width - 24px;
+                                    y: (parent.height - 6px) / 2;
+                                    width: 10px;
+                                    height: 6px;
+                                    commands: "M 0 0 L 5 5 L 10 0";
+                                    stroke: Theme.dim;
+                                    stroke-width: 1.5px;
+                                    fill: transparent;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 14px;
+                            VerticalLayout {
+                                width: 104px;
+                                padding-top: 9px;
+                                alignment: start;
+                                Text {
+                                    text: "Traducción";
+                                    horizontal-alignment: right;
+                                    font-size: 13px;
+                                    color: Theme.dim;
+                                }
+                            }
+                            Rectangle {
+                                height: max(104px, form-result-input.preferred-height + 18px);
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: form-result-input.has-focus ? Theme.accent : Theme.line;
+                                background: Theme.soft;
+                                form-result-input := TextInput {
+                                    x: 10px;
+                                    y: 9px;
+                                    width: parent.width - 20px;
+                                    height: parent.height - 18px;
+                                    font-size: 14px;
+                                    color: Theme.text;
+                                    selection-background-color: Theme.accent.with-alpha(0.35);
+                                    single-line: false;
+                                    wrap: word-wrap;
+                                    read-only: true;
+                                    text: root.form-result;
+                                }
+                                if root.form-result == "": Text {
+                                    x: 10px;
+                                    y: 9px;
+                                    width: parent.width - 20px;
+                                    text: root.form-status;
+                                    font-size: 14px;
+                                    color: Theme.faint;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                        if root.form-pron != "": HorizontalLayout {
+                            spacing: 14px;
+                            Text {
+                                width: 104px;
+                                text: "Pronunciación";
+                                horizontal-alignment: right;
+                                font-size: 13px;
+                                color: Theme.dim;
+                            }
+                            Text {
+                                text: root.form-pron;
+                                font-size: 14px;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+                if root.show-form: ThemedScrollbar {
+                    x: parent.width - self.width;
+                    height: parent.height;
+                    content-height: form.content-height;
+                    visible-height: form.height;
+                    content-y <=> form.content-y;
+                }
                 // Barras de desplazamiento con los colores del tema.
-                if !root.emoji-mode && !root.detail-open && !root.show-wheel && !root.show-sheet: ThemedScrollbar {
+                if !root.emoji-mode && !root.detail-open && !root.show-wheel && !root.show-sheet && !root.show-form: ThemedScrollbar {
                     x: parent.width - self.width;
                     height: parent.height;
                     content-height: list.content-height;
@@ -2819,7 +2930,7 @@ export component Launcher inherits Window {
             visible: root.picker && root.category-open;
             x: parent.width - self.width - 14px;
             y: 52px;
-            width: 212px;
+            width: root.category-width;
             // En la Tienda, una línea separa "Instaladas" de las categorías.
             property <bool> store-sep: root.store-mode && cat-filter.text == "" && root.emoji-categories.length > 1;
             height: Math.min(392px, 40px + Math.max(1, root.emoji-categories.length) * 32px + 14px + (self.store-sep ? 17px : 0px));

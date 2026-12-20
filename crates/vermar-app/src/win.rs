@@ -700,8 +700,34 @@ pub fn restore_focus(hwnd: HWND) -> bool {
     unsafe { IsWindow(Some(hwnd)).as_bool() && SetForegroundWindow(hwnd).as_bool() }
 }
 
+/// Simula Ctrl+C en la ventana que tenga el foco (para leer lo
+/// seleccionado). Antes espera a que sueltes las teclas del atajo (si
+/// siguiera apretado Shift, por ejemplo, llegaría Ctrl+Shift+C). Espera:
+/// no llamar desde la interfaz.
+pub fn send_ctrl_c() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_C, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    };
+    let held = || {
+        [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
+            .iter()
+            // SAFETY: solo consulta el estado de una tecla.
+            .any(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000 != 0)
+    };
+    let start = std::time::Instant::now();
+    while held() && start.elapsed() < std::time::Duration::from_millis(1500) {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    send_ctrl_and(VK_C);
+}
+
 /// Simula Ctrl+V en la ventana que tenga el foco.
 pub fn send_ctrl_v() {
+    send_ctrl_and(VK_V);
+}
+
+/// Simula Ctrl + `letter`.
+fn send_ctrl_and(letter: VIRTUAL_KEY) {
     let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -718,8 +744,8 @@ pub fn send_ctrl_v() {
     };
     let inputs = [
         key(VK_CONTROL, false),
-        key(VK_V, false),
-        key(VK_V, true),
+        key(letter, false),
+        key(letter, true),
         key(VK_CONTROL, true),
     ];
     // SAFETY: SendInput solo lee el arreglo que le pasamos.

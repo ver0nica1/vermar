@@ -1,8 +1,8 @@
 //! Configuración inicial (bienvenida): la primera vez que abres Vermar, o
 //! desde el menú de Vermar → "Configuración inicial".
 //!
-//! Cinco pasos: el atajo, la apariencia, qué herramientas quieres, tus
-//! cuentas (Spotify y DeepL, opcionales) y unos consejos para empezar. Todo se
+//! Cinco pasos: el atajo, la apariencia, qué herramientas quieres, tu
+//! cuenta de Spotify (opcional) y unos consejos para empezar. Todo se
 //! aplica al momento y se puede cambiar después en Ajustes.
 //!
 //! Como Ajustes, la ventana se crea al abrirla y se destruye al cerrarla.
@@ -267,23 +267,13 @@ fn refresh(window: &WelcomeWindow) {
     };
     window.set_spotify_status(spotify.into());
     window.set_spotify_done(spotify_done);
-    let deepl_done = crate::secret::load(settings::DEEPL).is_some();
-    window.set_deepl_status(
-        if deepl_done {
-            "Conectado con tu clave"
-        } else {
-            "Traduce al instante con «tr»."
-        }
-        .into(),
-    );
-    window.set_deepl_done(deepl_done);
 }
 
-/// Qué cuentas tiene sentido ofrecer: solo las de herramientas prendidas
-/// (Spotify, y DeepL para el Traductor).
+/// Qué cuentas y consejos tiene sentido ofrecer: solo los de herramientas
+/// prendidas (la cuenta de Spotify y el consejo del Traductor).
 fn set_account_tools(window: &WelcomeWindow, cfg: &config::Config) {
     window.set_spotify_on(tools::is_active(cfg, "spotify"));
-    window.set_deepl_on(tools::is_active(cfg, "translate"));
+    window.set_translate_on(tools::is_active(cfg, "translate"));
 }
 
 fn wire(window: &WelcomeWindow) {
@@ -316,7 +306,6 @@ fn wire(window: &WelcomeWindow) {
     // Las cuentas se conectan en su página de Ajustes (la bienvenida queda
     // abierta detrás y se entera sola cuando quedan conectadas).
     window.on_connect_spotify(|| settings::open_page(settings::spotify_page()));
-    window.on_connect_deepl(|| settings::open_page(tools::page_of("translate")));
     window.on_finish(|| {
         close();
         if let Some(app) = APP.with(|a| a.borrow().clone()) {

@@ -9,16 +9,17 @@ mod config;
 mod emoji;
 mod engine;
 mod hotkey;
+mod hud;
 mod icons;
 mod imgscale;
 mod live;
 mod notes;
 mod ready;
-mod secret;
 mod settings;
 mod store;
 mod theme;
 mod tools;
+mod translate_ui;
 mod tray;
 mod traymenu;
 mod usage;
@@ -69,6 +70,8 @@ struct App {
     spotify_trail: RefCell<Vec<SpotifyStep>>,
     /// La vista de Colores abierta (Organizar colores, Favoritos…).
     colors_view: Cell<Option<vermar_colors::View>>,
+    /// La vista del traductor abierta (Traducir, Traducción rápida o el formulario).
+    translate_view: Cell<Option<vermar_translate::View>>,
     /// Dentro de la Tienda: la barra muestra solo lo que se busca, sin "store ".
     store_view: Cell<bool>,
     /// Dentro de SVG Logos: igual, sin "svgl " en la barra.
@@ -382,8 +385,7 @@ fn main() {
     providers.push(Box::new(vermar_processes::ProcessesProvider::default()));
     let translate_provider = vermar_translate::TranslateProvider::new();
     let translate_control = translate_provider.control();
-    // Con una clave de DeepL guardada (Ajustes), se traduce con DeepL.
-    translate_control.set_deepl_key(secret::load(settings::DEEPL));
+    translate_control.set_options(config.translate.clone());
     providers.push(Box::new(translate_provider));
     boottrace::mark("proveedores: traductor");
     providers.push(Box::new(vermar_editors::EditorsProvider::default()));
@@ -460,6 +462,7 @@ fn main() {
         spotify_view: Cell::new(None),
         spotify_trail: RefCell::new(Vec::new()),
         colors_view: Cell::new(None),
+        translate_view: Cell::new(None),
         store_view: Cell::new(false),
         logos_view: Cell::new(false),
         collapsed: Cell::new(false),
@@ -1257,6 +1260,10 @@ fn wire_callbacks(app: &Rc<App>) {
     let a = app.clone();
     app.ui.on_emoji_category_changed(move |idx| {
         let idx = idx.max(0) as usize;
+        if a.translate_view.get().is_some() {
+            translate_ui::picked(&a, idx);
+            return;
+        }
         a.ui.invoke_scroll_to_top();
         if let Some(view) = a.colors_view.get() {
             view.set_filter(idx);
@@ -1306,7 +1313,9 @@ fn wire_callbacks(app: &Rc<App>) {
 
     let a = app.clone();
     app.ui.on_emoji_category_filter_edited(move |text| {
-        if let Some(view) = a.colors_view.get() {
+        if a.translate_view.get().is_some() {
+            translate_ui::show_filters(&a, &text);
+        } else if let Some(view) = a.colors_view.get() {
             show_colors_filters(&a, view, &text);
         } else if let Some(view) = a.spotify_view.get() {
             show_spotify_filters(&a, view, &text);
@@ -1383,6 +1392,7 @@ fn wire_callbacks(app: &Rc<App>) {
         vermar_colors::View::Organize.set_filter(0);
         set_colors_view(&a, None);
         set_spotify_view(&a, None);
+        translate_ui::set_view(&a, None);
         a.store_view.set(false);
         a.logos_view.set(false);
         store::set_filter(0);
@@ -1400,6 +1410,21 @@ fn wire_callbacks(app: &Rc<App>) {
 
     let a = app.clone();
     app.ui.on_toast_dismiss(move || clear_toast(&a));
+
+    let a = app.clone();
+    app.ui.on_category_closed(move || translate_ui::picker_closed(&a));
+
+    let a = app.clone();
+    app.ui.on_form_edited(move |text| translate_ui::form_edited(&a, &text));
+
+    let a = app.clone();
+    app.ui.on_form_pick(move |which| {
+        let what = match which {
+            0 => vermar_translate::app::PICK_FROM,
+            _ => vermar_translate::app::PICK_TO,
+        };
+        translate_ui::run(&a, what);
+    });
 
     let a = app.clone();
     app.ui.on_media_command(move |cmd| {
@@ -1641,6 +1666,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             app.spotify_trail.borrow_mut().clear();
             vermar_colors::View::Organize.set_filter(0);
             set_colors_view(app, None);
+            translate_ui::set_view(app, None);
             app.store_view.set(false);
             app.logos_view.set(false);
             app.ui.set_query(SharedString::new());
@@ -1649,6 +1675,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
         Ok(Outcome::Paste) => {
             hide(app);
             set_colors_view(app, None);
+            translate_ui::set_view(app, None);
             app.store_view.set(false);
             app.logos_view.set(false);
             app.ui.set_query(SharedString::new());
@@ -1666,6 +1693,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             remember_spotify_view(app, &text);
             set_spotify_view(app, None);
             set_colors_view(app, None);
+            translate_ui::set_view(app, None);
             app.store_view.set(false);
             app.logos_view.set(false);
             app.ui
@@ -1693,6 +1721,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
                 _ => {}
             }
         }
+        Ok(Outcome::App(what)) => translate_ui::run(app, what),
         Ok(Outcome::Confirm(c)) => {
             // Desde un atajo con la ventana oculta: se muestra para preguntar.
             if !*app.visible.borrow() {
@@ -2081,8 +2110,11 @@ fn set_spotify_view(app: &App, view: Option<vermar_media::View>) {
     if app.spotify_view.replace(view) == view {
         return;
     }
-    app.ui
-        .set_spotify_search(view.is_some() || app.colors_view.get().is_some());
+    app.ui.set_spotify_search(
+        view.is_some()
+            || app.colors_view.get().is_some()
+            || app.translate_view.get().is_some(),
+    );
     let Some(view) = view else {
         return;
     };
@@ -2160,8 +2192,11 @@ fn set_colors_view(app: &App, view: Option<vermar_colors::View>) {
     if app.colors_view.replace(view) == view {
         return;
     }
-    app.ui
-        .set_spotify_search(view.is_some() || app.spotify_view.get().is_some());
+    app.ui.set_spotify_search(
+        view.is_some()
+            || app.spotify_view.get().is_some()
+            || app.translate_view.get().is_some(),
+    );
     if view != Some(vermar_colors::View::Wheel) && app.ui.get_show_wheel() {
         app.ui.set_show_wheel(false);
         app.ui.set_wheel(slint::Image::default()); // suelta su memoria
@@ -2443,6 +2478,7 @@ fn update_collapsed(app: &App) {
         && app.ui.get_query().trim().is_empty()
         && app.spotify_view.get().is_none()
         && app.colors_view.get().is_none()
+        && app.translate_view.get().is_none()
         && !app.ui.get_emoji_mode()
         && !app.ui.get_store_mode()
         && !app.ui.get_detail_open();
@@ -2474,6 +2510,7 @@ fn refresh_results_inner(app: &App, text: &str) {
     } else if logos_on
         && app.spotify_view.get().is_none()
         && app.colors_view.get().is_none()
+        && app.translate_view.get().is_none()
         && !app.store_view.get()
         && let Some(rest) = vermar_svgl::filter_of(text.trim_start())
     {
@@ -2488,6 +2525,7 @@ fn refresh_results_inner(app: &App, text: &str) {
     // Ya en una vista, escribir "sp " es parte de lo que se busca.
     if tools::is_active(&app.config.borrow(), "spotify")
         && app.colors_view.get().is_none()
+        && app.translate_view.get().is_none()
         && let Some((view, rest)) = vermar_media::view_of(text.trim_start())
         && (app.spotify_view.get().is_none() || view != vermar_media::View::Now)
     {
@@ -2496,6 +2534,22 @@ fn refresh_results_inner(app: &App, text: &str) {
         app.ui
             .invoke_set_query_text(rest.as_str().into(), rest.len() as i32);
         return refresh_results_inner(app, &rest);
+    }
+    // Las vistas del traductor: `tr ` entra a Traducir y en la barra queda
+    // solo lo que se traduce (el formulario tiene su propio texto).
+    if let Some(view) = app.translate_view.get() {
+        if tools::is_active(&app.config.borrow(), "translate") {
+            return translate_ui::refresh(app, view, text);
+        }
+        translate_ui::set_view(app, None);
+    } else if tools::is_active(&app.config.borrow(), "translate")
+        && app.colors_view.get().is_none()
+        && app.spotify_view.get().is_none()
+        && !app.store_view.get()
+        && let Some((view, rest)) = vermar_translate::view_of(text.trim_start())
+    {
+        let rest = rest.to_string();
+        return translate_ui::enter(app, view, &rest);
     }
     // Las vistas de Colores, igual: `color ` (o un comando) entra y en la
     // barra queda solo lo que se busca.
@@ -2644,28 +2698,17 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
     engine.search(search);
     let results = engine.results();
 
-    // La calculadora, "Ahora suena" (Spotify) y "Traducir" van en una tarjeta
-    // grande arriba (son el resultado 0).
+    // La calculadora y "Ahora suena" (Spotify) van en una tarjeta grande
+    // arriba (son el resultado 0).
     let mode = engine.mode();
     let first_key = results.first().map(|r| r.key.as_str());
     let is_media = first_key == Some(vermar_media::CARD_KEY);
-    let is_translate = mode == Some("translate")
-        && results
-            .first()
-            .is_some_and(|r| r.key != "translate:info" || r.title == "Traduciendo…");
-    let has_card = first_key == Some("calc") || is_media || is_translate;
+    let has_card = first_key == Some("calc") || is_media;
     if let Some(item) = results.first().filter(|_| is_media) {
         app.ui.set_card_kind("media".into());
         app.ui.set_media(media_card(app, item));
     }
-    if let Some(item) = results.first().filter(|_| is_translate) {
-        app.ui.set_card_kind("translate".into());
-        app.ui.set_translate(translate_card(text, item));
-    }
-    if let Some(calc) = results
-        .first()
-        .filter(|_| has_card && !is_media && !is_translate)
-    {
+    if let Some(calc) = results.first().filter(|_| has_card && !is_media) {
         app.ui.set_card_kind("calc".into());
         let currency = calc.kind == "Monedas";
         // "2,5*4" se muestra como "2,5 × 4".
@@ -2968,43 +3011,6 @@ fn calc_parts(text: &str) -> Vec<CalcPart> {
         }
     }
     parts
-}
-
-/// Tarjeta dividida de traducción (`tr `), estilo Apple/Raycast.
-fn translate_card(raw_query: &str, item: &vermar_core::ResultItem) -> TranslateCard {
-    let filter = vermar_core::strip_prefix(raw_query.trim_start(), "traducir")
-        .or_else(|| vermar_core::strip_prefix(raw_query.trim_start(), vermar_translate::PREFIX))
-        .unwrap_or("");
-    let req = vermar_translate::parse(filter);
-    let pending = item.key == "translate:info";
-    if pending {
-        let target = req
-            .target
-            .as_deref()
-            .map(vermar_translate::language_name)
-            .unwrap_or_else(|| "Automático".into());
-        return TranslateCard {
-            source_text: req.text.into(),
-            source_lang: "Detectando…".into(),
-            translated_text: SharedString::new(),
-            target_lang: target.into(),
-            pending: true,
-            action: SharedString::new(),
-        };
-    }
-    let (from_lang, to_lang) = item
-        .subtitle
-        .split_once(" → ")
-        .map(|(a, b)| (a.to_string(), b.to_string()))
-        .unwrap_or_else(|| ("Original".into(), "Traducción".into()));
-    TranslateCard {
-        source_text: req.text.into(),
-        source_lang: from_lang.into(),
-        translated_text: item.title.as_str().into(),
-        target_lang: to_lang.into(),
-        pending: false,
-        action: engine::label_of(item).into(),
-    }
 }
 
 /// La tarjeta "Ahora suena" a partir del resultado de Spotify y lo último leído.

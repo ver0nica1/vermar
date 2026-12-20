@@ -387,14 +387,12 @@ export component WelcomeWindow inherits Window {
     // 0 = seguir a Windows, 1 = claro, 2 = oscuro.
     in-out property <int> appearance: 0;
     in property <[ToolNav]> tools;
-    // ¿Están instaladas Spotify y el Traductor (DeepL)? Si no, su cuenta no se
-    // ofrece; si ninguna lo está, el paso de Cuentas se salta.
+    // ¿Está instalado Spotify? Si no, su cuenta no se ofrece y el paso de
+    // Cuentas se salta. Con el Traductor sale su consejo al final.
     in property <bool> spotify-on;
-    in property <bool> deepl-on;
+    in property <bool> translate-on;
     in property <string> spotify-status;
     in property <bool> spotify-done;
-    in property <string> deepl-status;
-    in property <bool> deepl-done;
     in-out property <int> step: 0;
     // Animación continua a 60 fps impulsada desde welcome.rs:
     // logo-zoom (0 = pantalla completa → 1 = 84 px en su sitio), hero-logo (con destello diagonal),
@@ -410,10 +408,9 @@ export component WelcomeWindow inherits Window {
     callback set-appearance(int);
     callback set-tool(string, bool);
     callback connect-spotify();
-    callback connect-deepl();
     callback finish();
 
-    property <bool> has-accounts: root.spotify-on || root.deepl-on;
+    property <bool> has-accounts: root.spotify-on;
     // Índice del último paso ("Todo listo").
     property <int> last-step: 4;
     // Puntos de progreso: sin cuentas que conectar hay un paso menos.
@@ -702,16 +699,6 @@ export component WelcomeWindow inherits Window {
                                 root.connect-spotify();
                             }
                         }
-                        if root.deepl-on: AccountRow {
-                            glyph: "translate";
-                            title: "DeepL";
-                            status: root.deepl-status;
-                            done: root.deepl-done;
-                            action: root.deepl-done ? "Ver" : "Conectar";
-                            clicked => {
-                                root.connect-deepl();
-                            }
-                        }
                     }
                 }
             }
@@ -780,7 +767,7 @@ export component WelcomeWindow inherits Window {
                                 key: "sp";
                                 text: "Control de Spotify";
                             }
-                            if root.deepl-on: TipRow {
+                            if root.translate-on: TipRow {
                                 key: "tr";
                                 text: "Traductor rápido";
                             }
@@ -827,11 +814,11 @@ export component WelcomeWindow inherits Window {
                     }
                     if root.step < root.last-step: WButton {
                         y: (parent.height - self.height) / 2;
-                        text: root.step == 3 && !(root.spotify-on && root.spotify-done) && !(root.deepl-on && root.deepl-done)
+                        text: root.step == 3 && !(root.spotify-on && root.spotify-done)
                             ? "Omitir" : "Continuar";
                         primary: true;
                         clicked => {
-                            // Sin Spotify ni Traductor no hay cuentas que conectar.
+                            // Sin Spotify no hay cuentas que conectar.
                             root.step = root.step == 2 && !root.has-accounts ? root.last-step : root.step + 1;
                         }
                     }

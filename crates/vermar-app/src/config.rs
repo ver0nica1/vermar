@@ -202,6 +202,8 @@ pub struct Config {
     pub windows: WindowsConfig,
     /// Colores (`[colors]`): el formato en que se copian, qué hace Enter…
     pub colors: vermar_colors::Options,
+    /// Traducir (`[translate]`): idiomas, conjuntos, qué hace Enter…
+    pub translate: vermar_translate::Options,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -523,6 +525,26 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
         windows: WindowsConfig,
         #[serde(default)]
         colors: RawColors,
+        #[serde(default)]
+        translate: RawTranslate,
+    }
+    /// `[translate]` tal como está escrito (un idioma desconocido: el de fábrica).
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct RawTranslate {
+        from: String,
+        lang1: String,
+        lang2: String,
+        /// "copy" (por defecto) o "paste".
+        primary_action: String,
+        autofill: Option<bool>,
+        cross_last: bool,
+        proxy: String,
+        /// `["auto>en", "es>fr,de"]`.
+        sets: Vec<String>,
+        selected: String,
+        quick_from: String,
+        quick_to: Vec<String>,
     }
     /// `[colors]` tal como está escrito (un formato desconocido es HEX).
     #[derive(Deserialize, Default)]
@@ -555,6 +577,21 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
             .map_or(default, |(known, _)| known)
     };
     let spotify = vermar_media::Options::default();
+    let translate = vermar_translate::Options::default();
+    // Un idioma de los de Google (o "auto" si se permite); si no, `default`.
+    let language = |code: &str, auto: bool, default: &str| -> String {
+        let code = code.trim();
+        if auto && code == vermar_translate::AUTO {
+            return code.to_string();
+        }
+        vermar_translate::resolve_language(code).map_or(default.to_string(), str::to_string)
+    };
+    let quick_to: Vec<String> = raw
+        .translate
+        .quick_to
+        .iter()
+        .filter_map(|c| vermar_translate::resolve_language(c).map(str::to_string))
+        .collect();
     let web_search = match raw.web_search {
         Some(engines) => engines,
         None if text != DEFAULT_CONFIG => parse(DEFAULT_CONFIG)?.web_search.into_iter().collect(),
@@ -613,6 +650,32 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
                 .names_per_group
                 .unwrap_or(vermar_colors::Options::default().names_per_group),
         },
+        translate: vermar_translate::Options {
+            from: language(&raw.translate.from, true, &translate.from),
+            lang1: language(&raw.translate.lang1, false, &translate.lang1),
+            lang2: language(&raw.translate.lang2, false, &translate.lang2),
+            paste_first: raw
+                .translate
+                .primary_action
+                .trim()
+                .eq_ignore_ascii_case("paste"),
+            autofill: raw.translate.autofill.unwrap_or(translate.autofill),
+            cross_last: raw.translate.cross_last,
+            proxy: raw.translate.proxy.trim().to_string(),
+            sets: raw
+                .translate
+                .sets
+                .iter()
+                .filter_map(|s| vermar_translate::LangSet::from_config(s))
+                .collect(),
+            selected: vermar_translate::LangSet::from_config(&raw.translate.selected),
+            quick_from: language(&raw.translate.quick_from, true, &translate.quick_from),
+            quick_to: if quick_to.is_empty() {
+                translate.quick_to.clone()
+            } else {
+                quick_to
+            },
+        },
     })
 }
 
@@ -630,6 +693,21 @@ mod tests {
         assert_eq!(cfg.theme, Theme::System);
         assert_eq!(cfg.ui_size, UiSize::Medium);
         assert!(cfg.files.ignore.iter().any(|i| i == "node_modules"));
+    }
+
+    #[test]
+    fn opciones_del_traductor() {
+        assert_eq!(parse("").unwrap().translate, vermar_translate::Options::default());
+        let text = "[translate]\nfrom = \"es\"\nlang1 = \"francés\"\nlang2 = \"zz\"\n\
+                    primary_action = \"paste\"\nautofill = false\n\
+                    sets = [\"auto>en,es\", \"es>xx\"]\nselected = \"es>de\"\n\
+                    quick_to = [\"ja\", \"nada\"]";
+        let t = parse(text).unwrap().translate;
+        assert_eq!((t.from.as_str(), t.lang1.as_str(), t.lang2.as_str()), ("es", "fr", "es"));
+        assert!(t.paste_first && !t.autofill);
+        assert_eq!(t.sets.len(), 1, "el conjunto con un idioma que no existe se salta");
+        assert_eq!(t.selected.unwrap().to, ["de"]);
+        assert_eq!(t.quick_to, ["ja"]);
     }
 
     #[test]

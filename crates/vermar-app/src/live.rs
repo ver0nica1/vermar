@@ -118,6 +118,9 @@ pub fn apply(app: &App, new: Config) {
         apply_windows(&new.windows);
     }
     vermar_media::set_options(new.spotify.options);
+    if new.translate != old.translate {
+        app.translate.set_options(new.translate.clone());
+    }
     if new.colors != old.colors {
         app.picker.set_options(new.colors);
     }

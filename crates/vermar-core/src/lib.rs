@@ -301,6 +301,9 @@ pub enum Outcome {
     /// Reemplazar el texto de la barra de búsqueda (p. ej. el comando
     /// "Historial del portapapeles" escribe `cb `).
     SetQuery(String),
+    /// Algo que hace la app y no el proveedor, por su nombre (p. ej. leer lo
+    /// seleccionado en la ventana de antes, o abrir un formulario).
+    App(&'static str),
     /// Preguntar antes de seguir con un diálogo en medio de la ventana (como
     /// "Apagar" en Raycast). Si se acepta, se llama a
     /// [`Provider::run_confirmed`] con el mismo resultado y acción.
