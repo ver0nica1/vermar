@@ -14,4 +14,4 @@ vermar-clipboard.workspace = true
 version = "0.62"
 # MultiByteToWideChar/GetOEMCP: leer lo que imprimen cmd y PowerShell 5 en la
 # página de códigos de la consola (no en UTF-8).
-features = ["Win32_Globalization"]
+features = ["Win32_Globalization", "Win32_System_Threading"]

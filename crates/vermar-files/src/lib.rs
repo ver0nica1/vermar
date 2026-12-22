@@ -93,6 +93,18 @@ impl FilesControl {
         }
     }
 
+    /// El primer índice, cuando Vermar ya está listo (si está activado y no
+    /// se hizo ya).
+    pub fn start_indexing(&self) {
+        let pending = {
+            let state = lock(&self.state);
+            state.settings.enabled && !state.building && state.built_at.is_none()
+        };
+        if pending {
+            rebuild(&self.state);
+        }
+    }
+
     /// Rehace el índice en un hilo aparte.
     pub fn rebuild(&self) {
         rebuild(&self.state);
@@ -150,17 +162,15 @@ fn default_roots() -> Vec<PathBuf> {
 /// Rehace el índice en un hilo aparte. Si ya se está haciendo, lo repite al
 /// terminar (para que tome la configuración nueva).
 fn rebuild(state: &Arc<Mutex<State>>) {
-    let (roots, ignore, max) = {
+    let (extra, ignore, max) = {
         let mut s = lock(state);
         if s.building {
             s.again = true;
             return;
         }
         s.building = true;
-        let mut roots = default_roots();
-        roots.extend(s.settings.extra.iter().filter(|p| p.is_dir()).cloned());
         (
-            dedupe_roots(roots),
+            s.settings.extra.clone(),
             s.settings.ignore.clone(),
             s.settings.max_files,
         )
@@ -178,7 +188,9 @@ fn rebuild(state: &Arc<Mutex<State>>) {
                 };
                 let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
             }
-            let index = Index::build(&roots, &ignore, max);
+            let mut roots = default_roots();
+            roots.extend(extra.into_iter().filter(|p| p.is_dir()));
+            let index = Index::build(&dedupe_roots(roots), &ignore, max);
             let again = {
                 let mut s = lock(&shared);
                 s.index = Arc::new(index);
@@ -199,10 +211,9 @@ pub struct FilesProvider {
 }
 
 impl FilesProvider {
-    /// Empieza a indexar las carpetas personales más las de `settings`.
+    /// Todavía no indexa nada: eso empieza con [`FilesControl::start_indexing`].
     pub fn start(settings: FilesSettings) -> Self {
-        let enabled = settings.enabled;
-        let provider = Self {
+        Self {
             state: Arc::new(Mutex::new(State {
                 index: Arc::new(Index::default()),
                 building: false,
@@ -212,11 +223,7 @@ impl FilesProvider {
             })),
             home: std::env::var_os("USERPROFILE").map(PathBuf::from),
             fuzzy: Fuzzy::new(),
-        };
-        if enabled {
-            rebuild(&provider.state);
         }
-        provider
     }
 
     /// Control para la ventana de ajustes.
@@ -363,10 +370,18 @@ impl Provider for FilesProvider {
             return;
         };
 
-        let (index, building) = {
+        let (index, building, should_start) = {
             let state = lock(&self.state);
-            (state.index.clone(), state.building)
+            let pending = state.settings.enabled && !state.building && state.built_at.is_none();
+            (
+                state.index.clone(),
+                state.building || state.built_at.is_none(),
+                pending,
+            )
         };
+        if should_start {
+            rebuild(&self.state);
+        }
         if index.is_empty() {
             let title = if building {
                 "Indexando archivos…".to_string()
@@ -413,19 +428,26 @@ impl Provider for FilesProvider {
         }
     }
 
-    /// Un archivo o carpeta abierto antes (para "Sugerencias"), si sigue existiendo.
+    /// Un archivo o carpeta abierto antes (para "Sugerencias"), sin tocar el
+    /// disco desde el hilo de la interfaz.
     fn resolve(&mut self, key: &str) -> Option<ResultItem> {
         if key == "files:open" {
             return Some(open_item().subtitle("Archivos"));
         }
         let path = key.strip_prefix("file:")?;
-        let meta = std::fs::metadata(path).ok()?;
-        let stored = if meta.is_dir() {
-            format!("{path}\\")
-        } else {
-            path.to_string()
+        let (index, built) = {
+            let state = lock(&self.state);
+            (state.index.clone(), state.built_at.is_some())
         };
-        Some(self.file_item(&stored))
+        if let Some(found) = index.find_path(path) {
+            return Some(self.file_item(found));
+        }
+        if built {
+            return None;
+        }
+        // Mientras el índice se construye en segundo plano, devolvemos la ruta
+        // guardada sin bloquear la apertura con `std::fs::metadata`.
+        Some(self.file_item(path))
     }
 
     fn run_custom(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {

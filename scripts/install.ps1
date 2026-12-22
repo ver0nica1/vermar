@@ -81,9 +81,21 @@ Set-ItemProperty -Path $uninstallKey -Name EstimatedSize -Value $sizeKb -Type DW
 
 if ($NoAutostart) {
     Remove-ItemProperty -Path $runKey -Name "Vermar" -ErrorAction SilentlyContinue
+    schtasks /delete /tn "\Vermar\Iniciar Vermar al iniciar sesión" /f 2>$null | Out-Null
 } else {
-    Set-ItemProperty -Path $runKey -Name "Vermar" -Value "`"$target`""
-    "Arrancará al iniciar sesión (se cambia desde el ícono de la bandeja)"
+    # Si la tarea del Programador de tareas ya existe (la rápida), no volver a
+    # crear la entrada lenta de Run; Vermar mantiene la tarea al día al abrir.
+    $hasTask = $false
+    try {
+        schtasks /query /tn "\Vermar\Iniciar Vermar al iniciar sesión" 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { $hasTask = $true }
+    } catch {}
+    if (-not $hasTask) {
+        Set-ItemProperty -Path $runKey -Name "Vermar" -Value "`"$target`""
+    } else {
+        Remove-ItemProperty -Path $runKey -Name "Vermar" -ErrorAction SilentlyContinue
+    }
+    "Arrancará al iniciar sesión (se cambia desde Ajustes)"
 }
 
 if (-not $NoStart) {

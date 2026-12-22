@@ -50,6 +50,38 @@ pub fn now() -> u64 {
 }
 
 impl History {
+    pub fn empty(dir: Option<PathBuf>, max_items: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            next_id: 0,
+            dir,
+            max_items: max_items.max(1),
+        }
+    }
+
+    /// Combina el historial leído del disco con lo que se haya podido copiar
+    /// durante los primeros milisegundos del arranque.
+    pub fn merge_loaded(&mut self, loaded: History) {
+        if self.entries.is_empty() {
+            self.entries = loaded.entries;
+            self.next_id = loaded.next_id;
+            self.trim();
+            return;
+        }
+        let offset = loaded.next_id;
+        for entry in &mut self.entries {
+            entry.id += offset;
+        }
+        self.next_id += offset;
+        for entry in loaded.entries {
+            if !self.entries.iter().any(|e| e.data == entry.data) {
+                self.entries.push(entry);
+            }
+        }
+        self.trim();
+        self.save();
+    }
+
     pub fn load(dir: Option<PathBuf>, max_items: usize) -> Self {
         let saved: Saved = dir
             .as_ref()

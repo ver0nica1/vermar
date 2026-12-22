@@ -271,6 +271,8 @@ struct Inner {
     agent: ureq::Agent,
     /// Logos fijados (por id), en el orden en que se fijaron.
     pinned: Mutex<Vec<u64>>,
+    pinned_loaded: AtomicBool,
+    workers_started: AtomicBool,
     /// Llegó algo nuevo (catálogo o un logo): el launcher redibuja.
     changed: AtomicBool,
     dark: AtomicBool,
@@ -284,7 +286,36 @@ impl Inner {
         m.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn ask_catalog(&self) {
+    fn ensure_workers(self: &Arc<Self>) {
+        if !self.workers_started.swap(true, Ordering::AcqRel) {
+            for i in 0..DOWNLOADERS {
+                let inner = self.clone();
+                let _ = std::thread::Builder::new()
+                    .name(format!("svgl-{i}"))
+                    .spawn(move || work(inner));
+            }
+        }
+    }
+
+    fn ensure_pinned(&self) {
+        if self.pinned_loaded.load(Ordering::Acquire)
+            || self.pinned_loaded.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        if let Some(file) = &self.pinned_file
+            && let Ok(text) = std::fs::read_to_string(file)
+        {
+            let loaded: Vec<u64> = text.lines().filter_map(|l| l.trim().parse().ok()).collect();
+            let mut pinned = Self::lock(&self.pinned);
+            if pinned.is_empty() {
+                *pinned = loaded;
+            }
+        }
+    }
+
+    fn ask_catalog(self: &Arc<Self>) {
+        self.ensure_workers();
         Self::lock(&self.queue).catalog = true;
         self.more.notify_one();
     }
@@ -363,6 +394,7 @@ impl SvglControl {
     /// no hay o tiene más de 7 días. Devuelve en qué estado quedó.
     pub fn ensure_catalog(&self) -> Catalog {
         let inner = &self.inner;
+        inner.ensure_pinned();
         let mut state = Inner::lock(&inner.catalog);
         if let Catalog::Failed(_) = *state {
             // Reintentar cuando se vuelve a entrar.
@@ -414,6 +446,7 @@ impl SvglControl {
     /// `svgl `), el filtro elegido y los ids usados hace poco.
     pub fn sections(&self, text: &str, filter: &LogoFilter, recent: &[u64]) -> Vec<LogoSection> {
         let inner = &self.inner;
+        inner.ensure_pinned();
         let dark = inner.dark.load(Ordering::SeqCst);
         let logos = Inner::lock(&inner.logos).clone();
         let pinned = Inner::lock(&inner.pinned).clone();
@@ -505,12 +538,14 @@ impl SvglControl {
         if cell.path.as_ref().is_some_and(|p| !p.exists())
             && Inner::lock(&inner.queue).want(&cell.url, Instant::now())
         {
+            inner.ensure_workers();
             inner.more.notify_one();
         }
     }
 
     /// Las acciones de un logo (Ctrl+K), con su texto.
     pub fn actions(&self, id: u64) -> Vec<(String, LogoAction)> {
+        self.inner.ensure_pinned();
         let Some(logo) = self.inner.find(id) else {
             return Vec::new();
         };
@@ -562,6 +597,7 @@ impl SvglControl {
                 Ok(Done::Copied)
             }
             LogoAction::TogglePin => {
+                inner.ensure_pinned();
                 let mut pinned = Inner::lock(&inner.pinned);
                 let message = if let Some(pos) = pinned.iter().position(|p| *p == id) {
                     pinned.remove(pos);
@@ -693,30 +729,21 @@ impl SvglProvider {
     /// `cache`: carpeta de caché de Vermar (`%LOCALAPPDATA%\vermar`).
     pub fn new(cache: Option<PathBuf>) -> Self {
         let pinned_file = cache.as_ref().map(|c| c.join("svgl-pinned.txt"));
-        let pinned = pinned_file
-            .as_ref()
-            .and_then(|f| std::fs::read_to_string(f).ok())
-            .map(|t| t.lines().filter_map(|l| l.trim().parse().ok()).collect())
-            .unwrap_or_default();
         let inner = Arc::new(Inner {
             logos: Mutex::new(Vec::new()),
             catalog: Mutex::new(Catalog::Missing),
             queue: Mutex::new(Queue::default()),
             more: Condvar::new(),
             agent: new_agent(),
-            pinned: Mutex::new(pinned),
+            pinned: Mutex::new(Vec::new()),
+            pinned_loaded: AtomicBool::new(pinned_file.is_none()),
+            workers_started: AtomicBool::new(false),
             changed: AtomicBool::new(false),
             dark: AtomicBool::new(true),
             dir: cache.as_ref().map(|c| c.join("svgl")),
             catalog_file: cache.as_ref().map(|c| c.join("svgl.json")),
             pinned_file,
         });
-        for i in 0..DOWNLOADERS {
-            let inner = inner.clone();
-            let _ = std::thread::Builder::new()
-                .name(format!("svgl-{i}"))
-                .spawn(move || work(inner));
-        }
         Self { inner }
     }
 

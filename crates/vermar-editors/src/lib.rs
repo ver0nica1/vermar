@@ -254,21 +254,34 @@ fn display_parent(path: &str, home: Option<&str>) -> String {
 
 pub struct EditorsProvider {
     editors: Vec<Editor>,
+    /// ¿Ya buscamos qué editores hay instalados?
+    editors_ready: bool,
     projects: Vec<Project>,
     /// Cuándo llegó la lista que tenemos (`None`: todavía ninguna).
     scanned: Option<Instant>,
     /// Hay que releerla aunque sea reciente (se abrió el launcher o un proyecto).
     stale: bool,
-    /// Lectura en curso en otro hilo.
-    pending: Option<Receiver<Vec<Project>>>,
+    /// Lectura en curso en otro hilo: `(editores, proyectos)`.
+    pending: Option<Receiver<(Vec<Editor>, Vec<Project>)>>,
     home: Option<String>,
     fuzzy: Fuzzy,
+}
+
+fn lower_bg_priority() {
+    // SAFETY: solo baja la prioridad de CPU y disco de este mismo hilo.
+    unsafe {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+        };
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
 }
 
 impl Default for EditorsProvider {
     fn default() -> Self {
         let mut provider = Self {
             editors: installed(),
+            editors_ready: true,
             projects: Vec::new(),
             scanned: None,
             stale: false,
@@ -276,7 +289,7 @@ impl Default for EditorsProvider {
             home: std::env::var("USERPROFILE").ok(),
             fuzzy: Fuzzy::new(),
         };
-        // Se lee desde ya, en otro hilo: así está lista para la primera búsqueda.
+        // Se lee desde ya, en otro hilo de baja prioridad.
         if !provider.editors.is_empty() {
             provider.start_scan();
         }
@@ -285,18 +298,50 @@ impl Default for EditorsProvider {
 }
 
 impl EditorsProvider {
+    /// Arranca sin tocar el disco en el hilo principal: detecta los editores
+    /// instalados y lee sus proyectos en un hilo de baja prioridad.
+    pub fn new_async() -> Self {
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("projects-init".into())
+            .spawn(move || {
+                lower_bg_priority();
+                let editors = installed();
+                let projects = if editors.is_empty() {
+                    Vec::new()
+                } else {
+                    scan(&editors)
+                };
+                let _ = tx.send((editors, projects));
+            });
+        match spawned {
+            Ok(_) => Self {
+                editors: Vec::new(),
+                editors_ready: false,
+                projects: Vec::new(),
+                scanned: None,
+                stale: false,
+                pending: Some(rx),
+                home: std::env::var("USERPROFILE").ok(),
+                fuzzy: Fuzzy::new(),
+            },
+            Err(_) => Self::default(),
+        }
+    }
+
     /// Deja la lista al día sin trabar la interfaz: leer cientos de carpetas
     /// de `workspaceStorage` puede tardar (al encender el PC, casi medio
     /// segundo), así que se relee en otro hilo y mientras tanto se usa la que
-    /// había. Solo si todavía no hay ninguna lista se espera a que llegue.
+    /// había (o ninguna). Nunca se espera: antes, si la primera lista no había
+    /// llegado, la interfaz se quedaba pegada al escribir la segunda letra.
     fn refresh(&mut self) {
-        self.receive(false);
-        let old = self.stale || self.scanned.is_none_or(|t| t.elapsed() >= FRESH_FOR);
-        if old && self.pending.is_none() {
-            self.start_scan();
+        self.receive();
+        if !self.editors_ready {
+            return;
         }
-        if self.scanned.is_none() {
-            self.receive(true);
+        let old = self.stale || self.scanned.is_none_or(|t| t.elapsed() >= FRESH_FOR);
+        if old && self.pending.is_none() && !self.editors.is_empty() {
+            self.start_scan();
         }
     }
 
@@ -307,7 +352,9 @@ impl EditorsProvider {
         let spawned = std::thread::Builder::new()
             .name("projects".into())
             .spawn(move || {
-                let _ = tx.send(scan(&editors));
+                lower_bg_priority();
+                let projects = scan(&editors);
+                let _ = tx.send((editors, projects));
             });
         match spawned {
             Ok(_) => self.pending = Some(rx),
@@ -319,21 +366,21 @@ impl EditorsProvider {
         }
     }
 
-    /// Toma la lista leída en otro hilo, si ya llegó (con `wait`, la espera).
-    fn receive(&mut self, wait: bool) {
+    /// Toma la lista leída en otro hilo, si ya llegó.
+    fn receive(&mut self) {
         let Some(rx) = &self.pending else {
             return;
         };
-        let projects = if wait {
-            rx.recv().ok()
-        } else {
-            match rx.try_recv() {
-                Err(TryRecvError::Empty) => return,
-                result => result.ok(),
-            }
+        let received = match rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            result => result.ok(),
         };
         self.pending = None;
-        if let Some(projects) = projects {
+        if let Some((editors, projects)) = received {
+            if !self.editors_ready {
+                self.editors = editors;
+                self.editors_ready = true;
+            }
             self.projects = projects;
             self.scanned = Some(Instant::now());
         }
@@ -422,11 +469,12 @@ impl Provider for EditorsProvider {
     }
 
     fn claims(&self, raw: &str) -> bool {
-        !self.editors.is_empty() && filter_of(raw).is_some()
+        (!self.editors_ready || !self.editors.is_empty()) && filter_of(raw).is_some()
     }
 
     fn query(&mut self, query: &mut Query, out: &mut Vec<ResultItem>) {
-        if self.editors.is_empty() {
+        self.receive();
+        if self.editors_ready && self.editors.is_empty() {
             return;
         }
         let Some(filter) = filter_of(query.raw) else {
@@ -460,6 +508,13 @@ impl Provider for EditorsProvider {
             return;
         };
         self.refresh();
+        if self.scanned.is_none() {
+            out.push(Self::info(
+                "Leyendo tus proyectos…",
+                "Vuelve a escribir en unos segundos",
+            ));
+            return;
+        }
         if self.projects.is_empty() {
             out.push(Self::info(
                 "No hay proyectos recientes",
@@ -486,15 +541,18 @@ impl Provider for EditorsProvider {
     }
 
     fn commands(&mut self, out: &mut Vec<ResultItem>) {
-        if !self.editors.is_empty() {
+        self.receive();
+        if !self.editors_ready || !self.editors.is_empty() {
             out.push(open_item().subtitle("Editores"));
         }
     }
 
     /// Un proyecto abierto antes (para "Sugerencias"), si sigue existiendo.
     fn resolve(&mut self, key: &str) -> Option<ResultItem> {
+        self.receive();
         if key == "projects:open" {
-            return (!self.editors.is_empty()).then(|| open_item().subtitle("Editores"));
+            return (!self.editors_ready || !self.editors.is_empty())
+                .then(|| open_item().subtitle("Editores"));
         }
         let project = self.find(key)?;
         Some(self.item(&project))
@@ -523,6 +581,7 @@ impl Provider for EditorsProvider {
     }
 
     fn on_show(&mut self) {
+        self.receive();
         // Al abrir el launcher, que se relea (pudiste abrir proyectos nuevos).
         // Empieza ya, en otro hilo: para cuando escribas, suele estar lista.
         if self
@@ -531,7 +590,7 @@ impl Provider for EditorsProvider {
         {
             self.stale = true;
         }
-        if self.stale && self.pending.is_none() && !self.editors.is_empty() {
+        if self.editors_ready && self.stale && self.pending.is_none() && !self.editors.is_empty() {
             self.start_scan();
         }
     }
@@ -540,6 +599,40 @@ impl Provider for EditorsProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Si la espera volviera, esta prueba se quedaría pegada para siempre:
+    /// `_tx` sigue viva y nunca manda la lista.
+    #[test]
+    fn escribir_no_espera_a_la_primera_lectura() {
+        let (_tx, rx) = mpsc::channel();
+        let mut provider = EditorsProvider {
+            editors: vec![Editor {
+                id: 0,
+                name: "VS Code",
+                exe: PathBuf::new(),
+                storage: PathBuf::new(),
+            }],
+            editors_ready: true,
+            projects: Vec::new(),
+            scanned: None,
+            stale: false,
+            pending: Some(rx),
+            home: None,
+            fuzzy: Fuzzy::new(),
+        };
+        let mut fuzzy = Fuzzy::new();
+        fuzzy.set_query("ch");
+        let mut out = Vec::new();
+        provider.query(
+            &mut Query {
+                text: "ch",
+                raw: "ch",
+                fuzzy: &mut fuzzy,
+            },
+            &mut out,
+        );
+        assert!(provider.pending.is_some());
+    }
 
     #[test]
     fn convierte_la_direccion_en_ruta() {

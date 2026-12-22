@@ -1,15 +1,10 @@
 //! Los íconos de los comandos, como los de Raycast: un cuadrado azul con la
-//! "pantalla" y, en blanco, la parte que ocupará la ventana. Se dibujan como
-//! SVG al arrancar (en la caché de Vermar) a partir de la zona de cada
-//! comando, así no hay que mantener 46 archivos a mano.
-
-use std::path::{Path, PathBuf};
+//! "pantalla" y, en blanco, la parte que ocupará la ventana. Se arman en
+//! memoria como SVG a partir de la zona de cada comando, sin escribir 46
+//! archivos en disco al arrancar.
 
 use crate::Op;
 use crate::layout::Region;
-
-/// Sube cuando cambie el dibujo (los viejos se ignoran).
-const VERSION: u32 = 1;
 
 /// La "pantalla" dentro del ícono de 64×64.
 const SX: f32 = 12.0;
@@ -17,25 +12,7 @@ const SY: f32 = 15.0;
 const SW: f32 = 40.0;
 const SH: f32 = 34.0;
 
-/// Ruta del ícono del comando `id` en `dir`.
-pub fn path(dir: &Path, id: &str) -> PathBuf {
-    dir.join(format!("v{VERSION}-{id}.svg"))
-}
-
-/// Escribe los íconos que falten.
-pub fn ensure(dir: &Path, commands: &[(&str, Op)]) {
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    for (id, op) in commands {
-        let file = path(dir, id);
-        if !file.exists() {
-            let _ = std::fs::write(file, svg(*op));
-        }
-    }
-}
-
-fn svg(op: Op) -> String {
+pub(crate) fn svg(op: Op) -> String {
     let body = match op {
         Op::Region(r) | Op::Half(_, r) => fill(r),
         Op::Maximize => fill(Region(0.0, 0.0, 1.0, 1.0)),

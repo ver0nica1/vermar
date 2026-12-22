@@ -98,6 +98,10 @@ impl ItemsModel {
     }
 
     fn icon_ready(&self, key: &str) {
+        if key.is_empty() {
+            self.notify.reset();
+            return;
+        }
         let changed: Vec<usize> = self
             .rows
             .borrow()
@@ -646,6 +650,7 @@ fn apply_scale(window: &Settings, flash: bool) {
 
 /// Abre la ventana (o la trae al frente si ya está abierta).
 pub fn open() {
+    theme::invalidate_cache();
     let existing = WINDOW.with(|w| w.borrow().as_ref().map(|s| s.clone_strong()));
     if let Some(window) = existing {
         let _ = window.show();
@@ -780,7 +785,7 @@ pub fn refresh() {
     let cfg = app.config.borrow().clone();
     window.set_start_at_login(
         cfg.start_at_login
-            .unwrap_or_else(crate::autostart::is_enabled),
+            .unwrap_or_else(crate::autostart::cached_enabled),
     );
     window.set_tray_icon(cfg.tray_icon);
     // El atajo que de verdad está activo (no solo lo que dice el archivo).

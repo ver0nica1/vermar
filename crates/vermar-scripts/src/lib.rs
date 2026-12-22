@@ -14,9 +14,11 @@ mod script;
 
 use std::io::ErrorKind;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use vermar_core::{Action, Icon, Outcome, Provider, Query, ResultItem, score};
 use windows::Win32::Globalization::{GetOEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
@@ -73,33 +75,92 @@ pause
 
 pub struct ScriptsProvider {
     dir: PathBuf,
-    scripts: Vec<Script>,
+    scripts: Arc<Mutex<Vec<Script>>>,
+    scanning: Arc<AtomicBool>,
+    last_scan: Arc<Mutex<Option<Instant>>>,
     notify: Notify,
     /// Argumento escrito en la última búsqueda (`nota comprar pan` → `comprar pan`).
     args: String,
 }
 
+fn ensure_examples(dir: &Path) {
+    if !dir.exists() && std::fs::create_dir_all(dir).is_ok() {
+        for (name, body) in EXAMPLES {
+            // Con BOM: PowerShell 5 lee así las tildes de los .ps1.
+            let bytes = if name.ends_with(".ps1") {
+                [b"\xEF\xBB\xBF".as_slice(), body.as_bytes()].concat()
+            } else {
+                body.replace('\n', "\r\n").into_bytes()
+            };
+            let _ = std::fs::write(dir.join(name), bytes);
+        }
+    }
+}
+
 impl ScriptsProvider {
     /// Lee los scripts de `dir`. Si la carpeta no existe, la crea con ejemplos.
     pub fn new(dir: PathBuf, notify: Notify) -> Self {
-        if !dir.exists() && std::fs::create_dir_all(&dir).is_ok() {
-            for (name, body) in EXAMPLES {
-                // Con BOM: PowerShell 5 lee así las tildes de los .ps1.
-                let bytes = if name.ends_with(".ps1") {
-                    [b"\xEF\xBB\xBF".as_slice(), body.as_bytes()].concat()
-                } else {
-                    body.replace('\n', "\r\n").into_bytes()
-                };
-                let _ = std::fs::write(dir.join(name), bytes);
-            }
-        }
+        ensure_examples(&dir);
         let scripts = script::scan(&dir);
         Self {
             dir,
-            scripts,
+            scripts: Arc::new(Mutex::new(scripts)),
+            scanning: Arc::new(AtomicBool::new(false)),
+            last_scan: Arc::new(Mutex::new(Some(Instant::now()))),
             notify,
             args: String::new(),
         }
+    }
+
+    /// Igual que [`Self::new`], pero lee la carpeta en un hilo de baja prioridad
+    /// para no bloquear el arranque ni la interfaz (sobre todo si Defender revisa
+    /// los `.ps1` / `.bat` al encender el PC).
+    pub fn new_async(dir: PathBuf, notify: Notify) -> Self {
+        let provider = Self {
+            dir,
+            scripts: Arc::new(Mutex::new(Vec::new())),
+            scanning: Arc::new(AtomicBool::new(false)),
+            last_scan: Arc::new(Mutex::new(None)),
+            notify,
+            args: String::new(),
+        };
+        provider.start_scan(true);
+        provider
+    }
+
+    fn start_scan(&self, create_examples: bool) {
+        if self.scanning.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let dir = self.dir.clone();
+        let scripts = self.scripts.clone();
+        let scanning = self.scanning.clone();
+        let last_scan = self.last_scan.clone();
+        let spawned = std::thread::Builder::new()
+            .name("scripts-scan".into())
+            .spawn(move || {
+                // SAFETY: solo baja la prioridad de este mismo hilo.
+                unsafe {
+                    use windows::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                    };
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                }
+                if create_examples {
+                    ensure_examples(&dir);
+                }
+                let found = script::scan(&dir);
+                *scripts.lock().unwrap_or_else(|e| e.into_inner()) = found;
+                *last_scan.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                scanning.store(false, Ordering::Release);
+            });
+        if spawned.is_err() {
+            self.scanning.store(false, Ordering::Release);
+        }
+    }
+
+    fn snapshot(&self) -> Vec<Script> {
+        self.scripts.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn item(script: &Script, score: u32) -> ResultItem {
@@ -134,11 +195,14 @@ impl ScriptsProvider {
         .extra("Mostrar en la carpeta", Action::Custom(REVEAL))
     }
 
-    fn find(&self, item: &ResultItem) -> Option<&Script> {
+    fn find(&self, item: &ResultItem) -> Option<Script> {
         let path = item.key.strip_prefix("script:")?;
         self.scripts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .find(|s| s.path.as_os_str() == std::ffi::OsStr::new(path))
+            .cloned()
     }
 }
 
@@ -175,7 +239,7 @@ impl Provider for ScriptsProvider {
             .map(|(a, b)| (a, b.trim()))
             .unwrap_or((text, ""));
         self.args.clear();
-        for script in &self.scripts {
+        for script in &self.snapshot() {
             if script.argument.is_some()
                 && !rest.is_empty()
                 && first.eq_ignore_ascii_case(&script.keyword)
@@ -203,7 +267,7 @@ impl Provider for ScriptsProvider {
 
     fn commands(&mut self, out: &mut Vec<ResultItem>) {
         out.extend(
-            self.scripts
+            self.snapshot()
                 .iter()
                 .map(|s| Self::item(s, 0).subtitle("Scripts")),
         );
@@ -219,11 +283,30 @@ impl Provider for ScriptsProvider {
         );
     }
 
+    fn resolve(&mut self, key: &str) -> Option<ResultItem> {
+        if key == "scripts:folder" {
+            return Some(
+                ResultItem::new(
+                    "scripts:folder",
+                    "Carpeta de scripts",
+                    Action::Open(self.dir.to_string_lossy().into_owned()),
+                )
+                .subtitle("Scripts")
+                .icon(Icon::Builtin("folder"))
+                .kind("Comando"),
+            );
+        }
+        let path = key.strip_prefix("script:")?;
+        self.snapshot()
+            .iter()
+            .find(|s| s.path.as_os_str() == std::ffi::OsStr::new(path))
+            .map(|s| Self::item(s, 0).subtitle("Scripts"))
+    }
+
     fn run_custom(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {
         let script = self
             .find(item)
-            .ok_or("el script ya no está en la carpeta")?
-            .clone();
+            .ok_or("el script ya no está en la carpeta")?;
         match id {
             // Si pide argumento y no lo escribiste, te deja escribiéndolo.
             RUN if script.argument.is_some() => {
@@ -253,8 +336,15 @@ impl Provider for ScriptsProvider {
     }
 
     fn on_show(&mut self) {
-        // Son pocos archivos y solo se lee el inicio de cada uno: < 1 ms.
-        self.scripts = script::scan(&self.dir);
+        // Reescanea en segundo plano (nunca bloquea la apertura de Vermar).
+        let stale = self
+            .last_scan
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+        if stale {
+            self.start_scan(false);
+        }
     }
 }
 
@@ -420,7 +510,7 @@ mod tests {
     fn crea_ejemplos_y_los_encuentra() {
         let dir = temp_dir("ejemplos");
         let mut p = provider(&dir);
-        assert_eq!(p.scripts.len(), EXAMPLES.len());
+        assert_eq!(p.snapshot().len(), EXAMPLES.len());
 
         let out = run_query(&mut p, "copiar fecha");
         assert_eq!(out[0].title, "Copiar fecha y hora");

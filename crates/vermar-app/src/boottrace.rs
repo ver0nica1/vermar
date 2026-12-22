@@ -8,12 +8,13 @@
 //! - cada vez que el hilo de la interfaz deja de responder más de
 //!   `STALL`, cuánto duró y qué estaba haciendo en ese momento (`doing`).
 //!
-//! Un hilo "perro guardián" le manda un ping al bucle de eventos cada
-//! `TICK`; si el ping tarda en atenderse, la interfaz está bloqueada y se
-//! anota la tarea que había marcado el hilo de la interfaz con `doing`.
+//! Todas las líneas se encolan en memoria y las escribe un hilo propio de baja
+//! prioridad: así el registro nunca bloquea ni al hilo de la interfaz ni al
+//! gancho del teclado aunque el disco esté saturado al encender el PC.
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -24,12 +25,18 @@ const TICK: Duration = Duration::from_millis(100);
 const STALL: Duration = Duration::from_millis(300);
 
 static START: OnceLock<Instant> = OnceLock::new();
-static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+static TX: OnceLock<Sender<Entry>> = OnceLock::new();
 /// Lo que está haciendo ahora el hilo de la interfaz.
 static DOING: Mutex<&'static str> = Mutex::new("arranque");
 /// Último ping respondido (ms desde START); `u64::MAX` = hay uno pendiente.
 static PONG: AtomicU64 = AtomicU64::new(0);
 static LOOP_STARTED: AtomicBool = AtomicBool::new(false);
+
+struct Entry {
+    uptime_ms: u64,
+    since_ms: f64,
+    line: String,
+}
 
 fn since_start() -> Duration {
     START.get().map(|s| s.elapsed()).unwrap_or_default()
@@ -45,26 +52,64 @@ fn uptime_ms() -> u64 {
     unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
 }
 
+/// CPU que ha usado Vermar (todos sus hilos). Si un paso tarda mucho y esto
+/// casi no sube, Vermar no estaba trabajando: estaba esperando su turno de
+/// CPU o al disco.
+fn own_cpu_ms() -> f64 {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let mut t = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut t;
+    // SAFETY: solo lee contadores de este proceso en variables nuestras.
+    if unsafe { GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user) }.is_err() {
+        return 0.0;
+    }
+    let ticks = |t: &FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    (ticks(kernel) + ticks(user)) as f64 / 10_000.0
+}
+
 fn write(line: &str) {
-    let mut f = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(f) = f.as_mut() {
-        let _ = writeln!(
-            f,
-            "[windows +{:>6.1} s | vermar +{:>7.0} ms] {line}",
-            uptime_ms() as f64 / 1000.0,
-            since_start().as_secs_f64() * 1000.0
-        );
+    if let Some(tx) = TX.get() {
+        let _ = tx.send(Entry {
+            uptime_ms: uptime_ms(),
+            since_ms: since_start().as_secs_f64() * 1000.0,
+            line: line.to_string(),
+        });
     }
 }
 
 /// Abre el registro. Va lo primero en `main`.
 pub fn init() {
     let _ = START.set(Instant::now());
-    if let Some(dir) = crate::config::cache_dir() {
-        let _ = std::fs::create_dir_all(&dir);
-        if let Ok(f) = std::fs::File::create(dir.join("arranque.log")) {
-            *FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
-        }
+    let (tx, rx) = mpsc::channel::<Entry>();
+    if TX.set(tx).is_ok() {
+        let dir = crate::config::cache_dir();
+        let _ = std::thread::Builder::new()
+            .name("boottrace-io".into())
+            .spawn(move || {
+                crate::ready::set_background_thread();
+                let mut file = dir.and_then(|dir| {
+                    let _ = std::fs::create_dir_all(&dir);
+                    // El del inicio anterior se guarda, para poder comparar.
+                    let log = dir.join("arranque.log");
+                    let _ = std::fs::rename(&log, dir.join("arranque-anterior.log"));
+                    std::fs::File::create(log).ok()
+                });
+                let mut cpu = crate::ready::CpuMeter::new();
+                while let Ok(entry) = rx.recv() {
+                    if let Some(f) = file.as_mut() {
+                        let _ = writeln!(
+                            f,
+                            "[windows +{:>6.1} s | vermar +{:>7.0} ms | CPU propia {:>6.0} ms | PC {:>3.0} %] {}",
+                            entry.uptime_ms as f64 / 1000.0,
+                            entry.since_ms,
+                            own_cpu_ms(),
+                            cpu.busy() * 100.0,
+                            entry.line
+                        );
+                    }
+                }
+            });
     }
     mark(&format!(
         "inicio (v{}, {})",
@@ -73,7 +118,7 @@ pub fn init() {
     ));
 }
 
-/// Anota un paso del arranque (o un evento: atajo, apertura…).
+/// Anota un paso del arranque (o un evento: atajo, apertura…). Nunca bloquea.
 pub fn mark(what: &str) {
     if active() {
         write(what);

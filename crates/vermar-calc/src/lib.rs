@@ -18,10 +18,10 @@ pub struct CalcProvider {
 
 impl CalcProvider {
     /// `rates_cache`: dónde guardar las tasas. `base_currency`: moneda destino
-    /// cuando no se escribe una (p. ej. "COP").
+    /// cuando no se escribe una (p. ej. "COP"). Las tasas se renuevan en
+    /// segundo plano al abrir el launcher (`on_show`), no al arrancar Windows.
     pub fn new(rates_cache: Option<PathBuf>, base_currency: &str) -> Self {
         let rates = RateStore::new(rates_cache);
-        rates.refresh_if_stale();
         Self {
             rates,
             base_currency: base_currency.to_uppercase(),
@@ -116,6 +116,10 @@ impl Provider for CalcProvider {
 
     fn on_show(&mut self) {
         self.rates.refresh_if_stale();
+    }
+
+    fn resolve(&mut self, _key: &str) -> Option<ResultItem> {
+        None
     }
 }
 

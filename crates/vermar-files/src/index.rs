@@ -47,6 +47,18 @@ impl Index {
         &self.buf[start..end]
     }
 
+    /// Busca una ruta exacta en el índice (sin importar mayúsculas ni `\` final).
+    pub fn find_path(&self, path: &str) -> Option<&str> {
+        let clean = path.trim_end_matches('\\');
+        for i in 0..self.len() {
+            let entry = self.get(i);
+            if entry.trim_end_matches('\\').eq_ignore_ascii_case(clean) {
+                return Some(entry);
+            }
+        }
+        None
+    }
+
     /// Recorre `roots` y arma el índice, con un máximo de `max` entradas.
     /// Las carpetas cuyo nombre está en `ignore` (p. ej. `node_modules`) no se
     /// recorren.

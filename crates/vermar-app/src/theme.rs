@@ -14,6 +14,8 @@
 //! En config.toml, `theme_dark` y `theme_light` dicen cuál usar en cada modo, y
 //! `theme` ("system", "light" o "dark") cuál de los dos va ahora.
 
+use std::sync::{Mutex, OnceLock};
+
 use serde::Deserialize;
 
 use crate::config::Config;
@@ -301,14 +303,35 @@ pub fn parse_color(text: &str) -> Option<Rgba> {
     ])
 }
 
+/// Los temas de fábrica, leídos una sola vez en todo el proceso.
+fn builtin_themes() -> &'static [ThemeDef] {
+    static THEMES: OnceLock<Vec<ThemeDef>> = OnceLock::new();
+    THEMES.get_or_init(|| {
+        let mut errors = Vec::new();
+        let themes = parse(BUILTIN, &mut errors);
+        debug_assert!(errors.is_empty(), "themes.toml tiene errores: {errors:?}");
+        themes
+    })
+}
+
+/// Caché de `all()` (de fábrica + propios en `%APPDATA%\vermar\themes`),
+/// invalidada cuando cambia la carpeta de configuración.
+static ALL_CACHE: Mutex<Option<(Vec<ThemeDef>, Vec<String>)>> = Mutex::new(None);
+
+/// Fuerza volver a leer los temas propios del disco la próxima vez.
+pub fn invalidate_cache() {
+    *ALL_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// Todos los temas: los de fábrica y los de `%APPDATA%\vermar\themes` (un
 /// tema propio con el mismo `id` reemplaza al de fábrica). Devuelve también
 /// los errores de los archivos propios, para avisarlos.
 pub fn all() -> (Vec<ThemeDef>, Vec<String>) {
+    if let Some(cached) = ALL_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return cached;
+    }
     let mut errors = Vec::new();
-    let mut themes = parse(BUILTIN, &mut errors);
-    debug_assert!(errors.is_empty(), "themes.toml tiene errores: {errors:?}");
-    errors.clear();
+    let mut themes = builtin_themes().to_vec();
     if let Some(dir) = crate::config::config_dir().map(|d| d.join("themes"))
         && let Ok(entries) = std::fs::read_dir(dir)
     {
@@ -357,7 +380,9 @@ pub fn all() -> (Vec<ThemeDef>, Vec<String>) {
             errors.extend(file_errors.into_iter().map(|e| format!("{name}: {e}")));
         }
     }
-    (themes, errors)
+    let result = (themes, errors);
+    *ALL_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.clone());
+    result
 }
 
 /// El tema que va ahora según la configuración (y el modo de Windows si

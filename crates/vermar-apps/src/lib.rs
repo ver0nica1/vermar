@@ -107,6 +107,8 @@ struct State {
     apps: Vec<App>,
     folders: Vec<PathBuf>,
     loaded_at: Option<Instant>,
+    /// Dónde se guarda la lista para el próximo inicio.
+    cache: Option<PathBuf>,
 }
 
 /// Para la ventana de ajustes: ver la lista, cambiar carpetas y reescanear.
@@ -120,6 +122,11 @@ impl AppsControl {
     /// Copia de la lista actual (ordenada por nombre).
     pub fn apps(&self) -> Vec<App> {
         lock(&self.state).apps.clone()
+    }
+
+    /// Cuántas apps hay cargadas (sin clonar la lista).
+    pub fn count(&self) -> usize {
+        lock(&self.state).apps.len()
     }
 
     /// ¿Se está leyendo la lista ahora?
@@ -153,17 +160,37 @@ impl AppsControl {
         let state = self.state.clone();
         let loading = self.loading.clone();
         let folders = lock(&state).folders.clone();
-        std::thread::spawn(move || {
-            let mut apps = enumerate_apps().unwrap_or_default();
+        let _ = std::thread::Builder::new()
+            .name("apps-rescan".into())
+            .spawn(move || {
+                // Prioridad baja de CPU y disco para no competir con la interfaz
+                // ni con el gancho del teclado al arrancar el PC.
+                // SAFETY: solo cambia la prioridad de este mismo hilo.
+                unsafe {
+                    use windows::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+                    };
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+                }
+                let mut apps = enumerate_apps().unwrap_or_default();
             apps.extend(portable_apps(&folders));
             apps.sort_by_key(|a| a.name.to_lowercase());
             apps.dedup_by(|a, b| a.name == b.name && a.id == b.id);
-            {
+            let saved = {
                 let mut state = lock(&state);
                 if !apps.is_empty() {
                     state.apps = apps;
                 }
                 state.loaded_at = Some(Instant::now());
+                state
+                    .cache
+                    .clone()
+                    .map(|file| (file, to_cache(&state.apps)))
+            };
+            if let Some((file, text)) = saved
+                && std::fs::read_to_string(&file).ok().as_ref() != Some(&text)
+            {
+                let _ = std::fs::write(file, text);
             }
             loading.store(false, Ordering::Relaxed);
         });
@@ -174,22 +201,70 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// La lista como texto: una app por línea, `tipo⇥id⇥nombre`.
+fn to_cache(apps: &[App]) -> String {
+    let mut out = String::new();
+    for app in apps {
+        let kind = match app.kind {
+            Kind::Start => 's',
+            Kind::Portable => 'p',
+            Kind::ControlPanel => 'c',
+            Kind::Tool => 't',
+        };
+        // Un nombre con saltos de línea o tabuladores rompería el formato.
+        if !app.name.contains(['\t', '\n', '\r']) && !app.id.contains(['\t', '\n', '\r']) {
+            out.push_str(&format!("{kind}\t{}\t{}\n", app.id, app.name));
+        }
+    }
+    out
+}
+
+fn from_cache(text: &str) -> Vec<App> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let kind = match parts.next()? {
+                "s" => Kind::Start,
+                "p" => Kind::Portable,
+                "c" => Kind::ControlPanel,
+                "t" => Kind::Tool,
+                _ => return None,
+            };
+            let id = parts.next()?.to_string();
+            let name = parts.next()?.to_string();
+            Some(App { name, id, kind })
+        })
+        .collect()
+}
+
 pub struct AppsProvider {
     control: AppsControl,
 }
 
 impl AppsProvider {
-    /// Empieza a leer la lista (menú Inicio + `folders` de apps portables).
-    pub fn new(folders: Vec<PathBuf>) -> Self {
+    /// Lista del menú Inicio + `folders` de apps portables. Si en `cache` está
+    /// la de la última vez, se usa esa y quien la crea pide releerla después
+    /// ([`AppsControl::rescan`]): al encender el PC, leerla de Windows tarda.
+    /// Si no, se lee ya.
+    pub fn new(folders: Vec<PathBuf>, cache: Option<PathBuf>) -> Self {
+        let apps = cache
+            .as_ref()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .map(|t| from_cache(&t))
+            .unwrap_or_default();
+        let first_time = apps.is_empty();
         let control = AppsControl {
             state: Arc::new(Mutex::new(State {
-                apps: Vec::new(),
+                apps,
                 folders,
                 loaded_at: None,
+                cache,
             })),
             loading: Arc::new(AtomicBool::new(false)),
         };
-        control.rescan();
+        if first_time {
+            control.rescan();
+        }
         Self { control }
     }
 
@@ -464,6 +539,28 @@ fn is_useful(name: &str, id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_lista_guardada_se_lee_igual() {
+        let app = |name: &str, id: &str, kind| App {
+            name: name.into(),
+            id: id.into(),
+            kind,
+        };
+        let apps = [
+            app("Configuración", "windows.immersive!App", Kind::Start),
+            app("Mi app", r"D:\Apps\mi app.exe", Kind::Portable),
+            app("Sistema", "::{26EE}\\::{BB06}", Kind::ControlPanel),
+            app("Servicios", r"C:\x\services.lnk", Kind::Tool),
+        ];
+        let read = from_cache(&to_cache(&apps));
+        let parts = |a: &App| (a.name.clone(), a.id.clone(), a.kind);
+        assert_eq!(
+            read.iter().map(parts).collect::<Vec<_>>(),
+            apps.iter().map(parts).collect::<Vec<_>>()
+        );
+        assert!(from_cache("basura\nx\ty\tz\ns\tsolo-id\n").is_empty());
+    }
 
     #[test]
     fn encuentra_exe_portables_y_descarta_ayudantes() {

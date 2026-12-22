@@ -608,6 +608,9 @@ impl Provider for ExtensionsProvider {
     }
 
     fn resolve(&mut self, key: &str) -> Option<ResultItem> {
+        if !key.starts_with("ext:") {
+            return None;
+        }
         self.command_items().into_iter().find(|i| i.key == key)
     }
 

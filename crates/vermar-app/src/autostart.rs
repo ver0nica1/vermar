@@ -10,6 +10,8 @@
 //! No necesita permisos de administrador (la tarea es del propio usuario).
 //! Si por algo no se puede crear la tarea, se usa la lista `Run` de antes.
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize,
@@ -30,14 +32,41 @@ const VALUE: windows::core::PCWSTR = w!("Vermar");
 const FOLDER: &str = "\\Vermar";
 const TASK: &str = "Iniciar Vermar al iniciar sesión";
 
+/// Último estado conocido (0 = desconocido, 1 = apagado, 2 = prendido).
+/// Permite leerlo al instante desde la interfaz sin llamar al Programador de
+/// tareas (COM/RPC) en cada tecla ni al abrir Vermar.
+static CACHED: AtomicU8 = AtomicU8::new(0);
+
+fn remember(on: bool) {
+    CACHED.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+}
+
+/// Estado inicial tomado de `config.toml` al arrancar, antes de consultar a
+/// Windows en segundo plano.
+pub fn seed_cache(wanted: Option<bool>) {
+    if let Some(on) = wanted
+        && CACHED.load(Ordering::Relaxed) == 0
+    {
+        remember(on);
+    }
+}
+
+/// Estado en memoria (nunca toca COM ni el registro). Si todavía no se sabe,
+/// supone `false` hasta que `sync` termine en segundo plano.
+pub fn cached_enabled() -> bool {
+    CACHED.load(Ordering::Relaxed) == 2
+}
+
 pub fn is_enabled() -> bool {
-    with_scheduler(|root| Ok(task(root).is_some())).unwrap_or(false) || run_value_exists()
+    let on = with_scheduler(|root| Ok(task(root).is_some())).unwrap_or(false) || run_value_exists();
+    remember(on);
+    on
 }
 
 /// Registra el ejecutable actual para que arranque al iniciar sesión.
 pub fn enable() -> Result<(), String> {
     let exe = current_exe()?;
-    match with_scheduler(|root| register(root, &exe)) {
+    let res = match with_scheduler(|root| register(root, &exe)) {
         Ok(()) => {
             // Ya no hace falta la entrada de antes (que es la lenta).
             delete_run_value();
@@ -46,7 +75,11 @@ pub fn enable() -> Result<(), String> {
         // Sin Programador de tareas (raro): la forma de antes, que funciona
         // igual, solo que más tarde.
         Err(_) => set_run_value(&exe),
+    };
+    if res.is_ok() {
+        remember(true);
     }
+    res
 }
 
 pub fn disable() -> Result<(), String> {
@@ -61,14 +94,28 @@ pub fn disable() -> Result<(), String> {
             .err()
             .unwrap_or_else(|| "no se pudo quitar".into()));
     }
+    remember(false);
     Ok(())
 }
 
 /// Al abrir Vermar: si "Iniciar con Windows" está activado, deja la tarea al
 /// día. Pasa a la tarea a quien lo tenía con la lista `Run` (lo de antes) y,
 /// si el `.exe` cambió de lugar, la apunta al nuevo (como hace Raycast).
-/// Tarda unos milisegundos; conviene llamarla fuera del hilo de la interfaz.
-pub fn sync() {
+/// Con `wanted` (lo que dice config.toml), además lo prende o lo apaga.
+///
+/// Habla con el Programador de tareas, que al encender el PC tarda: se llama
+/// cuando Vermar ya está listo y fuera del hilo de la interfaz.
+pub fn sync(wanted: Option<bool>) {
+    update_task();
+    let current = is_enabled();
+    if let Some(on) = wanted
+        && current != on
+    {
+        let _ = if on { enable() } else { disable() };
+    }
+}
+
+fn update_task() {
     let Ok(exe) = current_exe() else {
         return;
     };
@@ -273,5 +320,18 @@ mod tests {
         assert!(xml.contains("<LogonTrigger>"));
         assert!(xml.contains("<Priority>4</Priority>"));
         assert!(xml.contains(&escape(r"C:\Apps & Cosas\vermar.exe")));
+    }
+
+    #[test]
+    fn la_cache_se_siembra_una_sola_vez() {
+        CACHED.store(0, Ordering::Relaxed);
+        assert!(!cached_enabled());
+        seed_cache(Some(true));
+        assert!(cached_enabled());
+        // No pisa un estado ya conocido.
+        seed_cache(Some(false));
+        assert!(cached_enabled());
+        remember(false);
+        assert!(!cached_enabled());
     }
 }

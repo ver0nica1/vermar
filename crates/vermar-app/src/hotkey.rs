@@ -10,10 +10,10 @@
 //! teclado de bajo nivel (ver [`win_hook`]).
 
 use std::cell::{Cell, RefCell};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::LRESULT;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -63,8 +63,13 @@ const WM_WIN_ALONE: u32 = WM_APP + 8;
 /// El gancho anota en el registro de arranque qué hizo con la tecla Windows
 /// (se escribe fuera del gancho, por lo mismo).
 const WM_TRACE: u32 = WM_APP + 9;
-/// Cada cuánto se reinstala el gancho de la tecla Windows (ver `refresh_hook`).
+/// Cada cuánto se reinstala el gancho de la tecla Windows (ver `refresh_hook`):
+/// durante el primer minuto (arranque del PC) más seguido para recuperarse al
+/// instante si Windows lo quitó; luego cada 30 s.
+const EARLY_HOOK_REFRESH_MS: u32 = 3_000;
 const HOOK_REFRESH_MS: u32 = 30_000;
+const EARLY_FOR: Duration = Duration::from_secs(60);
+const TIMER_REFRESH: usize = 1;
 const VK_LWIN: u32 = 0x5B;
 const VK_RWIN: u32 = 0x5C;
 
@@ -194,11 +199,11 @@ fn single_char(s: &str) -> Option<char> {
     chars.next().is_none().then_some(c)
 }
 
-/// Función que recibe los eventos del hilo del atajo.
-type Sink = Box<dyn Fn(Event)>;
+/// Función que recibe los eventos del hilo del atajo (y del de foco).
+type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 
 thread_local! {
-    // La función de aviso vive en el hilo del atajo. `SetWinEventHook` llama a
+    // La función de aviso vive en el hilo que la usa. `SetWinEventHook` llama a
     // una función "suelta" (sin contexto), así que la guardamos aquí para que
     // `on_foreground` la encuentre.
     static SINK: RefCell<Option<Sink>> = const { RefCell::new(None) };
@@ -209,6 +214,8 @@ thread_local! {
     /// El gancho de la tecla Windows, si el atajo principal es "Win".
     static WIN_HOOK: Cell<Option<HHOOK>> = const { Cell::new(None) };
 }
+
+static FOREGROUND_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Registra el atajo principal en este hilo (la tecla Windows sola, con el
 /// gancho de teclado).
@@ -285,7 +292,13 @@ fn emit(event: Event) {
 
 /// Arranca el hilo del atajo. `sink` se llama (en ese hilo) con cada evento.
 /// Devuelve error si el atajo ya está tomado por otra aplicación.
-pub fn spawn(hotkey: Hotkey, sink: impl Fn(Event) + Send + 'static) -> Result<(), String> {
+///
+/// El aviso de cambio de ventana activa (`SetWinEventHook`) corre en un hilo
+/// aparte para que las tormentas de ventanas al encender el PC nunca frenen el
+/// gancho de teclado de bajo nivel (`WH_KEYBOARD_LL`).
+pub fn spawn(hotkey: Hotkey, sink: impl Fn(Event) + Send + Sync + 'static) -> Result<(), String> {
+    let sink: Sink = Arc::new(sink);
+    let fg_sink = sink.clone();
     // Canal de un solo uso para saber si el registro funcionó.
     let (tx, rx) = std::sync::mpsc::channel();
     thread::Builder::new()
@@ -293,6 +306,14 @@ pub fn spawn(hotkey: Hotkey, sink: impl Fn(Event) + Send + 'static) -> Result<()
         .spawn(move || {
             // SAFETY: llamadas Win32 normales desde el mismo hilo que recibe los mensajes.
             unsafe {
+                // Prioridad máxima, `THREAD_ID` y `SINK` listos *antes* de
+                // instalar `WH_KEYBOARD_LL`, para entrar a `GetMessageW` en
+                // microsegundos sin riesgo de que Windows quite el gancho.
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+                THREAD_ID.store(GetCurrentThreadId(), Ordering::Relaxed);
+                SINK.with(|s| *s.borrow_mut() = Some(sink));
+                // Atajos de cada resultado ya encolados antes de instalar el gancho.
+                run_commands();
                 if let Err(e) = register_main(MAIN_IDS[0], hotkey) {
                     let _ = tx.send(Err(format!(
                         "no se pudo registrar el atajo (¿otra app ya lo usa?): {e}"
@@ -300,30 +321,10 @@ pub fn spawn(hotkey: Hotkey, sink: impl Fn(Event) + Send + 'static) -> Result<()
                     return;
                 }
                 MAIN.with(|m| *m.borrow_mut() = Some((MAIN_IDS[0], hotkey)));
-                THREAD_ID.store(GetCurrentThreadId(), Ordering::Relaxed);
-                // Windows espera al gancho de teclado en cada tecla que se
-                // presiona en el PC, con un tiempo límite: si no contesta a
-                // tiempo, la tecla sigue de largo (la tecla Windows abre
-                // Inicio) y hasta puede quitar el gancho sin avisar. Al
-                // encender el PC todo anda lento, así que este hilo (que solo
-                // hace cosas cortas) va con la prioridad más alta.
-                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-                SetTimer(None, 0, HOOK_REFRESH_MS, None);
-                SINK.with(|s| *s.borrow_mut() = Some(Box::new(sink)));
-                SetWinEventHook(
-                    EVENT_SYSTEM_FOREGROUND,
-                    EVENT_SYSTEM_FOREGROUND,
-                    None,
-                    Some(on_foreground),
-                    0,
-                    0,
-                    WINEVENT_OUTOFCONTEXT,
-                );
+                let started = Instant::now();
+                let mut slow_timer = false;
+                SetTimer(None, TIMER_REFRESH, EARLY_HOOK_REFRESH_MS, None);
                 let _ = tx.send(Ok(()));
-                // Lo que se pidió antes de que existiera este hilo (los
-                // atajos de cada resultado: el hilo arranca recién cuando
-                // Vermar está listo, ver `ready`).
-                run_commands();
 
                 let mut msg = MSG::default();
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -347,14 +348,42 @@ pub fn spawn(hotkey: Hotkey, sink: impl Fn(Event) + Send + 'static) -> Result<()
                             }
                             _ => "tecla Windows: soltada sola (abrir)",
                         }),
-                        WM_TIMER => refresh_hook(),
+                        WM_TIMER => {
+                            refresh_hook();
+                            if !slow_timer && started.elapsed() >= EARLY_FOR {
+                                slow_timer = true;
+                                SetTimer(None, TIMER_REFRESH, HOOK_REFRESH_MS, None);
+                            }
+                        }
                         _ => {}
                     }
                 }
             }
         })
         .map_err(|e| e.to_string())?;
-    rx.recv().map_err(|e| e.to_string())?
+    let result = rx.recv().map_err(|e| e.to_string())?;
+    if result.is_ok() && !FOREGROUND_STARTED.swap(true, Ordering::AcqRel) {
+        let _ = thread::Builder::new()
+            .name("foreground".into())
+            .spawn(move || {
+                SINK.with(|s| *s.borrow_mut() = Some(fg_sink));
+                // SAFETY: gancho fuera de contexto atendido en su propio bucle de mensajes.
+                unsafe {
+                    let _hook = SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        None,
+                        Some(on_foreground),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT,
+                    );
+                    let mut msg = MSG::default();
+                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+                }
+            });
+    }
+    result
 }
 
 /// Procesa las órdenes pendientes (en el hilo de atajos).

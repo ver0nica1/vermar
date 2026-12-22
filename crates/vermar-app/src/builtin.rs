@@ -16,7 +16,7 @@ pub struct BuiltinProvider;
 impl BuiltinProvider {
     /// Los comandos con sus palabras clave para buscar.
     fn items(&self) -> [(ResultItem, &'static str); 6] {
-        let autostart_title = if autostart::is_enabled() {
+        let autostart_title = if autostart::cached_enabled() {
             "Desactivar inicio con Windows"
         } else {
             "Iniciar Vermar con Windows"
@@ -103,6 +103,16 @@ impl Provider for BuiltinProvider {
         );
     }
 
+    fn resolve(&mut self, key: &str) -> Option<ResultItem> {
+        if !key.starts_with("vermar:") {
+            return None;
+        }
+        self.items()
+            .into_iter()
+            .map(|(item, _)| item.subtitle("Vermar").kind("Comando"))
+            .find(|i| i.key == key)
+    }
+
     fn run_custom(&mut self, _item: &ResultItem, id: u32) -> Result<Outcome, String> {
         match id {
             QUIT => {
@@ -132,7 +142,7 @@ impl Provider for BuiltinProvider {
                 Ok(Outcome::Hide)
             }
             AUTOSTART => {
-                let on = !autostart::is_enabled();
+                let on = !autostart::cached_enabled();
                 crate::live::save(|doc| crate::config::set(doc, None, "start_at_login", on))?;
                 Ok(Outcome::Message(
                     if on {

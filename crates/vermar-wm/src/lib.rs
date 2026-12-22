@@ -470,36 +470,32 @@ fn apply(w: Window, op: Op) {
 /// (minimizarla antes de eso la dejaría "activa" pero minimizada).
 const AFTER_HIDE: Duration = Duration::from_millis(60);
 
+/// SVG del ícono del comando `id` (en memoria, sin tocar el disco).
+pub fn icon_svg(id: &str) -> Option<String> {
+    COMMANDS
+        .iter()
+        .find(|c| c.0 == id)
+        .map(|c| icons::svg(c.3))
+}
+
 pub struct WindowsProvider {
     /// La ventana que estaba al frente al abrir Vermar.
     target: Option<Window>,
-    icon_dir: Option<PathBuf>,
 }
 
 impl WindowsProvider {
-    /// `icon_dir`: dónde guardar los íconos de los comandos (se dibujan solos).
-    pub fn new(icon_dir: Option<PathBuf>) -> Self {
-        if let Some(dir) = &icon_dir {
-            let list: Vec<(&str, Op)> = COMMANDS.iter().map(|c| (c.0, c.3)).collect();
-            icons::ensure(dir, &list);
-        }
-        Self {
-            target: None,
-            icon_dir,
-        }
+    /// Los íconos se generan en memoria con [`icon_svg`]: cero accesos a disco al arrancar.
+    pub fn new(_icon_dir: Option<PathBuf>) -> Self {
+        Self { target: None }
     }
 
     fn item(&self, i: usize) -> ResultItem {
         let (id, title, english, _) = COMMANDS[i];
-        let icon = match &self.icon_dir {
-            Some(dir) => Icon::Image(icons::path(dir, id).to_string_lossy().into_owned()),
-            None => Icon::Builtin("app"),
-        };
         ResultItem::new(format!("wm:{id}"), title, Action::Custom(i as u32))
             .subtitle(english)
             .kind("Ventana")
             .primary_label("Acomodar")
-            .icon(icon)
+            .icon(Icon::Image(format!("wm:{id}")))
     }
 }
 
@@ -522,6 +518,12 @@ impl Provider for WindowsProvider {
 
     fn commands(&mut self, out: &mut Vec<ResultItem>) {
         out.extend((0..COMMANDS.len()).map(|i| self.item(i)));
+    }
+
+    fn resolve(&mut self, key: &str) -> Option<ResultItem> {
+        let id = key.strip_prefix("wm:")?;
+        let i = COMMANDS.iter().position(|c| c.0 == id)?;
+        Some(self.item(i))
     }
 
     fn show_on_home(&self) -> bool {
@@ -595,13 +597,13 @@ mod tests {
 
     #[test]
     fn los_iconos_se_dibujan() {
-        let dir = std::env::temp_dir().join(format!("vermar-wm-{}", std::process::id()));
-        let list: Vec<(&str, Op)> = COMMANDS.iter().map(|c| (c.0, c.3)).collect();
-        icons::ensure(&dir, &list);
         for (id, ..) in COMMANDS {
-            let svg = std::fs::read_to_string(icons::path(&dir, id)).unwrap();
+            let svg = icon_svg(id).expect(id);
             assert!(svg.starts_with("<svg") && svg.ends_with("</svg>"), "{id}");
         }
-        let _ = std::fs::remove_dir_all(dir);
+        assert!(icon_svg("inexistente").is_none());
+        let mut p = WindowsProvider::new(None);
+        assert!(p.resolve("wm:left-half").is_some());
+        assert!(p.resolve("app:algo").is_none());
     }
 }

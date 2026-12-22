@@ -25,6 +25,7 @@ pub fn save(edit: impl FnOnce(&mut DocumentMut)) -> Result<(), String> {
 /// real de config.toml, se aplica; si tiene un error, se avisa y se sigue
 /// con la configuración anterior.
 pub fn on_file_changed() {
+    crate::theme::invalidate_cache();
     let Some(app) = APP.with(|a| a.borrow().clone()) else {
         return;
     };
@@ -85,15 +86,6 @@ pub fn item_hotkeys(items: &BTreeMap<String, ItemConfig>) -> Vec<(hotkey::Hotkey
 /// ya se crearon con esta configuración).
 pub fn apply_all(app: &App) {
     let config = app.config.borrow().clone();
-    if let Some(on) = config.start_at_login
-        && autostart::is_enabled() != on
-    {
-        let _ = if on {
-            autostart::enable()
-        } else {
-            autostart::disable()
-        };
-    }
     tray::set_visible(config.tray_icon);
     vermar_media::set_options(config.spotify.options);
     crate::apply_theme(app, false);
@@ -144,7 +136,8 @@ pub fn apply(app: &App, new: Config) {
             }
         }
     }
-    if let Some(on) = new.start_at_login
+    if new.start_at_login != old.start_at_login
+        && let Some(on) = new.start_at_login
         && autostart::is_enabled() != on
     {
         let result = if on {

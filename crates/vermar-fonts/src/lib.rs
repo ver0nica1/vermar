@@ -593,6 +593,10 @@ struct Inner {
     requested: Mutex<HashSet<String>>,
     /// Familias fijadas, en el orden en que se fijaron.
     pinned: Mutex<Vec<String>>,
+    pinned_loaded: AtomicBool,
+    workers_started: AtomicBool,
+    /// Receptor compartido para arrancar los hilos de descarga solo al usarse.
+    jobs_rx: Mutex<Option<Arc<Mutex<Receiver<Job>>>>>,
     /// Llegó algo nuevo (catálogo o una vista previa): el launcher redibuja.
     changed: AtomicBool,
     /// Aviso para la barra de abajo (p. ej. al terminar una descarga).
@@ -609,7 +613,45 @@ impl Inner {
         m.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn send(&self, job: Job) {
+    fn ensure_workers(self: &Arc<Self>) {
+        if self.workers_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let Some(rx) = Self::lock(&self.jobs_rx).take() else {
+            return;
+        };
+        for i in 0..DOWNLOADERS {
+            let (rx, inner) = (rx.clone(), self.clone());
+            let _ = std::thread::Builder::new()
+                .name(format!("gfonts-{i}"))
+                .spawn(move || work(rx, inner));
+        }
+    }
+
+    fn ensure_pinned(&self) {
+        if self.pinned_loaded.load(Ordering::Acquire)
+            || self.pinned_loaded.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        if let Some(file) = &self.pinned_file
+            && let Ok(text) = std::fs::read_to_string(file)
+        {
+            let loaded: Vec<String> = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect();
+            let mut pinned = Self::lock(&self.pinned);
+            if pinned.is_empty() {
+                *pinned = loaded;
+            }
+        }
+    }
+
+    fn send(self: &Arc<Self>, job: Job) {
+        self.ensure_workers();
         let _ = Self::lock(&self.jobs).send(job);
     }
 
@@ -684,6 +726,7 @@ impl FontsControl {
     /// no hay o tiene más de 7 días. Devuelve en qué estado quedó.
     pub fn ensure_catalog(&self) -> Catalog {
         let inner = &self.inner;
+        inner.ensure_pinned();
         let mut state = Inner::lock(&inner.catalog);
         if let Catalog::Failed(_) = *state {
             // Reintentar cuando se vuelve a entrar.
@@ -726,6 +769,7 @@ impl FontsControl {
     /// `gf `), el filtro elegido y las familias usadas hace poco.
     pub fn sections(&self, text: &str, filter: &FontFilter, recent: &[String]) -> Vec<FontSection> {
         let inner = &self.inner;
+        inner.ensure_pinned();
         let dark = inner.dark.load(Ordering::SeqCst);
         let fonts = Inner::lock(&inner.fonts);
         let pinned = Inner::lock(&inner.pinned).clone();
@@ -824,6 +868,7 @@ impl FontsControl {
 
     /// Las acciones de una fuente (Ctrl+K), con su texto.
     pub fn actions(&self, family: &str) -> Vec<(String, FontAction)> {
+        self.inner.ensure_pinned();
         if self.inner.find(family).is_none() {
             return Vec::new();
         }
@@ -866,6 +911,7 @@ impl FontsControl {
                 Ok(Done::Message(message))
             }
             FontAction::TogglePin => {
+                inner.ensure_pinned();
                 let mut pinned = Inner::lock(&inner.pinned);
                 let message = if let Some(pos) = pinned.iter().position(|f| f == family) {
                     pinned.remove(pos);
@@ -1074,22 +1120,14 @@ impl FontsProvider {
     pub fn new(cache: Option<PathBuf>) -> Self {
         let (tx, rx) = channel();
         let pinned_file = cache.as_ref().map(|c| c.join("google-fonts-pinned.txt"));
-        let pinned = pinned_file
-            .as_ref()
-            .and_then(|f| std::fs::read_to_string(f).ok())
-            .map(|t| {
-                t.lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_default();
         let inner = Arc::new(Inner {
             fonts: Mutex::new(Vec::new()),
             catalog: Mutex::new(Catalog::Missing),
             requested: Mutex::new(HashSet::new()),
-            pinned: Mutex::new(pinned),
+            pinned: Mutex::new(Vec::new()),
+            pinned_loaded: AtomicBool::new(pinned_file.is_none()),
+            workers_started: AtomicBool::new(false),
+            jobs_rx: Mutex::new(Some(Arc::new(Mutex::new(rx)))),
             changed: AtomicBool::new(false),
             notice: Mutex::new(None),
             dark: AtomicBool::new(true),
@@ -1098,13 +1136,6 @@ impl FontsProvider {
             catalog_file: cache.as_ref().map(|c| c.join("google-fonts.json")),
             pinned_file,
         });
-        let rx = Arc::new(Mutex::new(rx));
-        for i in 0..DOWNLOADERS {
-            let (rx, inner) = (rx.clone(), inner.clone());
-            let _ = std::thread::Builder::new()
-                .name(format!("gfonts-{i}"))
-                .spawn(move || work(rx, inner));
-        }
         Self { inner }
     }
 

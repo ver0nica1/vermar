@@ -133,9 +133,27 @@ pub struct ClipboardProvider {
 }
 
 impl ClipboardProvider {
-    /// Carga el historial de `dir` y empieza a escuchar el portapapeles.
+    /// Empieza a escuchar el portapapeles y carga el historial de `dir` en un
+    /// hilo aparte de baja prioridad para no frenar el arranque.
     pub fn start(dir: Option<PathBuf>, settings: ClipboardSettings) -> Self {
-        let history = Arc::new(Mutex::new(History::load(dir, settings.max_items)));
+        let max_items = settings.max_items;
+        let history = Arc::new(Mutex::new(History::empty(dir.clone(), max_items)));
+        if let Some(load_dir) = dir {
+            let shared = history.clone();
+            let _ = std::thread::Builder::new()
+                .name("clipboard-load".into())
+                .spawn(move || {
+                    // SAFETY: solo baja la prioridad de este mismo hilo.
+                    unsafe {
+                        use windows::Win32::System::Threading::{
+                            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                        };
+                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                    }
+                    let loaded = History::load(Some(load_dir), max_items);
+                    lock(&shared).merge_loaded(loaded);
+                });
+        }
         let settings = Arc::new(Mutex::new(settings));
         let shared = history.clone();
         let shared_settings = settings.clone();
@@ -278,6 +296,10 @@ impl Provider for ClipboardProvider {
         if self.enabled() {
             out.push(open_item().subtitle("Portapapeles"));
         }
+    }
+
+    fn resolve(&mut self, key: &str) -> Option<ResultItem> {
+        (key == "clipboard:open" && self.enabled()).then(|| open_item().subtitle("Portapapeles"))
     }
 
     fn run_custom(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {

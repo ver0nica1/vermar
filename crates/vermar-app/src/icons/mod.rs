@@ -7,9 +7,12 @@
 //!   nunca estirando íconos pequeños. Las apps de la Tienda usan el logo sin
 //!   placa de su paquete acorde al tema ([`uwp`]); el resto, el ícono del shell
 //!   ([`extract`]).
-//! - Ya procesados se guardan en `%LOCALAPPDATA%\vermar\icons` como PNG (uno
-//!   por tamaño y tema). En memoria solo queda un LRU pequeño para las filas
-//!   visibles y se vacía al cerrar o cambiar resultados.
+//! - Ya procesados se guardan en un solo archivo empaquetado
+//!   `%LOCALAPPDATA%\vermar\icons\icons-v3.pack` (uno por tamaño y tema).
+//!   Al arrancar, un hilo lo lee de una sola vez en una sola lectura secuencial
+//!   (~1 MB, unos milisegundos incluso al encender el PC; antes eran ~800
+//!   archivos sueltos y tardaban más de 20 s). El hilo de la interfaz nunca
+//!   lee íconos del disco al dibujar.
 //! - La lista los pide fila por fila *cuando la fila se dibuja* (ver
 //!   [`ResultsModel`]): de 50 resultados solo se cargan los visibles.
 //! - Si no se puede extraer, la fila muestra un ícono genérico vectorial.
@@ -22,10 +25,12 @@ mod uwp;
 pub use emoji_render::{EmojiCache, run_emoji_worker};
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
 
 use slint::{Image, Model, ModelNotify, ModelTracker, Rgba8Pixel, SharedPixelBuffer};
 use vermar_core::Icon;
@@ -96,11 +101,15 @@ fn file_name(key: &str, px: u32, dark: bool) -> String {
 struct Job {
     key: String,
     source: String,
-    path: PathBuf,
+    /// Nombre en la caché empaquetada (`<hash>-<px>-<tema>-v3.png`).
+    name: String,
     /// Tamaño final en píxeles reales.
     px: u32,
     dark: bool,
 }
+
+const PACK_FILE: &str = "icons-v3.pack";
+const PACK_MAGIC: &[u8; 4] = b"VMI3";
 
 pub struct IconCache {
     dir: Option<PathBuf>,
@@ -115,32 +124,206 @@ pub struct IconCache {
     /// Pedidos al hilo (o que fallaron): no se vuelven a pedir en esta sesión.
     requested: RefCell<HashSet<String>>,
     jobs: Option<Sender<Job>>,
+    /// Los PNG del paquete, ya en memoria (nombre → contenido).
+    stored: Stored,
+    /// ¿Ya se terminó de cargar el paquete en memoria?
+    loaded: Arc<AtomicBool>,
+}
+
+type Stored = Arc<Mutex<HashMap<String, Arc<[u8]>>>>;
+
+fn lock_stored(stored: &Stored) -> std::sync::MutexGuard<'_, HashMap<String, Arc<[u8]>>> {
+    stored.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Lee el paquete binario `icons-v3.pack`: `VMI3` seguido de registros
+/// `[name_len: u16 LE][data_len: u32 LE][name][png]`. Si el último registro
+/// quedó truncado por un corte de luz, devuelve todo lo válido anterior.
+fn parse_pack(bytes: &[u8]) -> Option<(HashMap<String, Arc<[u8]>>, usize)> {
+    if bytes.len() < PACK_MAGIC.len() || &bytes[..PACK_MAGIC.len()] != PACK_MAGIC {
+        return None;
+    }
+    let mut map = HashMap::new();
+    let mut records = 0usize;
+    let mut i = PACK_MAGIC.len();
+    while i + 6 <= bytes.len() {
+        let name_len = u16::from_le_bytes([bytes[i], bytes[i + 1]]) as usize;
+        let data_len = u32::from_le_bytes([bytes[i + 2], bytes[i + 3], bytes[i + 4], bytes[i + 5]]) as usize;
+        i += 6;
+        let Some(end) = i.checked_add(name_len).and_then(|n| n.checked_add(data_len)) else {
+            break;
+        };
+        if end > bytes.len() {
+            break;
+        }
+        if let Ok(name) = std::str::from_utf8(&bytes[i..i + name_len]) {
+            let png = &bytes[i + name_len..end];
+            map.insert(name.to_string(), Arc::<[u8]>::from(png));
+            records += 1;
+        }
+        i = end;
+    }
+    Some((map, records))
+}
+
+fn write_pack_atomic(path: &std::path::Path, map: &HashMap<String, Arc<[u8]>>) -> bool {
+    let mut buf = Vec::with_capacity(
+        PACK_MAGIC.len()
+            + map
+                .iter()
+                .map(|(k, v)| 6 + k.len() + v.len())
+                .sum::<usize>(),
+    );
+    buf.extend_from_slice(PACK_MAGIC);
+    for (name, png) in map {
+        let Ok(name_len) = u16::try_from(name.len()) else {
+            continue;
+        };
+        let Ok(data_len) = u32::try_from(png.len()) else {
+            continue;
+        };
+        buf.extend_from_slice(&name_len.to_le_bytes());
+        buf.extend_from_slice(&data_len.to_le_bytes());
+        buf.extend_from_slice(name.as_bytes());
+        buf.extend_from_slice(png);
+    }
+    let tmp = path.with_extension("pack.tmp");
+    std::fs::write(&tmp, &buf).is_ok() && std::fs::rename(&tmp, path).is_ok()
+}
+
+fn append_pack(path: &std::path::Path, name: &str, png: &[u8]) {
+    use std::io::Write;
+    let Ok(name_len) = u16::try_from(name.len()) else {
+        return;
+    };
+    let Ok(data_len) = u32::try_from(png.len()) else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let need_header = std::fs::metadata(path).map_or(true, |m| m.len() == 0);
+    let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    else {
+        return;
+    };
+    let mut rec = Vec::with_capacity((if need_header { 4 } else { 0 }) + 6 + name.len() + png.len());
+    if need_header {
+        rec.extend_from_slice(PACK_MAGIC);
+    }
+    rec.extend_from_slice(&name_len.to_le_bytes());
+    rec.extend_from_slice(&data_len.to_le_bytes());
+    rec.extend_from_slice(name.as_bytes());
+    rec.extend_from_slice(png);
+    let _ = f.write_all(&rec);
+}
+
+/// Carga el paquete de íconos en una sola lectura secuencial. La primera vez
+/// (si todavía hay cientos de `.png` sueltos de una versión anterior), los
+/// empaqueta y limpia los archivos sueltos en segundo plano.
+fn load_stored(dir: &std::path::Path, stored: &Stored, pack_io: &Mutex<()>) -> Vec<PathBuf> {
+    let _io = pack_io.lock().unwrap_or_else(|e| e.into_inner());
+    let pack_path = dir.join(PACK_FILE);
+    if let Ok(bytes) = std::fs::read(&pack_path)
+        && let Some((map, records)) = parse_pack(&bytes)
+    {
+        let compact = records > map.len() + 64;
+        let snapshot = compact.then(|| map.clone());
+        let mut guard = lock_stored(stored);
+        for (k, v) in map {
+            guard.entry(k).or_insert(v);
+        }
+        drop(guard);
+        if let Some(snapshot) = snapshot {
+            let _ = write_pack_atomic(&pack_path, &snapshot);
+        }
+        return Vec::new();
+    }
+    // Migración única desde los archivos sueltos `*-v3.png`.
+    let _ = std::fs::create_dir_all(dir);
+    let mut map = HashMap::new();
+    let mut to_remove = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with("-v3.png") {
+            if let Ok(bytes) = std::fs::read(entry.path()) {
+                map.insert(name, Arc::<[u8]>::from(bytes));
+                to_remove.push(entry.path());
+            }
+        } else if name.ends_with(".icon") || name.ends_with(".png") {
+            to_remove.push(entry.path());
+        }
+    }
+    let packed = !map.is_empty() && write_pack_atomic(&pack_path, &map);
+    {
+        let mut guard = lock_stored(stored);
+        for (k, v) in map {
+            guard.entry(k).or_insert(v);
+        }
+    }
+    if packed { to_remove } else { Vec::new() }
 }
 
 impl IconCache {
     /// `on_ready(key)` se llama en el hilo de la interfaz cuando un ícono nuevo
-    /// queda en disco.
+    /// queda listo (o con `""` al terminar de cargar el paquete inicial).
     pub fn new(dir: Option<PathBuf>, scale: f32, dark: bool, on_ready: fn(String)) -> Self {
-        if let Some(d) = &dir {
-            let _ = std::fs::create_dir_all(d);
-            // Formatos anteriores (sin margen, sin Lanczos3 o sin tema): ya no se usan.
-            for entry in std::fs::read_dir(d).into_iter().flatten().flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.ends_with(".icon") || (name.ends_with(".png") && !name.ends_with("-v3.png"))
-                {
-                    let _ = std::fs::remove_file(entry.path());
-                }
+        let stored: Stored = Arc::default();
+        let loaded = Arc::new(AtomicBool::new(false));
+        let pack_io = Arc::new(Mutex::new(()));
+        {
+            let (dir, stored, done, pack_io) = (
+                dir.clone(),
+                stored.clone(),
+                loaded.clone(),
+                pack_io.clone(),
+            );
+            let spawned = std::thread::Builder::new()
+                .name("icons-load".into())
+                .spawn(move || {
+                    let cleanup = match &dir {
+                        Some(dir) => load_stored(dir, &stored, &pack_io),
+                        None => Vec::new(),
+                    };
+                    crate::boottrace::mark(&format!(
+                        "íconos en memoria: {}",
+                        lock_stored(&stored).len()
+                    ));
+                    done.store(true, Ordering::Release);
+                    let _ = slint::invoke_from_event_loop(move || on_ready(String::new()));
+                    if !cleanup.is_empty() {
+                        crate::ready::set_background_thread();
+                        for old in cleanup {
+                            let _ = std::fs::remove_file(old);
+                        }
+                    }
+                });
+            if spawned.is_err() {
+                loaded.store(true, Ordering::Release);
             }
         }
+        let worker_stored = stored.clone();
+        let worker_pack = dir.as_ref().map(|d| d.join(PACK_FILE));
+        let worker_io = pack_io;
         let (tx, rx) = channel::<Job>();
         let spawned = std::thread::Builder::new()
             .name("icons".into())
             .spawn(move || {
+                crate::ready::set_background_thread();
                 // SAFETY: COM se inicia una vez en este hilo, que solo hace extracciones.
                 let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
                 while let Ok(mut job) = rx.recv() {
                     loop {
-                        if process(&job).is_some() {
+                        if let Some(png) = process(&job) {
+                            let arc: Arc<[u8]> = png.into();
+                            lock_stored(&worker_stored).insert(job.name.clone(), arc.clone());
+                            if let Some(pack_path) = &worker_pack {
+                                let _io = worker_io.lock().unwrap_or_else(|e| e.into_inner());
+                                append_pack(pack_path, &job.name, &arc);
+                            }
                             let key = job.key;
                             let _ = slint::invoke_from_event_loop(move || on_ready(key));
                         }
@@ -162,7 +345,14 @@ impl IconCache {
             memory: RefCell::new(Vec::new()),
             requested: RefCell::new(HashSet::new()),
             jobs: spawned.then_some(tx),
+            stored,
+            loaded,
         }
+    }
+
+    /// Se vuelve `true` cuando ya se leyeron del disco todos los íconos.
+    pub fn loaded_flag(&self) -> Arc<AtomicBool> {
+        self.loaded.clone()
     }
 
     /// Ajusta el tamaño a la escala de la pantalla donde se abre la ventana.
@@ -190,11 +380,6 @@ impl IconCache {
         self.memory.borrow_mut().clear();
         self.requested.borrow_mut().clear();
         true
-    }
-
-    /// Libera de memoria todos los bitmaps decodificados (quedan en disco).
-    pub fn clear_memory(&self) {
-        self.memory.borrow_mut().clear();
     }
 
     /// Conserva en memoria solo los íconos presentes en `keep` (libera los que salieron).
@@ -226,6 +411,15 @@ impl IconCache {
             memory.push(entry);
             return Some(img);
         }
+        if let Some(wm_id) = path.strip_prefix("wm:") {
+            let svg = vermar_wm::icon_svg(wm_id)?;
+            let img = crate::imgscale::render_svg_bytes(svg.as_bytes(), px)?;
+            if memory.len() >= MAX_IN_MEMORY {
+                memory.remove(0);
+            }
+            memory.push((key, img.clone()));
+            return Some(img);
+        }
         let remote_path;
         let disk_path = if path.starts_with("http://") || path.starts_with("https://") {
             remote_path = vermar_extensions::images::remote(path)?;
@@ -233,7 +427,10 @@ impl IconCache {
         } else {
             std::path::Path::new(path)
         };
-        let img = load_icon_image(disk_path, px, round, !round)?;
+        let before = crate::boottrace::doing("leer una imagen del disco");
+        let img = load_icon_image(disk_path, px, round, !round);
+        crate::boottrace::doing(before);
+        let img = img?;
         if memory.len() >= MAX_IN_MEMORY {
             memory.remove(0);
         }
@@ -274,8 +471,11 @@ impl IconCache {
         }
         let px = self.px.get();
         let dark = self.dark.get();
-        let path = self.dir.as_ref()?.join(file_name(key, px, dark));
-        if let Some(img) = read_png(&path) {
+        let name = file_name(key, px, dark);
+        let stored = lock_stored(&self.stored).get(&name).cloned();
+        if let Some(bytes) = stored
+            && let Some(img) = decode_png(&bytes)
+        {
             let mut memory = self.memory.borrow_mut();
             if memory.len() >= MAX_IN_MEMORY {
                 memory.remove(0);
@@ -283,13 +483,20 @@ impl IconCache {
             memory.push((key.to_string(), img.clone()));
             return Some(img);
         }
+        // Mientras se termina de cargar el paquete (~10 ms), nunca tocar el
+        // disco desde el hilo de la interfaz: se muestra el ícono genérico y
+        // se redibuja al terminar `icons-load`.
+        if !self.loaded.load(Ordering::Acquire) {
+            return None;
+        }
+        let _ = self.dir.as_ref()?;
         if self.requested.borrow_mut().insert(key.to_string())
             && let Some(tx) = &self.jobs
         {
             let _ = tx.send(Job {
                 key: key.to_string(),
                 source: source.to_string(),
-                path,
+                name,
                 px,
                 dark,
             });
@@ -540,21 +747,17 @@ fn apply_rounded_alpha(straight: &mut [u8], side: usize, radius: f32) {
     }
 }
 
-/// Extrae, reduce al tamaño exacto y guarda el PNG. Corre en el hilo de íconos.
-fn process(job: &Job) -> Option<()> {
+/// Extrae el ícono, lo normaliza y devuelve el PNG (se guarda en el paquete).
+fn process(job: &Job) -> Option<Vec<u8>> {
     let big = uwp::store_logo(&job.source, (job.px * 3).max(96), job.dark)
         .or_else(|| extract::shell_icon(&job.source, job.px))?;
     // Centrado y con margen uniforme: ningún ícono toca el borde ni se corta.
     let icon = pixels::normalize(&big, job.px);
-    let png = pixels::encode_png(icon.width, icon.height, &icon.px)?;
-    let tmp = job.path.with_extension("tmp");
-    std::fs::write(&tmp, png).ok()?;
-    std::fs::rename(tmp, &job.path).ok()
+    pixels::encode_png(icon.width, icon.height, &icon.px)
 }
 
-fn read_png(path: &std::path::Path) -> Option<Image> {
-    let bytes = std::fs::read(path).ok()?;
-    let (w, h, px) = pixels::decode_png(&bytes)?;
+fn decode_png(bytes: &[u8]) -> Option<Image> {
+    let (w, h, px) = pixels::decode_png(bytes)?;
     let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&px, w, h);
     Some(Image::from_rgba8(buffer))
 }
@@ -638,10 +841,10 @@ impl ResultsModel {
         }
     }
 
-    /// Vacía la lista y suelta los íconos de memoria (al cerrar la ventana).
+    /// Vacía la lista al cerrar la ventana. Conserva el pequeño LRU de 32
+    /// íconos decodificados (~120 KB) para que abrir otra vez sea instantáneo.
     pub fn clear(&self) {
         self.rows.borrow_mut().clear();
-        self.icons.clear_memory();
         self.notify.reset();
     }
 
@@ -659,8 +862,12 @@ impl ResultsModel {
         }
     }
 
-    /// Un ícono llegó del hilo: redibuja las filas que lo usan.
+    /// Un ícono llegó del hilo (o terminó de cargar el paquete): redibuja las filas.
     pub fn icon_ready(&self, key: &str) {
+        if key.is_empty() {
+            self.notify.reset();
+            return;
+        }
         let changed: Vec<usize> = self
             .rows
             .borrow()
@@ -772,6 +979,39 @@ mod tests {
         assert_eq!(key(r"C:\a\y.pdf"), "ext:pdf");
         assert_eq!(key(r"C:\a\app.exe"), r"c:\a\app.exe");
         assert_eq!(key(r"C:\a.b\sin_ext"), "ext:");
+    }
+
+    #[test]
+    fn paquete_de_iconos_guarda_agrega_y_migra() {
+        let dir = std::env::temp_dir().join(format!("vermar-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Simula archivos sueltos previos y uno de formato viejo.
+        std::fs::write(dir.join("aaa-30-l-v3.png"), b"png-a").unwrap();
+        std::fs::write(dir.join("bbb-30-d-v3.png"), b"png-b").unwrap();
+        std::fs::write(dir.join("viejo.icon"), b"old").unwrap();
+
+        let stored: Stored = Arc::default();
+        let io = Mutex::new(());
+        let cleanup = load_stored(&dir, &stored, &io);
+        assert_eq!(cleanup.len(), 3);
+        assert_eq!(lock_stored(&stored).len(), 2);
+        assert!(dir.join(PACK_FILE).is_file());
+        for old in cleanup {
+            let _ = std::fs::remove_file(old);
+        }
+
+        // Agrega un ícono nuevo al paquete y recarga desde cero.
+        append_pack(&dir.join(PACK_FILE), "ccc-30-l-v3.png", b"png-c");
+        let stored2: Stored = Arc::default();
+        let cleanup2 = load_stored(&dir, &stored2, &io);
+        assert!(cleanup2.is_empty());
+        let map = lock_stored(&stored2);
+        assert_eq!(map.get("aaa-30-l-v3.png").map(|b| &**b), Some(b"png-a".as_slice()));
+        assert_eq!(map.get("bbb-30-d-v3.png").map(|b| &**b), Some(b"png-b".as_slice()));
+        assert_eq!(map.get("ccc-30-l-v3.png").map(|b| &**b), Some(b"png-c".as_slice()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

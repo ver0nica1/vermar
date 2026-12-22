@@ -152,6 +152,10 @@ struct App {
     size_anim: slint::Timer,
     /// Tamaño de la interfaz que se ve ahora (factor de `ui_size`).
     factor: Cell<f32>,
+    /// Última escala física con la que se actualizaron los logos de `Theme`.
+    logo_scale: Cell<f32>,
+    /// Último modo claro/oscuro aplicado (para evitar reaplicar en cada apertura).
+    last_dark: Cell<bool>,
     /// La ventana está "guardada": sigue creada y dibujada, pero invisible y
     /// dejando pasar los clics. Abrirla así es casi instantáneo (como Raycast):
     /// no hay que pedirle a Windows que la muestre ni redibujarla entera.
@@ -172,10 +176,11 @@ thread_local! {
 /// [`prewarm`]) Windows no le da el foco ni la pone al frente; las siguientes
 /// veces se activa normal. Las demás ventanas (ajustes, notas…) no cambian.
 fn select_backend() {
+    use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
     let selected = slint::BackendSelector::new()
         .with_winit_window_attributes_hook(|attributes| {
             if CREATING_LAUNCHER.get() {
-                attributes.with_active(false)
+                attributes.with_active(false).with_skip_taskbar(true)
             } else {
                 attributes
             }
@@ -183,6 +188,14 @@ fn select_backend() {
         .select();
     if let Err(e) = selected {
         boottrace::mark(&format!("backend: {e}"));
+    }
+}
+
+/// Actualiza los logos vectoriales/PNG de `Theme` solo cuando cambia la escala.
+fn sync_logos(app: &App, scale: f32) {
+    if (app.logo_scale.get() - scale).abs() > 0.001 {
+        app.logo_scale.set(scale);
+        theme::set_logos!(app.ui, scale);
     }
 }
 
@@ -201,7 +214,7 @@ fn prewarm(app: &App) {
     let scale = place(app, factor, true);
     app.model.set_scale(scale);
     app.emoji_model.set_scale(scale);
-    theme::set_logos!(app.ui, scale);
+    sync_logos(app, scale);
     // Fuera de la pantalla hasta que sea transparente: así no se alcanza a
     // ver ni un instante.
     app.ui
@@ -219,18 +232,24 @@ fn prewarm(app: &App) {
     };
     win::style_as_popup(h); // en capas y con opacidad 0
     win::set_click_through(h, true);
-    win::drop_taskbar_button(h);
     *app.hwnd.borrow_mut() = Some(h);
     // A su lugar (invisible): winit pudo cambiar la escala al crearla.
     let scale = place(app, factor, true);
     app.model.set_scale(scale);
     app.emoji_model.set_scale(scale);
-    theme::set_logos!(app.ui, scale);
+    sync_logos(app, scale);
     app.parked.set(true);
     boottrace::mark("ventana preparada");
 }
 
-/// Con la ventana ya preparada (invisible), busca "a" para que la primera
+/// Las búsquedas de prueba de [`warm_up`]: con una letra y con dos (varias
+/// herramientas, como los proyectos y los archivos, responden desde la segunda).
+const WARM_UP: [&str; 2] = ["a", "ap"];
+/// Cuánto sigue Vermar con prioridad alta después de estar listo: en ese rato
+/// el PC todavía está abriendo programas y es cuando se trababa al escribir.
+const BOOST_AFTER_READY: Duration = Duration::from_secs(120);
+
+/// Con la ventana ya preparada (invisible), hace unas búsquedas para que la primera
 /// búsqueda de verdad no pague lo que solo cuesta la primera vez: cada
 /// herramienta carga lo suyo, se leen los íconos y se dibujan la lista y
 /// las letras. Antes eso pasaba con la primera letra que escribías, y se
@@ -240,8 +259,11 @@ fn warm_up(app: &App) {
         return;
     }
     boottrace::doing("calentar: buscar");
-    app.ui.invoke_set_query_text("a".into(), 1);
-    refresh_results(app, "a");
+    for text in WARM_UP {
+        app.ui
+            .invoke_set_query_text(text.into(), text.len() as i32);
+        refresh_results(app, text);
+    }
     // En modo compacto la ventana crece al escribir: también eso.
     place(app, app.factor.get(), false);
     boottrace::mark("calentar: búsqueda de prueba");
@@ -255,7 +277,7 @@ fn go_live(restarting: bool, welcome: bool) {
     };
     // Si se abrió mientras tanto (p. ej. desde la bienvenida), la búsqueda
     // ya es la del usuario.
-    if !*app.visible.borrow() && app.ui.get_query() == "a" {
+    if !*app.visible.borrow() && WARM_UP.contains(&app.ui.get_query().as_str()) {
         app.ui.invoke_set_query_text("".into(), 0);
         refresh_results(&app, "");
         if app.hwnd.borrow().is_some() {
@@ -303,6 +325,42 @@ fn go_live(restarting: bool, welcome: bool) {
         let _ = slint::invoke_from_event_loop(move || on_tray_event(event));
     });
     boottrace::mark("listo: ícono de la bandeja");
+    boottrace::mark(&format!(
+        "apps: {} ({})",
+        app.apps.count(),
+        match app.apps.age() {
+            Some(age) => format!("leídas hace {:.1} s", age.as_secs_f64()),
+            None if app.apps.is_loading() => "todavía leyendo".into(),
+            None => "de la última vez".into(),
+        }
+    ));
+    // Lo que puede esperar unos segundos después de anunciarnos: releer las
+    // apps (ya tenemos la caché `apps.txt`), indexar archivos y revisar la
+    // tarea de inicio con Windows. Así la primera apertura tras encender el PC
+    // no compite contra nuestro propio escaneo de disco/COM.
+    let deferred_app = app.clone();
+    slint::Timer::single_shot(Duration::from_secs(8), move || {
+        if deferred_app.apps.age().is_none() {
+            deferred_app.apps.rescan();
+        }
+        deferred_app.files.start_indexing();
+        if !bench_enabled() {
+            let wanted = deferred_app.config.borrow().start_at_login;
+            let _ = std::thread::Builder::new()
+                .name("autostart".into())
+                .spawn(move || {
+                    ready::set_background_thread();
+                    autostart::sync(wanted);
+                    if let Some(old) = config::cache_dir().map(|d| d.join("recent.toml")) {
+                        let _ = std::fs::remove_file(old);
+                    }
+                });
+        }
+    });
+    slint::Timer::single_shot(BOOST_AFTER_READY, || ready::boost(false));
+    if welcome::pending() {
+        slint::Timer::single_shot(Duration::from_millis(800), welcome::open);
+    }
     if welcome {
         // Un momento después, cuando el ícono ya existe.
         slint::Timer::single_shot(Duration::from_millis(1500), move || {
@@ -330,7 +388,14 @@ fn main() {
     } else {
         Duration::ZERO
     };
+    ready::boost(true);
     boottrace::init();
+    let _ = std::thread::Builder::new()
+        .name("prefetch".into())
+        .spawn(|| {
+            ready::prefetch_exe();
+            boottrace::mark("vermar.exe traído del disco");
+        });
     ready::no_power_throttling();
     if !win::acquire_single_instance(wait) {
         boottrace::mark("ya hay otra copia: se cierra");
@@ -340,19 +405,10 @@ fn main() {
         }
         return;
     }
-    // "Iniciar con Windows" al día (pasa a la tarea al iniciar sesión a quien
-    // lo tenía con la lista lenta de antes). En otro hilo: no retrasa nada.
-    let _ = std::thread::Builder::new()
-        .name("autostart".into())
-        .spawn(autostart::sync);
-
     boottrace::mark("instancia única tomada");
     let (config, config_error) = config::load();
+    autostart::seed_cache(config.start_at_login);
     boottrace::mark("config cargada");
-    // Las sugerencias ahora salen de usage.toml; recent.toml era de una versión anterior.
-    if let Some(old) = config::cache_dir().map(|d| d.join("recent.toml")) {
-        let _ = std::fs::remove_file(old);
-    }
     let usage = usage::Usage::load(config::config_dir().map(|d| d.join("usage.toml")));
     boottrace::mark("historial de uso cargado");
 
@@ -360,7 +416,10 @@ fn main() {
     let config_file = config::path()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let apps_provider = vermar_apps::AppsProvider::new(config.apps.folders.clone());
+    let apps_provider = vermar_apps::AppsProvider::new(
+        config.apps.folders.clone(),
+        config::cache_dir().map(|d| d.join("apps.txt")),
+    );
     let apps_control = apps_provider.control();
     let providers: Vec<Box<dyn Provider>> = vec![
         calc_provider(&config),
@@ -376,7 +435,9 @@ fn main() {
     if let Some(dir) = scripts_dir() {
         // Los scripts avisan (fallos, "copiado") con una notificación de la bandeja.
         let notify: vermar_scripts::Notify = Arc::new(|title, body| tray::notify(&title, &body));
-        providers.push(Box::new(vermar_scripts::ScriptsProvider::new(dir, notify)));
+        providers.push(Box::new(vermar_scripts::ScriptsProvider::new_async(
+            dir, notify,
+        )));
     }
     // Se crean aunque estén desactivados: así se pueden activar en vivo.
     let clipboard_provider = vermar_clipboard::ClipboardProvider::start(
@@ -420,7 +481,7 @@ fn main() {
         });
     }));
     providers.push(Box::new(extensions_provider));
-    providers.push(Box::new(vermar_editors::EditorsProvider::default()));
+    providers.push(Box::new(vermar_editors::EditorsProvider::new_async()));
     let svgl_provider = vermar_svgl::SvglProvider::new(config::cache_dir());
     let svgl_control = svgl_provider.control();
     providers.push(Box::new(svgl_provider));
@@ -459,11 +520,13 @@ fn main() {
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     // Escala de la pantalla donde está el mouse (se ajusta en cada apertura).
     let (_, _, scale) = win::placement_near_cursor(WIDTH, HEIGHT);
-    theme::set_logos!(ui, scale * config.ui_size.factor());
+    let init_logo_scale = scale * config.ui_size.factor();
+    theme::set_logos!(ui, init_logo_scale);
+    let init_theme = theme::active(&config);
     let icon_cache = Rc::new(icons::IconCache::new(
         config::cache_dir().map(|d| d.join("icons")),
         scale,
-        theme::active(&config).dark,
+        init_theme.dark,
         on_icon_ready,
     ));
     let model = Rc::new(icons::ResultsModel::new(icon_cache.clone()));
@@ -532,10 +595,12 @@ fn main() {
             std::env::var("VERMAR_HOTKEY").unwrap_or_else(|_| config.hotkey.clone()),
         ),
         hotkey_fallback: RefCell::new(None),
-        colors: Cell::new(theme::active(&config).colors),
+        colors: Cell::new(init_theme.colors),
         theme_anim: slint::Timer::default(),
         size_anim: slint::Timer::default(),
         factor: Cell::new(config.ui_size.factor()),
+        logo_scale: Cell::new(init_logo_scale),
+        last_dark: Cell::new(init_theme.dark),
         parked: Cell::new(false),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
@@ -548,7 +613,7 @@ fn main() {
     // Apenas arranca el bucle de eventos se prepara la ventana (ver
     // `prewarm`) y se hace una búsqueda de prueba (ver `warm_up`), todo
     // invisible. Vermar se anuncia (tecla Windows, ícono de la bandeja)
-    // recién cuando el PC está tranquilo (ver `ready`): así, si ya ves el
+    // recién cuando la interfaz ya responde bien (ver `ready`): así, si ya ves el
     // ícono, Vermar abre al instante y no se traba al escribir.
     // Con `invoke_from_event_loop` (no con un Timer): desde ahí Slint crea la
     // ventana de Windows en el acto; desde un Timer la deja para más tarde.
@@ -559,14 +624,11 @@ fn main() {
         prewarm(&app);
         warm_up(&app);
         boottrace::doing("esperando");
-        ready::when_calm(move || go_live(restarting, welcome));
+        let icons = app.icons.loaded_flag();
+        ready::when_calm(icons, move || go_live(restarting, welcome));
     });
     if args.iter().any(|a| a == "--settings") {
         slint::Timer::single_shot(Duration::from_millis(300), settings::open);
-    }
-    // La primera vez: la configuración inicial (atajo, tema, herramientas y cuentas).
-    if welcome::pending() {
-        slint::Timer::single_shot(Duration::from_millis(800), welcome::open);
     }
 
     // La tecla Windows que llega a una ventana de Vermar en vez de al gancho.
@@ -661,6 +723,7 @@ fn clipboard_settings(config: &config::Config) -> vermar_clipboard::ClipboardSet
 /// del tema anterior al nuevo en 180 ms.
 fn apply_theme(app: &App, animate: bool) {
     let def = theme::active(&app.config.borrow());
+    app.last_dark.set(def.dark);
     // Los logos de SVGL se muestran en la variante que contrasta con el tema.
     app.svgl.set_dark(def.dark);
     app.fonts.set_dark(def.dark);
@@ -775,7 +838,7 @@ fn animate_size(app: &App, to: f32) {
                 // Íconos y logo al tamaño exacto en píxeles de la escala final.
                 app.model.set_scale(scale);
                 app.emoji_model.set_scale(scale);
-                theme::set_logos!(app.ui, scale);
+                sync_logos(&app, scale);
             }
         },
     );
@@ -941,14 +1004,17 @@ fn show(app: &App, pressed_at: Option<Instant>) {
     app.size_anim.stop();
     let factor = app.config.borrow().ui_size.factor();
     let scale = place(app, factor, true);
-    // Con "seguir al sistema", el tema se vuelve a mirar en cada apertura.
-    if app.config.borrow().theme == config::Theme::System {
+    // Con "seguir al sistema", el tema se vuelve a mirar en cada apertura,
+    // pero solo se reaplica si Windows realmente cambió de claro a oscuro.
+    if app.config.borrow().theme == config::Theme::System
+        && live::dark_mode(config::Theme::System) != app.last_dark.get()
+    {
         apply_theme(app, false);
     }
     // Íconos y logo al tamaño exacto en píxeles de esta pantalla (125 %, 150 %…).
     app.model.set_scale(scale);
     app.emoji_model.set_scale(scale);
-    theme::set_logos!(app.ui, scale);
+    sync_logos(app, scale);
     boottrace::doing("abrir: mostrar la ventana");
     if !parked {
         let _ = app.ui.show();
@@ -957,7 +1023,7 @@ fn show(app: &App, pressed_at: Option<Instant>) {
         let scale = place(app, factor, true);
         app.model.set_scale(scale);
         app.emoji_model.set_scale(scale);
-        theme::set_logos!(app.ui, scale);
+        sync_logos(app, scale);
     }
     // El HWND puede cambiar si el sistema de ventanas recrea la ventana, así
     // que lo volvemos a leer en cada apertura.
@@ -1009,6 +1075,7 @@ fn show(app: &App, pressed_at: Option<Instant>) {
     *app.visible.borrow_mut() = true;
     debug_log("show");
     boottrace::mark("abrir: listo");
+    boottrace::doing("esperando");
     fade(app, true);
 
     // Medición del tiempo de apertura: tiempo desde el atajo hasta que el
@@ -1111,13 +1178,14 @@ fn wire_callbacks(app: &Rc<App>) {
     app.ui.on_query_edited(move |text: SharedString| {
         // Solo el largo (no lo que escribes) en el registro de arranque.
         boottrace::mark(&format!("escribir ({} letras)", text.chars().count()));
-        boottrace::doing("escribir");
+        let before = boottrace::doing("escribir");
         // Escribir vuelve de la página de detalle a la lista.
         if a.ui.get_detail_open() {
             a.ui.set_detail_open(false);
             store::detail_closed();
         }
         refresh_results(&a, &text);
+        boottrace::doing(before);
     });
 
     app.ui.on_detail_activate(store::detail_activate);
