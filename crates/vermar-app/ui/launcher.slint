@@ -48,6 +48,12 @@ export struct ResultRow {
     dim: bool,
     // Tienda: ícono de la categoría de la herramienta (como en Raycast), o vacío.
     category: string,
+    // Tienda: avatar circular del creador en GitHub (o logo de Vermar).
+    avatar: image,
+    has-avatar: bool,
+    avatar-initial: string,
+    avatar-color: color,
+    avatar-vermar: bool,
     // Si pide un dato antes de ejecutarse: el texto de ayuda de su casilla
     // («Volumen»), como los argumentos de Raycast. Vacío si no pide nada.
     argument: string,
@@ -87,23 +93,59 @@ export struct CalcCard {
     action: string,
 }
 
-// Una línea de la página de detalle de la Tienda: comando y cómo se usa.
+// Una línea de la página de detalle de la Tienda: comando y su descripción.
 export struct StoreLine {
     title: string,
+    description: string,
     how: string,
+    glyph: string,
+    icon: image,
+    has-icon: bool,
 }
 
-// La página de detalle de una herramienta en la Tienda (`store `).
+// Una persona (creador o colaborador) en la página de detalle de la Tienda.
+export struct StorePerson {
+    name: string,
+    url: string,
+    avatar: image,
+    has-avatar: bool,
+    initial: string,
+    color: color,
+    vermar: bool,
+}
+
+// Una captura de pantalla en la galería de la página de detalle de la Tienda.
+export struct StoreShot {
+    image: image,
+    url: string,
+}
+
+// La página de detalle de una extensión en la Tienda (`store `), al estilo Raycast.
 export struct StoreDetail {
     name: string,
-    summary: string,
+    author: string,
+    author-url: string,
+    author-avatar: image,
+    author-has-avatar: bool,
+    author-initial: string,
+    author-color: color,
+    author-vermar: bool,
     description: string,
     category: string,
+    category-icon: string,
+    readme-url: string,
+    repo-url: string,
     glyph: string,
+    icon: image,
+    small-icon: image,
+    has-icon: bool,
     installed: bool,
     core: bool,
+    busy: bool,
+    screenshots: [StoreShot],
     commands: [StoreLine],
-    // "Instalar", "Desinstalar" o "" (las que vienen con Vermar).
+    contributors: [StorePerson],
+    // "Instalar", "Desinstalar", "Instalando…" o "" (las que vienen con Vermar).
     action: string,
 }
 
@@ -176,7 +218,7 @@ export struct CategoryRow {
 
 component CategoryIcon inherits Image {
     in property <string> icon;
-    in property <length> size: 14px;
+    in property <length> size: 16px;
     width: self.size;
     height: self.size;
     // Los íconos de Raycast (paquete @raycast/icons), los mismos de sus filtros.
@@ -186,6 +228,8 @@ component CategoryIcon inherits Image {
         : icon == "fonts" ? @image-url("icons/filters/text.svg")
         : icon == "store-all" ? @image-url("icons/filters/app-window-list.svg")
         : icon == "installed" ? @image-url("icons/filters/check-circle.svg")
+        : icon == "vermar" ? @image-url("icons/filters/vermar.svg")
+        : icon == "raycast" ? @image-url("icons/actions/store.svg")
         : icon == "productivity" ? @image-url("icons/filters/bolt.svg")
         : icon == "system" ? @image-url("icons/filters/computer-chip.svg")
         : icon == "development" ? @image-url("icons/filters/terminal.svg")
@@ -293,6 +337,42 @@ component PlaylistChip inherits Rectangle {
             color: Theme.text;
             vertical-alignment: center;
             overflow: elide;
+        }
+    }
+}
+
+// Avatar circular de creador/colaborador (20 × 20): foto real de GitHub,
+// logo de Vermar o círculo de color con inicial (como en Raycast).
+component AvatarBadge inherits Rectangle {
+    in property <image> photo;
+    in property <bool> has-photo;
+    in property <string> initial;
+    in property <color> badge-color;
+    in property <bool> vermar;
+    width: 20px;
+    height: 20px;
+    if root.vermar: Image {
+        width: 20px;
+        height: 20px;
+        source: Theme.logo-20;
+    }
+    if !root.vermar && root.has-photo: Image {
+        width: 20px;
+        height: 20px;
+        source: root.photo;
+    }
+    if !root.vermar && !root.has-photo && root.initial != "": Rectangle {
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: root.badge-color;
+        Text {
+            text: root.initial;
+            font-size: 10.5px;
+            font-weight: 600;
+            color: white;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }
@@ -409,6 +489,7 @@ export component Launcher inherits Window {
     in-out property <bool> detail-open: false;
     callback detail-activate();
     callback detail-closed();
+    callback open-url(string);
     in property <[EmojiGridRow]> emoji-rows;
     in property <[length]> emoji-row-tops;
     in property <int> emoji-count: 0;
@@ -502,7 +583,7 @@ export component Launcher inherits Window {
     // 13 px de base, como Raycast.
     default-font-size: 13px;
 
-    property <length> row-h: 38px;
+    property <length> row-h: root.store-mode ? 56px : 38px;
     property <length> header-h: 32px;
     property <length> pad: 16px;
     property <int> offset: root.has-card ? 1 : 0;
@@ -660,10 +741,9 @@ export component Launcher inherits Window {
         root.emoji-hover-visible = false;
         cat-filter.text = "";
         root.emoji-category-filter-edited("");
-        // En la Tienda "Instaladas" (1) va arriba de "Todas" (0).
-        root.category-hover = root.store-mode && root.emoji-category <= 1
-            ? 1 - root.emoji-category : root.emoji-category;
+        root.category-hover = root.emoji-category;
         root.category-open = true;
+        cat-list.ensure-row-visible(root.category-hover, ScrollBehavior.instant);
         cat-filter.focus();
     }
 
@@ -671,6 +751,10 @@ export component Launcher inherits Window {
     // del formulario).
     public function open-picker() {
         root.open-category-dropdown();
+    }
+
+    public function reset-detail-scroll() {
+        detail-flick.content-y = 0;
     }
 
     public function focus-form() {
@@ -973,14 +1057,20 @@ export component Launcher inherits Window {
                 }
                 return accept;
             }
-            // Página de detalle: Enter instala o desinstala; las flechas no
-            // mueven la lista de abajo.
+            // Página de detalle: Enter instala o desinstala; las flechas
+            // desplazan la página sin mover la lista de abajo.
             if (root.detail-open && !root.actions-open && !root.menu-open) {
                 if (event.text == Key.Return && !event.modifiers.control) {
                     root.detail-activate();
                     return accept;
                 }
-                if (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                if (event.text == Key.DownArrow) {
+                    let max-scroll = max(0px, detail-flick.content-height - detail-flick.height);
+                    detail-flick.content-y = max(-max-scroll, detail-flick.content-y - 54px);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    detail-flick.content-y = min(0px, detail-flick.content-y + 54px);
                     return accept;
                 }
             }
@@ -1025,10 +1115,12 @@ export component Launcher inherits Window {
             if (root.category-open) {
                 if (event.text == Key.DownArrow) {
                     root.category-hover = Math.clamp(root.category-hover + 1, 0, Math.max(0, root.emoji-categories.length - 1));
+                    cat-list.ensure-row-visible(root.category-hover, ScrollBehavior.instant);
                     return accept;
                 }
                 if (event.text == Key.UpArrow) {
                     root.category-hover = Math.clamp(root.category-hover - 1, 0, Math.max(0, root.emoji-categories.length - 1));
+                    cat-list.ensure-row-visible(root.category-hover, ScrollBehavior.instant);
                     return accept;
                 }
                 if (event.text == Key.Return) {
@@ -1216,7 +1308,8 @@ export component Launcher inherits Window {
                             width: 30px;
                             height: 30px;
                             border-radius: 7px;
-                            background: back-area.has-hover ? Theme.soft : transparent;
+                            background: back-area.has-hover ? Theme.selected
+                                : root.detail-open ? Theme.soft : transparent;
                         }
                         Image {
                             width: 16px;
@@ -1247,8 +1340,9 @@ export component Launcher inherits Window {
                         color: Theme.text;
                         selection-background-color: Theme.accent.with-alpha(0.35);
                         single-line: true;
-                        // En el formulario se escribe en sus casillas.
+                        // En el formulario se escribe en sus casillas; en el detalle se oculta el texto.
                         read-only: root.show-form;
+                        opacity: root.detail-open ? 0 : 1;
                         text <=> root.query;
                         edited => {
                             root.selected = 0;
@@ -1282,9 +1376,10 @@ export component Launcher inherits Window {
                     if root.picker && !root.detail-open
                             && (root.emoji-categories.length > 0 || root.category-open): Rectangle {
                         y: (parent.height - self.height) / 2;
-                        // Como el de Raycast: solo borde, ícono, nombre y flechita.
-                        height: 30px;
-                        width: cat-row.preferred-width;
+                        // Como el de Raycast: mismo ancho que el menú desplegable en la Tienda,
+                        // alto entero (32 px = 40 phx a 125 %) e ícono de 16 px (20 phx exactos).
+                        height: 32px;
+                        width: root.store-mode ? root.category-width : cat-row.preferred-width;
                         border-radius: 8px;
                         border-width: 1px;
                         border-color: root.category-open || cat-area.has-hover
@@ -1296,7 +1391,7 @@ export component Launcher inherits Window {
                             spacing: 8px;
                             CategoryIcon {
                                 y: (parent.height - self.height) / 2;
-                                size: 17px;
+                                size: 16px;
                                 icon: root.emoji-category-icon;
                                 colorize: Theme.text;
                             }
@@ -1305,6 +1400,8 @@ export component Launcher inherits Window {
                                 font-size: 13px;
                                 color: Theme.text;
                                 vertical-alignment: center;
+                                horizontal-stretch: root.store-mode ? 1 : 0;
+                                overflow: elide;
                             }
                             VerticalLayout {
                                 alignment: center;
@@ -1384,8 +1481,8 @@ export component Launcher inherits Window {
                     }
                 }
 
-                // Texto de ayuda cuando la barra está vacía.
-                if root.query == "" && root.arg-hint == "": Text {
+                // Texto de ayuda cuando la barra está vacía (oculto en la página de detalle).
+                if root.query == "" && root.arg-hint == "" && !root.detail-open: Text {
                     x: root.pad + 2px + 24px + 12px;
                     vertical-alignment: center;
                     height: parent.height;
@@ -1993,27 +2090,37 @@ export component Launcher inherits Window {
                 // de abajo (si no, sobraban ~12px debajo de ella).
                 vertical-stretch: 1;
                 clip: true;
-                // --- Página de detalle de una herramienta (Tienda) ---
-                if root.detail-open: Flickable {
+                // --- Página de detalle de una extensión (Tienda, estilo Raycast) ---
+                detail-flick := Flickable {
+                    visible: root.detail-open;
                     width: parent.width;
                     height: parent.height;
+                    content-width: self.width;
                     content-height: detail-col.preferred-height;
                     detail-col := VerticalLayout {
+                        width: parent.width;
                         padding-left: 26px;
                         padding-right: 26px;
                         padding-top: 20px;
-                        padding-bottom: 20px;
-                        spacing: 16px;
+                        padding-bottom: 28px;
+                        spacing: 18px;
+                        // Cabecera: ícono grande, título + autor/categoría y píldora de estado/instalar.
                         HorizontalLayout {
-                            spacing: 18px;
-                            GlyphTile {
+                            spacing: 16px;
+                            if root.detail.has-icon: Image {
+                                y: (parent.height - self.height) / 2;
+                                width: 64px;
+                                height: 64px;
+                                source: root.detail.icon;
+                            }
+                            if !root.detail.has-icon: GlyphTile {
                                 y: (parent.height - self.height) / 2;
                                 name: root.detail.glyph;
                                 size: 64px;
                             }
                             VerticalLayout {
                                 alignment: center;
-                                spacing: 6px;
+                                spacing: 7px;
                                 horizontal-stretch: 1;
                                 Text {
                                     text: root.detail.name;
@@ -2024,102 +2131,339 @@ export component Launcher inherits Window {
                                 }
                                 HorizontalLayout {
                                     alignment: start;
-                                    spacing: 8px;
-                                    Pill {
-                                        text: root.detail.category;
+                                    spacing: 14px;
+                                    if root.detail.author != "": Rectangle {
+                                        height: 22px;
+                                        width: author-row.preferred-width;
+                                        author-row := HorizontalLayout {
+                                            spacing: 7px;
+                                            AvatarBadge {
+                                                y: (parent.height - self.height) / 2;
+                                                photo: root.detail.author-avatar;
+                                                has-photo: root.detail.author-has-avatar;
+                                                initial: root.detail.author-initial;
+                                                badge-color: root.detail.author-color;
+                                                vermar: root.detail.author-vermar;
+                                            }
+                                            Text {
+                                                text: root.detail.author;
+                                                font-size: 13px;
+                                                color: author-area.has-hover && root.detail.author-url != "" ? Theme.text : Theme.dim;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        author-area := TouchArea {
+                                            enabled: root.detail.author-url != "";
+                                            mouse-cursor: root.detail.author-url != "" ? pointer : default;
+                                            clicked => {
+                                                root.open-url(root.detail.author-url);
+                                            }
+                                        }
                                     }
-                                    Text {
-                                        text: root.detail.summary;
-                                        font-size: 12.5px;
-                                        color: Theme.dim;
-                                        vertical-alignment: center;
-                                        overflow: elide;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        CategoryIcon {
+                                            y: (parent.height - self.height) / 2;
+                                            size: 16px;
+                                            icon: root.detail.category-icon;
+                                            colorize: Theme.dim;
+                                        }
+                                        Text {
+                                            text: root.detail.category;
+                                            font-size: 13px;
+                                            color: Theme.dim;
+                                            vertical-alignment: center;
+                                        }
                                     }
                                 }
                             }
-                            // Interruptor de instalada, como el de Raycast junto
-                            // al nombre de la extensión: encendido = instalada; al
-                            // tocarlo se instala o desinstala ahí mismo. Las que
-                            // vienen con Vermar lo muestran encendido y fijo.
-                            install-switch := Rectangle {
+                            // Píldora de estado / instalar (como "✓ Installed" de Raycast).
+                            status-pill := Rectangle {
                                 property <bool> on: root.detail.installed || root.detail.core;
                                 y: (parent.height - self.height) / 2;
-                                // Mismo tamaño que el de Raycast (28 × 16, bolita de 10).
-                                width: 28px;
-                                height: 16px;
-                                border-radius: 8px;
-                                background: self.on ? Theme.accent : Theme.text.with-alpha(0.2);
-                                opacity: root.detail.core ? 0.4 : 1;
-                                animate background { duration: 140ms; }
-                                Rectangle {
-                                    y: 3px;
-                                    x: install-switch.on ? install-switch.width - self.width - 3px : 3px;
-                                    width: 10px;
-                                    height: 10px;
-                                    border-radius: 5px;
-                                    background: install-switch.on ? #fffffff2 : #ffffffe6;
-                                    animate x { duration: 140ms; easing: ease-out; }
+                                height: 24px;
+                                width: pill-row.preferred-width;
+                                border-radius: 12px;
+                                background: root.detail.busy ? Theme.soft
+                                    : self.on ? (Theme.is-dark ? #1db95426 : #16a34a1c)
+                                    : (pill-area.has-hover ? Theme.accent.darker(0.08) : Theme.accent);
+                                opacity: root.detail.core || root.detail.busy ? 0.65 : 1;
+                                pill-row := HorizontalLayout {
+                                    padding-left: root.detail.busy ? 10px : 8px;
+                                    padding-right: 10px;
+                                    spacing: 5px;
+                                    alignment: center;
+                                    if status-pill.on && !root.detail.busy: Image {
+                                        y: (parent.height - self.height) / 2;
+                                        width: 16px;
+                                        height: 16px;
+                                        source: @image-url("icons/check-circle.svg");
+                                        colorize: Theme.is-dark ? #4ade80 : #15803d;
+                                    }
+                                    if !status-pill.on && !root.detail.busy: Image {
+                                        y: (parent.height - self.height) / 2;
+                                        width: 16px;
+                                        height: 16px;
+                                        source: @image-url("icons/download.svg");
+                                        colorize: Theme.on-accent;
+                                    }
+                                    Text {
+                                        text: root.detail.busy ? "Instalando…"
+                                            : status-pill.on ? (pill-area.has-hover && !root.detail.core ? "Desinstalar" : "Instalada")
+                                            : "Instalar";
+                                        font-size: 12.5px;
+                                        font-weight: 500;
+                                        color: root.detail.busy ? Theme.dim
+                                            : status-pill.on ? (Theme.is-dark ? #4ade80 : #15803d)
+                                            : Theme.on-accent;
+                                        vertical-alignment: center;
+                                    }
                                 }
-                                TouchArea {
-                                    enabled: !root.detail.core;
-                                    mouse-cursor: root.detail.core ? default : pointer;
+                                pill-area := TouchArea {
+                                    enabled: !root.detail.core && !root.detail.busy;
+                                    mouse-cursor: root.detail.core || root.detail.busy ? default : pointer;
                                     clicked => {
                                         root.detail-activate();
                                     }
                                 }
                             }
                         }
-                        Rectangle {
-                            height: 1px;
-                            background: Theme.line;
+
+                        // Galería horizontal de capturas de pantalla (si la extensión tiene en metadata/).
+                        if root.detail.screenshots.length > 0: Flickable {
+                            height: 140px;
+                            content-width: shots-row.preferred-width;
+                            content-height: self.height;
+                            shots-row := HorizontalLayout {
+                                spacing: 12px;
+                                for shot in root.detail.screenshots: Rectangle {
+                                    width: 216px;
+                                    height: 136px;
+                                    border-radius: 10px;
+                                    Image {
+                                        width: 216px;
+                                        height: 136px;
+                                        source: shot.image;
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.open-url(shot.url);
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        Text {
-                            text: "Descripción";
-                            font-size: 12px;
-                            color: Theme.faint;
-                        }
-                        Text {
-                            text: root.detail.description;
-                            font-size: 14px;
-                            color: Theme.text;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: "Comandos";
-                            font-size: 12px;
-                            color: Theme.faint;
-                        }
-                        VerticalLayout {
-                            spacing: 2px;
-                            for line in root.detail.commands: Rectangle {
-                                height: 34px;
-                                border-radius: 8px;
-                                background: Theme.soft;
-                                HorizontalLayout {
-                                    padding-left: 12px;
-                                    padding-right: 10px;
-                                    spacing: 10px;
-                                    GlyphTile {
-                                        y: (parent.height - self.height) / 2;
-                                        name: root.detail.glyph;
-                                        size: 18px;
+
+                        // Cuerpo en dos columnas (como la Store de Raycast):
+                        // izquierda Descripción + Comandos; derecha README, Categoría y Colaboradores.
+                        HorizontalLayout {
+                            spacing: 22px;
+                            alignment: stretch;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: start;
+                                spacing: 16px;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: "Descripción";
+                                        font-size: 12px;
+                                        color: Theme.faint;
                                     }
                                     Text {
-                                        text: line.title;
-                                        font-size: 13px;
+                                        text: root.detail.description;
+                                        font-size: 13.5px;
                                         color: Theme.text;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        horizontal-stretch: 1;
+                                        wrap: word-wrap;
                                     }
-                                    Pill {
-                                        y: (parent.height - self.height) / 2;
-                                        text: line.how;
+                                }
+                                VerticalLayout {
+                                    spacing: 18px;
+                                    padding-top: 4px;
+                                    Text {
+                                        text: root.detail.commands.length > 1
+                                            ? "Comandos (" + root.detail.commands.length + ")" : "Comandos";
+                                        font-size: 12px;
+                                        color: Theme.faint;
+                                    }
+                                    for line in root.detail.commands: VerticalLayout {
+                                        spacing: 7px;
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            if line.has-icon || root.detail.has-icon: Image {
+                                                y: (parent.height - self.height) / 2;
+                                                width: 20px;
+                                                height: 20px;
+                                                source: line.has-icon ? line.icon : root.detail.small-icon;
+                                            }
+                                            if !line.has-icon && !root.detail.has-icon: GlyphTile {
+                                                y: (parent.height - self.height) / 2;
+                                                name: line.glyph != "" ? line.glyph : root.detail.glyph;
+                                                size: 20px;
+                                            }
+                                            Text {
+                                                text: line.title;
+                                                font-size: 13.5px;
+                                                font-weight: 500;
+                                                color: Theme.text;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                            }
+                                            if line.how != "": Pill {
+                                                y: (parent.height - self.height) / 2;
+                                                text: line.how;
+                                            }
+                                        }
+                                        if line.description != "": Text {
+                                            text: line.description;
+                                            font-size: 13px;
+                                            color: Theme.faint;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                width: 1px;
+                                background: Theme.line;
+                            }
+                            // Columna lateral derecha: README, categoría, código fuente y colaboradores.
+                            VerticalLayout {
+                                width: 202px;
+                                alignment: start;
+                                spacing: 18px;
+                                if root.detail.readme-url != "": VerticalLayout {
+                                    spacing: 5px;
+                                    Text {
+                                        text: "README";
+                                        font-size: 12px;
+                                        color: Theme.faint;
+                                    }
+                                    Rectangle {
+                                        height: 22px;
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            spacing: 5px;
+                                            Text {
+                                                text: "Abrir README";
+                                                font-size: 13px;
+                                                color: readme-area.has-hover ? Theme.accent : Theme.text;
+                                                vertical-alignment: center;
+                                            }
+                                            ActionIcon {
+                                                y: (parent.height - self.height) / 2;
+                                                width: 12px;
+                                                height: 12px;
+                                                name: "external";
+                                                colorize: readme-area.has-hover ? Theme.accent : Theme.dim;
+                                            }
+                                        }
+                                        readme-area := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.open-url(root.detail.readme-url);
+                                            }
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Categoría";
+                                        font-size: 12px;
+                                        color: Theme.faint;
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Pill {
+                                            text: root.detail.category;
+                                        }
+                                    }
+                                }
+                                if root.detail.repo-url != "": VerticalLayout {
+                                    spacing: 5px;
+                                    Text {
+                                        text: "Repositorio";
+                                        font-size: 12px;
+                                        color: Theme.faint;
+                                    }
+                                    Rectangle {
+                                        height: 22px;
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            spacing: 5px;
+                                            Text {
+                                                text: "Ver en GitHub";
+                                                font-size: 13px;
+                                                color: repo-area.has-hover ? Theme.accent : Theme.text;
+                                                vertical-alignment: center;
+                                            }
+                                            ActionIcon {
+                                                y: (parent.height - self.height) / 2;
+                                                width: 12px;
+                                                height: 12px;
+                                                name: "external";
+                                                colorize: repo-area.has-hover ? Theme.accent : Theme.dim;
+                                            }
+                                        }
+                                        repo-area := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.open-url(root.detail.repo-url);
+                                            }
+                                        }
+                                    }
+                                }
+                                if root.detail.contributors.length > 0: VerticalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "Colaboradores";
+                                        font-size: 12px;
+                                        color: Theme.faint;
+                                    }
+                                    for person in root.detail.contributors: Rectangle {
+                                        height: 22px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            AvatarBadge {
+                                                y: (parent.height - self.height) / 2;
+                                                photo: person.avatar;
+                                                has-photo: person.has-avatar;
+                                                initial: person.initial;
+                                                badge-color: person.color;
+                                                vermar: person.vermar;
+                                            }
+                                            Text {
+                                                text: person.name;
+                                                font-size: 13px;
+                                                color: person-area.has-hover && person.url != "" ? Theme.accent : Theme.text;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                            }
+                                        }
+                                        person-area := TouchArea {
+                                            enabled: person.url != "";
+                                            mouse-cursor: person.url != "" ? pointer : default;
+                                            clicked => {
+                                                root.open-url(person.url);
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                }
+                if root.detail-open: ThemedScrollbar {
+                    x: parent.width - self.width;
+                    height: parent.height;
+                    content-height: detail-flick.content-height;
+                    visible-height: detail-flick.height;
+                    content-y <=> detail-flick.content-y;
                 }
                 list := ListView {
                     vertical-scrollbar-policy: always-off;
@@ -2185,7 +2529,27 @@ export component Launcher inherits Window {
                             y: (parent.height - self.height) / 2;
                             data: row;
                         }
-                        Text {
+                        // En la Tienda: dos líneas (título arriba y descripción abajo,
+                        // como en Raycast). En las demás listas: una sola línea.
+                        if root.store-mode: VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: row.title;
+                                font-size: 13.5px;
+                                font-weight: 500;
+                                color: row.dim ? Theme.faint : Theme.text;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: row.subtitle;
+                                font-size: 12.5px;
+                                color: Theme.faint;
+                                overflow: elide;
+                            }
+                        }
+                        if !root.store-mode: Text {
                             text: row.title;
                             font-size: 13px;
                             color: row.dim ? Theme.faint : Theme.text;
@@ -2194,7 +2558,7 @@ export component Launcher inherits Window {
                             // Sin subtítulo (la letra…) puede usar el resto.
                             max-width: row.subtitle == "" ? 560px : 360px;
                         }
-                        Text {
+                        if !root.store-mode: Text {
                             text: row.subtitle;
                             font-size: 13px;
                             color: Theme.faint;
@@ -2235,27 +2599,37 @@ export component Launcher inherits Window {
                         }
                         // Tienda: instalada (chulo en un círculo verde, de
                         // línea) o por instalar (flecha hacia abajo en un
-                        // círculo gris), en vez de texto.
+                        // círculo gris), en vez de texto. 16 px cae en píxeles
+                        // enteros a 100 %, 125 %, 150 % y 200 %.
                         if row.badge == "" && row.kind == "@installed": Image {
                             y: (parent.height - self.height) / 2;
-                            width: 18px;
-                            height: 18px;
+                            width: 16px;
+                            height: 16px;
                             source: @image-url("icons/check-circle.svg");
                             colorize: Theme.is-dark ? #4ade80 : #16a34a;
                         }
                         if row.badge == "" && row.kind == "@install": Image {
                             y: (parent.height - self.height) / 2;
-                            width: 18px;
-                            height: 18px;
+                            width: 16px;
+                            height: 16px;
                             source: @image-url("icons/download.svg");
                             colorize: Theme.faint;
                         }
                         // Y al lado, la categoría a la que pertenece.
                         if row.category != "": CategoryIcon {
                             y: (parent.height - self.height) / 2;
-                            size: 18px;
+                            size: 16px;
                             icon: row.category;
                             colorize: Theme.dim;
+                        }
+                        // En la Tienda: avatar circular de GitHub del creador (o logo de Vermar).
+                        if root.store-mode && (row.avatar-vermar || row.has-avatar || row.avatar-initial != ""): AvatarBadge {
+                            y: (parent.height - self.height) / 2;
+                            photo: row.avatar;
+                            has-photo: row.has-avatar;
+                            initial: row.avatar-initial;
+                            badge-color: row.avatar-color;
+                            vermar: row.avatar-vermar;
                         }
                         if row.badge == "" && row.kind != "" && row.kind != "@installed" && row.kind != "@install": Text {
                             text: row.kind;
@@ -2785,27 +3159,47 @@ export component Launcher inherits Window {
                             }
                         }
                     }
+                    if root.detail-open && root.hint == "" && root.detail.has-icon: Image {
+                        y: (parent.height - self.height) / 2;
+                        width: 20px;
+                        height: 20px;
+                        source: root.detail.small-icon;
+                        opacity: footer.left-shown;
+                    }
+                    if root.detail-open && root.hint == "" && !root.detail.has-icon: GlyphTile {
+                        y: (parent.height - self.height) / 2;
+                        name: root.detail.glyph;
+                        size: 20px;
+                        opacity: footer.left-shown;
+                    }
+                    if root.store-mode && !root.detail-open && root.hint == "": GlyphTile {
+                        y: (parent.height - self.height) / 2;
+                        name: "store";
+                        size: 20px;
+                        opacity: footer.left-shown;
+                    }
                     if root.emoji-mode && !root.colors && root.hint == "": GlyphTile {
                         y: (parent.height - self.height) / 2;
                         name: root.fonts ? "fonts" : root.logos ? "svgl" : "emoji";
-                        size: 18px;
+                        size: 20px;
                         opacity: footer.left-shown;
                     }
                     if root.spotify-search && root.hint == "": GlyphTile {
                         y: (parent.height - self.height) / 2;
                         name: root.view-glyph;
-                        size: 18px;
+                        size: 20px;
                         opacity: footer.left-shown;
                     }
-                    if !root.emoji-mode && !root.spotify-search && root.has-card && root.card-kind == "media" && root.hint == "": GlyphTile {
+                    if !root.emoji-mode && !root.spotify-search && !root.store-mode && !root.detail-open && root.has-card && root.card-kind == "media" && root.hint == "": GlyphTile {
                         y: (parent.height - self.height) / 2;
                         name: "music";
-                        size: 18px;
+                        size: 20px;
                         opacity: footer.left-shown;
                     }
                     left-text := Text {
                         opacity: footer.left-shown;
                         text: root.hint != "" ? root.hint
+                            : root.detail-open ? root.detail.name
                             : root.colors ? root.view-title
                             : root.emoji-mode && root.emoji-selected-name != "" ? (root.fonts ? "Google Fonts — " : root.logos ? "SVG Logos — " : "Buscar emoji — ") + root.emoji-selected-name
                             : root.emoji-mode ? (root.fonts ? "Google Fonts" : root.logos ? "SVG Logos" : "Buscar emoji")
@@ -2816,7 +3210,7 @@ export component Launcher inherits Window {
                         vertical-alignment: center;
                         font-size: 12px;
                         color: root.hint != "" ? Theme.text
-                            : (root.emoji-mode && root.emoji-selected-name != "") || root.spotify-search || (root.has-card && root.card-kind == "media") ? Theme.dim
+                            : root.detail-open || (root.emoji-mode && root.emoji-selected-name != "") || root.spotify-search || (root.has-card && root.card-kind == "media") ? Theme.dim
                             : Theme.faint;
                         overflow: elide;
                         horizontal-stretch: 1;
@@ -2925,15 +3319,16 @@ export component Launcher inherits Window {
                 }
             }
         }
-        // --- Selector de categorías de emoji (arriba a la derecha, estilo Raycast) ---
+        // --- Selector de categorías (arriba a la derecha, tamaño compacto estilo Raycast) ---
         category-panel := Rectangle {
             visible: root.picker && root.category-open;
             x: parent.width - self.width - 14px;
             y: 52px;
             width: root.category-width;
-            // En la Tienda, una línea separa "Instaladas" de las categorías.
-            property <bool> store-sep: root.store-mode && cat-filter.text == "" && root.emoji-categories.length > 1;
-            height: Math.min(392px, 40px + Math.max(1, root.emoji-categories.length) * 32px + 14px + (self.store-sep ? 17px : 0px));
+            // En la Tienda hay dos separadores (16 px = 20 phx exactos a 125 %):
+            // antes de "Vermar" (2) y antes de la primera categoría (4).
+            property <bool> store-sep: root.store-mode && cat-filter.text == "" && root.emoji-categories.length > 4;
+            height: Math.min(292px, 38px + Math.max(1, root.emoji-categories.length) * 32px + 12px + (self.store-sep ? 32px : 0px));
             border-radius: 10px;
             border-width: 1px;
             border-color: Theme.line;
@@ -2945,27 +3340,28 @@ export component Launcher inherits Window {
             TouchArea { }
             VerticalLayout {
                 Rectangle {
-                    height: 40px;
+                    height: 36px;
                     cat-filter := TextInput {
-                        x: 16px;
-                        width: parent.width - 32px;
+                        x: 14px;
+                        width: parent.width - 28px;
                         height: parent.height;
                         vertical-alignment: center;
-                        font-size: 14px;
+                        font-size: 13.5px;
                         color: Theme.text;
                         selection-background-color: Theme.accent.with-alpha(0.35);
                         single-line: true;
                         edited => {
                             root.category-hover = 0;
+                            cat-list.content-y = 0;
                             root.emoji-category-filter-edited(self.text);
                         }
                     }
                     if cat-filter.text == "": Text {
-                        x: 16px;
+                        x: 14px;
                         height: parent.height;
                         vertical-alignment: center;
                         text: root.store-mode ? "Buscar categorías…" : "Buscar…";
-                        font-size: 14px;
+                        font-size: 13.5px;
                         color: Theme.faint;
                     }
                 }
@@ -2976,7 +3372,7 @@ export component Launcher inherits Window {
                 if root.emoji-categories.length == 0: Rectangle {
                     height: 36px;
                     Text {
-                        x: 16px;
+                        x: 14px;
                         height: parent.height;
                         text: "Sin resultados";
                         font-size: 12px;
@@ -2986,61 +3382,76 @@ export component Launcher inherits Window {
                 }
                 // Aire arriba y abajo de la lista, como en Raycast.
                 if root.emoji-categories.length > 0: Rectangle { height: 6px; }
-                if root.emoji-categories.length > 0: ListView {
-                    vertical-stretch: 1;
-                    for cat[c] in root.emoji-categories: cat-row-item := Rectangle {
-                        property <bool> sep: category-panel.store-sep && cat.index == 0 && c > 0;
-                        height: 32px + (self.sep ? 17px : 0px);
-                        background: transparent;
-                        if cat-row-item.sep: Rectangle {
-                            x: 0;
-                            y: 8px;
-                            width: parent.width;
-                            height: 1px;
-                            background: Theme.line;
-                        }
-                        Rectangle {
-                            x: 6px;
-                            y: cat-row-item.sep ? 17px : 0px;
-                            width: parent.width - 12px;
-                            height: 32px;
-                            border-radius: 6px;
-                            background: c == root.category-hover ? Theme.tint.mix(Theme.background, 0.3) : transparent;
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    root.emoji-category = cat.index;
-                                    root.close-category-dropdown();
-                                    root.emoji-category-changed(cat.index);
-                                }
-                                changed has-hover => {
-                                    if (self.has-hover) {
-                                        root.category-hover = c;
+                Rectangle {
+                    visible: root.emoji-categories.length > 0;
+                    vertical-stretch: root.emoji-categories.length > 0 ? 1 : 0;
+                    clip: true;
+                    cat-list := ListView {
+                        width: parent.width;
+                        height: parent.height;
+                        vertical-scrollbar-policy: always-off;
+                        for cat[c] in root.emoji-categories: cat-row-item := Rectangle {
+                            property <bool> sep: category-panel.store-sep && (cat.index == 2 || cat.index == 4) && c > 0;
+                            height: 32px + (self.sep ? 16px : 0px);
+                            background: transparent;
+                            if cat-row-item.sep: Rectangle {
+                                x: 0;
+                                y: 8px;
+                                width: parent.width;
+                                height: 1px;
+                                background: Theme.line;
+                            }
+                            Rectangle {
+                                x: 6px;
+                                y: cat-row-item.sep ? 16px : 0px;
+                                width: parent.width - 12px;
+                                height: 32px;
+                                border-radius: 6px;
+                                background: c == root.category-hover ? Theme.tint.mix(Theme.background, 0.3) : transparent;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.emoji-category = cat.index;
+                                        root.close-category-dropdown();
+                                        root.emoji-category-changed(cat.index);
+                                    }
+                                    changed has-hover => {
+                                        if (self.has-hover) {
+                                            root.category-hover = c;
+                                        }
                                     }
                                 }
-                            }
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: 10px;
-                                CategoryIcon {
-                                    y: (parent.height - self.height) / 2;
-                                    size: 18px;
-                                    icon: cat.icon;
-                                    colorize: Theme.text;
-                                }
-                                Text {
-                                    text: cat.label;
-                                    font-size: 13px;
-                                    color: Theme.text;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 1;
-                                    overflow: elide;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+                                    CategoryIcon {
+                                        y: (parent.height - self.height) / 2;
+                                        size: 16px;
+                                        icon: cat.icon;
+                                        colorize: Theme.text;
+                                    }
+                                    Text {
+                                        text: cat.label;
+                                        font-size: 13px;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
                                 }
                             }
                         }
                     }
+                    ThemedScrollbar {
+                        x: parent.width - self.width;
+                        height: parent.height;
+                        content-height: cat-list.content-height;
+                        visible-height: cat-list.visible-height;
+                        content-y <=> cat-list.content-y;
+                    }
                 }
+                if root.emoji-categories.length > 0: Rectangle { height: 6px; }
             }
         }
         actions-panel := Rectangle {

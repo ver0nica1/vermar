@@ -18,6 +18,7 @@ vermar-clipboard = { path = "crates/vermar-clipboard" }
 vermar-files = { path = "crates/vermar-files" }
 vermar-processes = { path = "crates/vermar-processes" }
 vermar-translate = { path = "crates/vermar-translate" }
+vermar-extensions = { path = "crates/vermar-extensions" }
 vermar-editors = { path = "crates/vermar-editors" }
 vermar-colors = { path = "crates/vermar-colors" }
 vermar-svgl = { path = "crates/vermar-svgl" }

@@ -1,0 +1,724 @@
+//! Extensiones hechas para Raycast, dentro de Vermar.
+//!
+//! Cada extensión instalada (`%LOCALAPPDATA%\vermar\extensions\<nombre>`)
+//! pone sus comandos en la búsqueda. Al abrir uno, el puente de Node
+//! (`bridge/host.js`) lo corre tal como viene y manda lo que muestra (una
+//! lista con sus secciones, íconos y acciones); aquí eso se vuelve filas de
+//! Vermar, y lo que hace el usuario (elegir una acción, escribir, elegir en
+//! el selector de arriba) vuelve a la extensión.
+
+pub mod catalog;
+pub mod images;
+pub mod installer;
+pub mod manifest;
+pub mod metadata;
+mod session;
+pub mod tree;
+
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use vermar_core::{Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, score};
+
+pub use manifest::{Command, Extension, Mode};
+pub use session::bridge_dir;
+use session::Session;
+use tree::Node;
+
+/// Prefijo escondido de la vista de una extensión: la app busca
+/// `"extview <texto>"` y aquí salen las filas de la vista abierta.
+pub const VIEW_PREFIX: &str = "extview";
+
+/// Lo que la app hace por la extensión ([`Outcome::App`]).
+pub mod app {
+    /// Se abrió un comando con vista: entrar a ella.
+    pub const OPEN: &str = "ext:open";
+    /// Se abrió un comando sin vista: la ventana se va y el comando sigue.
+    pub const RUN: &str = "ext:run";
+    /// Una acción que ya se le avisó a la extensión: no hay nada que hacer.
+    pub const IDLE: &str = "ext:idle";
+}
+
+const OPEN_COMMAND: u32 = u32::MAX;
+
+/// Un aviso o pedido de la extensión para la app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Notice {
+    Toast { style: ToastStyle, text: String },
+    HideToast,
+    /// El aviso flotante abajo de la pantalla; la ventana se va.
+    Hud(String),
+    Copy(String),
+    Paste(String),
+    Open(String),
+    /// Cerrar la ventana.
+    Close,
+    ClearSearch,
+    /// El comando sin vista terminó.
+    Done,
+    /// Falló: el mensaje, para mostrarlo.
+    Error(String),
+    /// La extensión espera una respuesta: contestar con [`ExtensionsControl::reply`].
+    Request { id: u64, what: String },
+    OpenPreferences,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastStyle {
+    Success,
+    Failure,
+    Working,
+}
+
+/// Lo que la app necesita para dibujar la vista abierta.
+#[derive(Debug, Clone, Default)]
+pub struct ViewInfo {
+    /// El título (arriba, al lado de la flecha).
+    pub title: String,
+    pub placeholder: String,
+    pub loading: bool,
+    /// Las opciones del selector de arriba a la derecha (vacío: no hay).
+    pub dropdown: Vec<String>,
+    /// La elegida.
+    pub dropdown_index: usize,
+    /// Si la extensión fija el texto de la búsqueda.
+    pub search_text: Option<String>,
+    /// Cuántas vistas hay encima de la primera (Esc vuelve a la anterior).
+    pub depth: usize,
+    /// El ícono de la extensión.
+    pub icon: Option<String>,
+}
+
+type Waker = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+struct Inner {
+    /// Cambia con cada comando abierto: lo que llegue de uno anterior se ignora.
+    generation: u64,
+    session: Option<Session>,
+    /// La extensión y el comando abiertos.
+    current: Option<(Extension, Command)>,
+    tree: Option<Node>,
+    depth: usize,
+    notices: Vec<Notice>,
+    changed: bool,
+    /// Lo último que se le mandó como texto de búsqueda.
+    search_sent: Option<String>,
+    waker: Option<Waker>,
+}
+
+/// El lado de la app: abrir comandos, saber qué mostrar y contestarle a la
+/// extensión. Se comparte con el proveedor.
+#[derive(Clone, Default)]
+pub struct ExtensionsControl {
+    inner: Arc<Mutex<Inner>>,
+    installed: Arc<Mutex<Vec<Extension>>>,
+}
+
+impl ExtensionsControl {
+    /// Lo que se llama (desde otro hilo) cuando la extensión manda algo.
+    pub fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
+        let waker: Waker = Arc::new(waker);
+        let ready = waker.clone();
+        let inner = self.inner.clone();
+        images::on_ready(Arc::new(move |_| {
+            inner.lock().unwrap().changed = true;
+            ready();
+        }));
+        self.inner.lock().unwrap().waker = Some(waker);
+    }
+
+    /// Vuelve a leer las extensiones instaladas.
+    pub fn reload(&self) {
+        *self.installed.lock().unwrap() = manifest::installed();
+    }
+
+    pub fn installed(&self) -> Vec<Extension> {
+        self.installed.lock().unwrap().clone()
+    }
+
+    fn command(&self, ext: &str, cmd: &str) -> Option<(Extension, Command)> {
+        let list = self.installed.lock().unwrap();
+        let ext = list.iter().find(|e| e.name == ext)?;
+        let cmd = ext.commands.iter().find(|c| c.name == cmd)?;
+        Some((ext.clone(), cmd.clone()))
+    }
+
+    /// Abre un comando (y cierra el que estaba).
+    pub fn open(&self, ext_name: &str, cmd_name: &str) -> Result<Mode, String> {
+        let (ext, cmd) = self
+            .command(ext_name, cmd_name)
+            .ok_or("Esa extensión ya no está instalada.")?;
+        let generation = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.session = None;
+            inner.generation += 1;
+            inner.tree = None;
+            inner.depth = 0;
+            inner.notices.clear();
+            inner.search_sent = None;
+            inner.current = Some((ext.clone(), cmd.clone()));
+            inner.generation
+        };
+        let on_line = {
+            let inner = self.inner.clone();
+            move |message: Value| receive(&inner, generation, message)
+        };
+        let on_exit = {
+            let inner = self.inner.clone();
+            move |log: String| exited(&inner, generation, log)
+        };
+        let session = Session::start(&ext.dir, &ext.name, &cmd.name, on_line, on_exit)?;
+        self.inner.lock().unwrap().session = Some(session);
+        Ok(cmd.mode)
+    }
+
+    /// Cierra el comando abierto.
+    pub fn close(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.generation += 1;
+        inner.session = None;
+        inner.current = None;
+        inner.tree = None;
+        inner.depth = 0;
+        inner.search_sent = None;
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.inner.lock().unwrap().current.is_some()
+    }
+
+    /// ¿Está abierto un comando de la extensión `slug`?
+    pub fn is_open_extension(&self, slug: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .current
+            .as_ref()
+            .is_some_and(|(ext, _)| ext.name == slug)
+    }
+
+    /// ¿Cambió la vista desde la última vez?
+    pub fn take_changed(&self) -> bool {
+        std::mem::take(&mut self.inner.lock().unwrap().changed)
+    }
+
+    pub fn take_notices(&self) -> Vec<Notice> {
+        std::mem::take(&mut self.inner.lock().unwrap().notices)
+    }
+
+    fn send(&self, message: Value) {
+        if let Some(session) = self.inner.lock().unwrap().session.as_mut() {
+            session.send(&message);
+        }
+    }
+
+    fn event(&self, node: u64, name: &str, args: Value) {
+        self.send(json!({ "t": "event", "node": node, "name": name, "args": args }));
+    }
+
+    /// La respuesta a un [`Notice::Request`].
+    pub fn reply(&self, id: u64, value: Result<Value, String>) {
+        self.send(match value {
+            Ok(value) => json!({ "t": "reply", "id": id, "value": value }),
+            Err(error) => json!({ "t": "reply", "id": id, "error": error }),
+        });
+    }
+
+    /// Esc: vuelve a la vista anterior. `false` si ya está en la primera.
+    pub fn pop(&self) -> bool {
+        if self.inner.lock().unwrap().depth <= 1 {
+            return false;
+        }
+        self.send(json!({ "t": "pop" }));
+        true
+    }
+
+    /// Se escribió en la búsqueda: si la extensión busca por su cuenta, se le avisa.
+    pub fn search(&self, text: &str) {
+        let target = {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(root) = inner.tree.as_ref() else {
+                return;
+            };
+            if !root.listens("onSearchTextChange") || inner.search_sent.as_deref() == Some(text) {
+                return;
+            }
+            let id = root.id;
+            inner.search_sent = Some(text.to_string());
+            id
+        };
+        self.event(target, "onSearchTextChange", json!([text]));
+    }
+
+    /// Se eligió la opción `index` del selector de arriba.
+    pub fn pick(&self, index: usize) {
+        let found = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .tree
+                .as_ref()
+                .and_then(|root| root.slot("searchBarAccessory"))
+                .and_then(|d| tree::dropdown_items(d).into_iter().nth(index).map(|(_, v)| (d.id, v)))
+        };
+        if let Some((id, value)) = found {
+            self.event(id, "onChange", json!([value]));
+        }
+    }
+
+    /// Lo que la app necesita para dibujar la vista.
+    pub fn view(&self) -> Option<ViewInfo> {
+        let inner = self.inner.lock().unwrap();
+        let (ext, cmd) = inner.current.as_ref()?;
+        let mut info = ViewInfo {
+            title: cmd.title.clone(),
+            placeholder: "Buscar…".into(),
+            loading: inner.tree.is_none(),
+            depth: inner.depth,
+            icon: cmd
+                .icon
+                .as_ref()
+                .or(ext.icon.as_ref())
+                .map(|p| p.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let Some(root) = inner.tree.as_ref() else {
+            return Some(info);
+        };
+        if let Some(title) = root.str("navigationTitle") {
+            info.title = title.to_string();
+        }
+        if let Some(p) = root.str("searchBarPlaceholder") {
+            info.placeholder = p.to_string();
+        }
+        info.loading = root.flag("isLoading");
+        info.search_text = root.str("searchText").map(str::to_string);
+        if let Some(dropdown) = root.slot("searchBarAccessory") {
+            let items = tree::dropdown_items(dropdown);
+            let value = dropdown.props.get("value");
+            info.dropdown_index = items
+                .iter()
+                .position(|(_, v)| Some(v) == value)
+                .unwrap_or(0);
+            info.dropdown = items.into_iter().map(|(t, _)| t).collect();
+        }
+        Some(info)
+    }
+
+    /// Las filas de la vista, filtradas por `text` si la extensión no busca
+    /// por su cuenta.
+    fn rows(&self, text: &str, out: &mut Vec<ResultItem>) {
+        let inner = self.inner.lock().unwrap();
+        let (Some(root), Some((ext, _))) = (inner.tree.as_ref(), inner.current.as_ref()) else {
+            return;
+        };
+        let assets = ext.dir.join("assets");
+        let mut rows = Vec::new();
+        match root.ty.as_str() {
+            "List" | "Grid" => {
+                let filter = !root.listens("onSearchTextChange") || root.flag("filtering");
+                let mut fuzzy = Fuzzy::new();
+                fuzzy.set_query(text);
+                let mut empty = None;
+                for child in &root.children {
+                    match child.ty.as_str() {
+                        "List.Section" | "Grid.Section" => {
+                            let section = child.str("title").unwrap_or_default().to_string();
+                            for item in &child.children {
+                                rows.push((item, section.clone()));
+                            }
+                        }
+                        "List.Item" | "Grid.Item" => rows.push((child, String::new())),
+                        "List.EmptyView" | "Grid.EmptyView" => empty = Some(child),
+                        _ => {}
+                    }
+                }
+                let typed = text.trim();
+                rows.retain(|(item, _)| {
+                    if !filter || typed.is_empty() {
+                        return true;
+                    }
+                    let mut hay = vec![item.text("title").unwrap_or_default()];
+                    hay.extend(item.text("subtitle"));
+                    if let Some(words) = item.props.get("keywords").and_then(Value::as_array) {
+                        hay.extend(words.iter().filter_map(tree::text_of));
+                    }
+                    hay.iter().any(|h| fuzzy.score(h).is_some())
+                });
+                for (i, (item, section)) in rows.iter().enumerate() {
+                    out.push(row(item, section, i, &assets));
+                }
+                if rows.is_empty()
+                    && !root.flag("isLoading")
+                    && let Some(empty) = empty
+                {
+                    let mut r = row(empty, "", 0, &assets);
+                    r.subtitle = empty.text("description").unwrap_or_default();
+                    out.push(r);
+                }
+            }
+            "Detail" => {
+                let markdown = root.text("markdown").unwrap_or_default();
+                let actions = root.slot("actions");
+                for (i, line) in tree::markdown_lines(&markdown).into_iter().enumerate() {
+                    let mut item = ResultItem::new(format!("extrow:{}:{i}", root.id), line, Action::Custom(0))
+                        .score(score::TOP + 100_000 - i as u32)
+                        .no_usage()
+                        .icon(Icon::None);
+                    add_actions(&mut item, actions);
+                    out.push(item);
+                }
+            }
+            "Form" => out.push(
+                ResultItem::new("extrow:form", "Esta extensión usa un formulario", Action::Custom(u32::MAX - 1))
+                    .subtitle("Vermar todavía no puede mostrar formularios de extensiones.")
+                    .icon(Icon::Builtin("info"))
+                    .no_usage()
+                    .primary_label(""),
+            ),
+            _ => {}
+        }
+    }
+
+    /// Se eligió la acción `index` de una fila.
+    fn activate(&self, key: &str, index: u32) -> Result<Outcome, String> {
+        let Some(id) = key
+            .strip_prefix("extrow:")
+            .and_then(|rest| rest.split(':').next())
+            .and_then(|id| id.parse::<u64>().ok())
+        else {
+            return Ok(Outcome::App(app::IDLE));
+        };
+        let target = {
+            let inner = self.inner.lock().unwrap();
+            let Some(root) = inner.tree.as_ref() else {
+                return Ok(Outcome::App(app::IDLE));
+            };
+            let node = root.find(id).unwrap_or(root);
+            let list = tree::actions(node.slot("actions"));
+            list.get(index as usize).map(|a| (a.node.id, a.node.ty.clone(), a.node.listens("onAction")))
+        };
+        match target {
+            Some((node, _, true)) => {
+                self.event(node, "onAction", json!([]));
+                Ok(Outcome::App(app::IDLE))
+            }
+            Some((_, ty, false)) => Ok(Outcome::Warn(format!(
+                "Vermar todavía no sabe hacer esta acción ({ty})."
+            ))),
+            None => Ok(Outcome::App(app::IDLE)),
+        }
+    }
+}
+
+/// Una fila de la vista.
+fn row(item: &Node, section: &str, index: usize, assets: &std::path::Path) -> ResultItem {
+    let title = item.text("title").unwrap_or_default();
+    let icon_value = item.props.get("icon").or_else(|| item.props.get("content"));
+    let (icon, round) = tree::icon(icon_value, assets);
+    let (accessory, tag) = tree::accessories(item.props.get("accessories"));
+    let mut r = ResultItem::new(format!("extrow:{}", item.id), title, Action::Custom(0))
+        .subtitle(item.text("subtitle").unwrap_or_default())
+        .score(score::TOP + 100_000 - index as u32)
+        .no_usage()
+        .icon(icon)
+        .round_icon(round)
+        .section(section.to_string())
+        .accessory(accessory);
+    r.tag = tag;
+    add_actions(&mut r, item.slot("actions"));
+    r
+}
+
+/// Las acciones del `ActionPanel`: la primera es Enter y las demás van al
+/// panel de Ctrl+K, con sus atajos y submenús.
+fn add_actions(item: &mut ResultItem, panel: Option<&Node>) {
+    let list = tree::actions(panel);
+    let mut actions = list.iter().enumerate().map(|(i, a)| {
+        let (label, action) = tree::action_of(a.node, i);
+        (label, action, tree::shortcut(a.node.props.get("shortcut")), a.submenu.clone())
+    });
+    match actions.next() {
+        Some((label, action, _, _)) => {
+            item.action = action;
+            item.primary_label = Some(tree::intern(&label));
+        }
+        None => item.primary_label = Some(""),
+    }
+    for (label, action, shortcut, submenu) in actions {
+        item.extra_actions.push(vermar_core::NamedAction {
+            label,
+            action,
+            shortcut,
+            submenu: submenu.map(|title| vermar_core::Submenu { title, shortcut: "" }),
+        });
+    }
+}
+
+/// Un mensaje del puente.
+fn receive(inner: &Arc<Mutex<Inner>>, generation: u64, message: Value) {
+    let mut guard = inner.lock().unwrap();
+    if guard.generation != generation {
+        return;
+    }
+    let text = |key: &str| message.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    let notice = match message.get("t").and_then(Value::as_str).unwrap_or_default() {
+        "render" => {
+            guard.tree = message
+                .get("root")
+                .and_then(|r| serde_json::from_value::<Node>(r.clone()).ok());
+            guard.depth = message.get("depth").and_then(Value::as_u64).unwrap_or(1) as usize;
+            guard.changed = true;
+            None
+        }
+        "toast" if message.get("hide").is_some() => Some(Notice::HideToast),
+        "toast" => {
+            let style = match text("style").as_str() {
+                "FAILURE" => ToastStyle::Failure,
+                "ANIMATED" => ToastStyle::Working,
+                _ => ToastStyle::Success,
+            };
+            let mut line = text("title");
+            let detail = text("message");
+            if !detail.is_empty() {
+                line = format!("{line}: {detail}");
+            }
+            Some(Notice::Toast { style, text: line })
+        }
+        "hud" => Some(Notice::Hud(text("text"))),
+        "copy" => Some(Notice::Copy(text("text"))),
+        "paste" => Some(Notice::Paste(text("text"))),
+        "open" => Some(Notice::Open(text("target"))),
+        "close" => Some(Notice::Close),
+        "clearSearch" | "popToRoot" => Some(Notice::ClearSearch),
+        "done" => Some(Notice::Done),
+        "error" => Some(Notice::Error(text("message"))),
+        "openPreferences" => Some(Notice::OpenPreferences),
+        "request" => Some(Notice::Request {
+            id: message.get("id").and_then(Value::as_u64).unwrap_or(0),
+            what: text("what"),
+        }),
+        _ => None,
+    };
+    if let Some(n) = notice {
+        guard.notices.push(n);
+    }
+    let waker = guard.waker.clone();
+    drop(guard);
+    if let Some(wake) = waker {
+        wake();
+    }
+}
+
+/// El proceso terminó. Si fue antes de mostrar nada y no avisó por qué, se
+/// avisa con lo último que escribió.
+fn exited(inner: &Arc<Mutex<Inner>>, generation: u64, log: String) {
+    let mut guard = inner.lock().unwrap();
+    if guard.generation != generation {
+        return;
+    }
+    let reported = guard.notices.iter().any(|n| matches!(n, Notice::Error(_) | Notice::Done));
+    let is_view = guard.current.as_ref().is_some_and(|(_, c)| c.mode == Mode::View);
+    if !reported && (is_view || !log.is_empty()) {
+        let last = log.lines().last().unwrap_or("La extensión se cerró.").to_string();
+        guard.notices.push(Notice::Error(last));
+    }
+    guard.session = None;
+    let waker = guard.waker.clone();
+    drop(guard);
+    if let Some(wake) = waker {
+        wake();
+    }
+}
+
+/// El proveedor: los comandos de las extensiones en la búsqueda y las filas
+/// de la vista abierta.
+pub struct ExtensionsProvider {
+    control: ExtensionsControl,
+}
+
+impl Default for ExtensionsProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ExtensionsProvider {
+    pub fn new() -> Self {
+        let control = ExtensionsControl::default();
+        control.reload();
+        Self { control }
+    }
+
+    pub fn control(&self) -> ExtensionsControl {
+        self.control.clone()
+    }
+
+    fn command_items(&self) -> Vec<ResultItem> {
+        let mut out = Vec::new();
+        for ext in self.control.installed() {
+            for cmd in ext.commands.iter().filter(|c| c.mode != Mode::MenuBar) {
+                let icon = cmd
+                    .icon
+                    .as_ref()
+                    .map(|p| Icon::Image(p.to_string_lossy().into_owned()))
+                    .unwrap_or(Icon::Builtin("store"));
+                let subtitle = if cmd.subtitle.is_empty() { &ext.title } else { &cmd.subtitle };
+                out.push(
+                    ResultItem::new(
+                        format!("ext:{}/{}", ext.name, cmd.name),
+                        cmd.title.clone(),
+                        Action::Custom(OPEN_COMMAND),
+                    )
+                    .subtitle(subtitle.clone())
+                    .kind("Comando")
+                    .icon(icon)
+                    .primary_label("Abrir comando"),
+                );
+            }
+        }
+        out
+    }
+}
+
+impl Provider for ExtensionsProvider {
+    fn name(&self) -> &'static str {
+        "extensions"
+    }
+
+    fn claims(&self, raw: &str) -> bool {
+        vermar_core::strip_prefix(raw.trim_start(), VIEW_PREFIX).is_some()
+    }
+
+    fn query(&mut self, query: &mut Query, out: &mut Vec<ResultItem>) {
+        if let Some(rest) = vermar_core::strip_prefix(query.raw.trim_start(), VIEW_PREFIX) {
+            return self.control.rows(rest, out);
+        }
+        for mut item in self.command_items() {
+            let hay = format!("{} {}", item.title, item.subtitle);
+            if let Some(s) = query.fuzzy.score(&item.title).or_else(|| query.fuzzy.score(&hay)) {
+                item.score = score::FUZZY_BASE + s;
+                out.push(item);
+            }
+        }
+    }
+
+    fn commands(&mut self, out: &mut Vec<ResultItem>) {
+        out.extend(self.command_items());
+    }
+
+    fn resolve(&mut self, key: &str) -> Option<ResultItem> {
+        self.command_items().into_iter().find(|i| i.key == key)
+    }
+
+    fn run_custom(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {
+        if id == OPEN_COMMAND
+            && let Some((ext, cmd)) = item.key.strip_prefix("ext:").and_then(|k| k.split_once('/'))
+        {
+            return match self.control.open(ext, cmd)? {
+                Mode::View => Ok(Outcome::App(app::OPEN)),
+                _ => Ok(Outcome::App(app::RUN)),
+            };
+        }
+        self.control.activate(&item.key, id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn control_with(tree: Value) -> ExtensionsControl {
+        let control = ExtensionsControl::default();
+        {
+            let mut inner = control.inner.lock().unwrap();
+            inner.current = Some((
+                Extension {
+                    name: "demo".into(),
+                    title: "Demo".into(),
+                    description: String::new(),
+                    dir: "no-existe".into(),
+                    icon: None,
+                    commands: Vec::new(),
+                },
+                Command {
+                    name: "index".into(),
+                    title: "Buscar códigos".into(),
+                    subtitle: String::new(),
+                    description: String::new(),
+                    mode: Mode::View,
+                    icon: None,
+                },
+            ));
+            inner.tree = serde_json::from_value(tree).ok();
+            inner.depth = 1;
+        }
+        control
+    }
+
+    #[test]
+    fn filas_de_una_lista() {
+        let control = control_with(json!({
+            "id": 1, "type": "List", "props": {"searchBarPlaceholder": "Filtrar"},
+            "children": [
+                {"id": 2, "type": "List.Section", "props": {"title": "2xx"}, "children": [
+                    {"id": 3, "type": "List.Item", "props": {"title": "200", "subtitle": "OK", "keywords": ["OK"]},
+                     "slots": {"actions": {"id": 4, "type": "ActionPanel", "children": [
+                        {"id": 5, "type": "Action.CopyToClipboard", "props": {"title": "Copy Code", "content": "200"}},
+                        {"id": 6, "type": "Action", "props": {"title": "Más", "shortcut": {"modifiers": ["cmd"], "key": "m"}}, "on": ["onAction"]}
+                     ]}}},
+                    {"id": 7, "type": "List.Item", "props": {"title": "404", "subtitle": "Not Found"}}
+                ]}
+            ]
+        }));
+        let mut out = Vec::new();
+        control.rows("", &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].section, "2xx");
+        assert_eq!(out[0].action, Action::Copy("200".into()));
+        assert_eq!(out[0].primary_label, Some("Copy Code"));
+        assert_eq!(out[0].extra_actions[0].shortcut, "Ctrl+M");
+        assert!(out[0].score > out[1].score);
+        // Sin `onSearchTextChange`, Vermar filtra.
+        let mut out = Vec::new();
+        control.rows("not found", &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].title, "404");
+        let view = control.view().unwrap();
+        assert_eq!(view.title, "Buscar códigos");
+        assert_eq!(view.placeholder, "Filtrar");
+    }
+
+    #[test]
+    fn selector_de_arriba() {
+        let control = control_with(json!({
+            "id": 1, "type": "List", "props": {},
+            "slots": {"searchBarAccessory": {"id": 9, "type": "List.Dropdown", "props": {"value": "best"}, "on": ["onChange"],
+                "children": [
+                    {"id": 10, "type": "List.Dropdown.Item", "props": {"title": "Front Page", "value": "frontpage"}},
+                    {"id": 11, "type": "List.Dropdown.Section", "children": [
+                        {"id": 12, "type": "List.Dropdown.Item", "props": {"title": "Best", "value": "best"}}
+                    ]}
+                ]}}
+        }));
+        let view = control.view().unwrap();
+        assert_eq!(view.dropdown, vec!["Front Page", "Best"]);
+        assert_eq!(view.dropdown_index, 1);
+    }
+
+    #[test]
+    fn mensajes_del_puente() {
+        let control = control_with(json!({"id": 1, "type": "List"}));
+        let generation = control.inner.lock().unwrap().generation;
+        receive(&control.inner, generation, json!({"t": "toast", "style": "FAILURE", "title": "Falló", "message": "sin red"}));
+        receive(&control.inner, generation, json!({"t": "hud", "text": "Copiado"}));
+        receive(&control.inner, generation + 1, json!({"t": "hud", "text": "viejo"}));
+        assert_eq!(
+            control.take_notices(),
+            vec![
+                Notice::Toast { style: ToastStyle::Failure, text: "Falló: sin red".into() },
+                Notice::Hud("Copiado".into()),
+            ]
+        );
+    }
+}

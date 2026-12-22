@@ -16,8 +16,8 @@ use crate::usage::Usage;
 
 /// Máximo de resultados que se muestran; más que esto nadie los mira.
 const MAX_RESULTS: usize = 50;
-/// Lo mismo, en las vistas con secciones propias.
-const MAX_VIEW: usize = 1000;
+/// Lo mismo, en las vistas con secciones propias (y la Tienda).
+const MAX_VIEW: usize = 2500;
 /// Cuántas sugerencias se muestran con la barra vacía.
 const MAX_SUGGESTIONS: usize = 6;
 
@@ -128,6 +128,23 @@ impl Engine {
         out
     }
 
+    /// Todos los comandos reales de la herramienta `tool_index` (aunque esté
+    /// desinstalada), con sus títulos e íconos propios para la Tienda.
+    pub fn tool_commands(&mut self, tool_index: usize) -> Vec<ResultItem> {
+        let mut out = Vec::new();
+        for provider in &mut self.providers {
+            let name = provider.name();
+            let mut commands = Vec::new();
+            provider.commands(&mut commands);
+            out.extend(
+                commands
+                    .into_iter()
+                    .filter(|c| crate::tools::tool_of(name, &c.key) == Some(tool_index)),
+            );
+        }
+        out
+    }
+
     /// El resultado de clave `key`, aunque su herramienta esté apagada, y el
     /// nombre de esa herramienta (para los avisos de Ajustes).
     pub fn owner_of(&mut self, key: &str) -> Option<(ResultItem, Option<&'static str>)> {
@@ -229,8 +246,10 @@ impl Engine {
         // se respeta el orden de los proveedores.
         self.results.sort_by_key(|r| std::cmp::Reverse(r.score));
         // Una vista con sus propias secciones (la letra, tu biblioteca…) se ve
-        // completa.
-        let view = self.claimant.is_some() && self.results.iter().any(|r| !r.section.is_empty());
+        // completa. Las extensiones y la Tienda también.
+        let view = self.claimant.is_some()
+            && (self.results.iter().any(|r| !r.section.is_empty())
+                || matches!(self.mode(), Some("extensions" | "store")));
         self.results
             .truncate(if view { MAX_VIEW } else { MAX_RESULTS });
         &self.results

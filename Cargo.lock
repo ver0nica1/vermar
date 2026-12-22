@@ -4674,6 +4674,7 @@ dependencies = [
  "vermar-colors",
  "vermar-core",
  "vermar-editors",
+ "vermar-extensions",
  "vermar-files",
  "vermar-fonts",
  "vermar-media",
@@ -4739,6 +4740,16 @@ name = "vermar-editors"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "vermar-core",
+]
+
+[[package]]
+name = "vermar-extensions"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ureq",
  "vermar-core",
 ]
 

@@ -1,0 +1,122 @@
+//! El proceso del puente (`node bridge/host.js …`) de un comando abierto:
+//! lo arranca, lee lo que manda y le escribe los eventos.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+
+use serde_json::Value;
+
+/// Dónde está el puente: junto a `vermar.exe` (`bridge\host.js`), o el de la
+/// carpeta del proyecto mientras se programa. `VERMAR_BRIDGE` lo cambia.
+pub fn bridge_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("VERMAR_BRIDGE") {
+        return Some(PathBuf::from(dir));
+    }
+    let next_to_exe = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join("bridge")));
+    let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("bridge");
+    [next_to_exe, Some(dev)]
+        .into_iter()
+        .flatten()
+        .find(|d| d.join("host.js").is_file())
+}
+
+/// Un comando corriendo.
+pub struct Session {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+impl Session {
+    /// Arranca el comando. `on_line` recibe cada mensaje del puente (en otro
+    /// hilo) y `on_exit` se llama cuando el proceso termina, con lo último
+    /// que escribió en sus registros.
+    pub fn start(
+        ext_dir: &Path,
+        ext_name: &str,
+        command: &str,
+        on_line: impl Fn(Value) + Send + 'static,
+        on_exit: impl FnOnce(String) + Send + 'static,
+    ) -> Result<Session, String> {
+        let bridge = bridge_dir().ok_or("No encuentro el puente de extensiones (bridge\\host.js).")?;
+        let data = crate::manifest::data_dir(ext_name).ok_or("No encuentro la carpeta de datos.")?;
+        let mut cmd = Command::new("node");
+        cmd.arg(bridge.join("host.js"))
+            .arg("--ext")
+            .arg(ext_dir)
+            .arg("--command")
+            .arg(command)
+            .arg("--support")
+            .arg(data.join("support"))
+            .arg("--cache")
+            .arg(data.join("build"))
+            .arg("--prefs")
+            .arg(data.join("preferences.json"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // Sin la ventana negra de la consola.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "Para usar extensiones hace falta Node.js (nodejs.org).".to_string()
+            } else {
+                format!("No se pudo abrir la extensión: {e}")
+            }
+        })?;
+        let stdin = child.stdin.take().ok_or("sin entrada")?;
+        let stdout = child.stdout.take().ok_or("sin salida")?;
+        let stderr = child.stderr.take().ok_or("sin registros")?;
+        // Los registros: se guardan los últimos renglones por si falla.
+        let log = std::thread::Builder::new()
+            .name("ext-log".into())
+            .spawn(move || {
+                let mut last: Vec<String> = Vec::new();
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    if line.contains("DeprecationWarning") || line.contains("--trace-deprecation") {
+                        continue;
+                    }
+                    last.push(line);
+                    if last.len() > 8 {
+                        last.remove(0);
+                    }
+                }
+                last.join("\n")
+            })
+            .map_err(|e| e.to_string())?;
+        std::thread::Builder::new()
+            .name("ext-bridge".into())
+            .spawn(move || {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                        on_line(value);
+                    }
+                }
+                on_exit(log.join().unwrap_or_default());
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Session { child, stdin })
+    }
+
+    /// Le manda un mensaje al puente.
+    pub fn send(&mut self, message: &Value) {
+        let mut line = message.to_string();
+        line.push('\n');
+        let _ = self.stdin.write_all(line.as_bytes());
+        let _ = self.stdin.flush();
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

@@ -9,6 +9,7 @@ mod config;
 mod emoji;
 mod engine;
 mod hotkey;
+mod extensions_ui;
 mod hud;
 mod icons;
 mod imgscale;
@@ -45,8 +46,10 @@ const WIDTH: f32 = 750.0;
 const HEIGHT: f32 = 475.0;
 /// Alto de la ventana compacta: solo la barra de búsqueda.
 const COMPACT_HEIGHT: f32 = 64.0;
-/// Alto de una fila y de un título de sección (deben coincidir con launcher.slint).
+/// Alto de una fila normal, de una fila de dos líneas de la Tienda y de un
+/// título de sección (deben coincidir con launcher.slint).
 const ROW_HEIGHT: f32 = 38.0;
+const STORE_ROW_HEIGHT: f32 = 56.0;
 const HEADER_HEIGHT: f32 = 32.0;
 
 /// Estado de la app que vive en el hilo principal (el de la interfaz).
@@ -72,6 +75,8 @@ struct App {
     colors_view: Cell<Option<vermar_colors::View>>,
     /// La vista del traductor abierta (Traducir, Traducción rápida o el formulario).
     translate_view: Cell<Option<vermar_translate::View>>,
+    /// La vista de una extensión hecha para Raycast está abierta.
+    ext_view: Cell<bool>,
     /// Dentro de la Tienda: la barra muestra solo lo que se busca, sin "store ".
     store_view: Cell<bool>,
     /// Dentro de SVG Logos: igual, sin "svgl " en la barra.
@@ -104,6 +109,8 @@ struct App {
     live_kind: Cell<Live>,
     /// Avisa cuando llega una traducción (para mostrarla enseguida).
     translate: vermar_translate::TranslateControl,
+    /// Las extensiones hechas para Raycast (el puente de Node).
+    extensions: vermar_extensions::ExtensionsControl,
     /// Avisa cuando llega el catálogo o un logo de SVGL.
     svgl: vermar_svgl::SvglControl,
     /// Avisa cuando llega el catálogo o una vista previa de Google Fonts.
@@ -388,6 +395,31 @@ fn main() {
     translate_control.set_options(config.translate.clone());
     providers.push(Box::new(translate_provider));
     boottrace::mark("proveedores: traductor");
+    // Las extensiones hechas para Raycast: lo que mandan (en otro hilo) se
+    // atiende en el bucle de la interfaz.
+    let extensions_provider = vermar_extensions::ExtensionsProvider::new();
+    let extensions_control = extensions_provider.control();
+    extensions_control.set_waker(|| {
+        let _ = slint::invoke_from_event_loop(extensions_ui::pump);
+    });
+    vermar_extensions::images::on_ready(std::sync::Arc::new(|url: &str| {
+        let url = url.to_string();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                app.model.image_ready(&url);
+                store::image_ready(&app, &url);
+            }
+        });
+    }));
+    vermar_extensions::metadata::on_ready(std::sync::Arc::new(|slug: &str| {
+        let slug = slug.to_string();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                store::metadata_ready(&app, &slug);
+            }
+        });
+    }));
+    providers.push(Box::new(extensions_provider));
     providers.push(Box::new(vermar_editors::EditorsProvider::default()));
     let svgl_provider = vermar_svgl::SvglProvider::new(config::cache_dir());
     let svgl_control = svgl_provider.control();
@@ -463,6 +495,7 @@ fn main() {
         spotify_trail: RefCell::new(Vec::new()),
         colors_view: Cell::new(None),
         translate_view: Cell::new(None),
+        ext_view: Cell::new(false),
         store_view: Cell::new(false),
         logos_view: Cell::new(false),
         collapsed: Cell::new(false),
@@ -480,6 +513,7 @@ fn main() {
         live: slint::Timer::default(),
         live_kind: Cell::new(Live::Off),
         translate: translate_control,
+        extensions: extensions_control,
         svgl: svgl_control,
         fonts: fonts_control,
         spotify: spotify_control,
@@ -1088,6 +1122,14 @@ fn wire_callbacks(app: &Rc<App>) {
 
     app.ui.on_detail_activate(store::detail_activate);
     app.ui.on_detail_closed(store::detail_closed);
+    let a = app.clone();
+    app.ui.on_open_url(move |url: SharedString| {
+        if !url.is_empty()
+            && let Err(e) = actions::open(url.as_str())
+        {
+            toast(&a, Toast::Failure, e);
+        }
+    });
 
     let a = app.clone();
     app.ui.on_activate(move |index| run(&a, index, 0));
@@ -1260,6 +1302,10 @@ fn wire_callbacks(app: &Rc<App>) {
     let a = app.clone();
     app.ui.on_emoji_category_changed(move |idx| {
         let idx = idx.max(0) as usize;
+        if a.ext_view.get() {
+            extensions_ui::picked(&a, idx);
+            return;
+        }
         if a.translate_view.get().is_some() {
             translate_ui::picked(&a, idx);
             return;
@@ -1313,7 +1359,9 @@ fn wire_callbacks(app: &Rc<App>) {
 
     let a = app.clone();
     app.ui.on_emoji_category_filter_edited(move |text| {
-        if a.translate_view.get().is_some() {
+        if a.ext_view.get() {
+            extensions_ui::show_filters(&a, &text);
+        } else if a.translate_view.get().is_some() {
             translate_ui::show_filters(&a, &text);
         } else if let Some(view) = a.colors_view.get() {
             show_colors_filters(&a, view, &text);
@@ -1376,6 +1424,10 @@ fn wire_callbacks(app: &Rc<App>) {
 
     let a = app.clone();
     app.ui.on_emoji_exit(move || {
+        // En una extensión, Esc vuelve a su vista anterior, si hay.
+        if extensions_ui::back(&a) {
+            return;
+        }
         // Desde "Editar nombre" o un grupo se vuelve a Organizar colores (como
         // los formularios de Raycast); desde las otras vistas, al inicio.
         if a.colors_view
@@ -1393,6 +1445,7 @@ fn wire_callbacks(app: &Rc<App>) {
         set_colors_view(&a, None);
         set_spotify_view(&a, None);
         translate_ui::set_view(&a, None);
+        extensions_ui::set_view(&a, false);
         a.store_view.set(false);
         a.logos_view.set(false);
         store::set_filter(0);
@@ -1667,6 +1720,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             vermar_colors::View::Organize.set_filter(0);
             set_colors_view(app, None);
             translate_ui::set_view(app, None);
+            extensions_ui::set_view(app, false);
             app.store_view.set(false);
             app.logos_view.set(false);
             app.ui.set_query(SharedString::new());
@@ -1676,6 +1730,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             hide(app);
             set_colors_view(app, None);
             translate_ui::set_view(app, None);
+            extensions_ui::set_view(app, false);
             app.store_view.set(false);
             app.logos_view.set(false);
             app.ui.set_query(SharedString::new());
@@ -1694,6 +1749,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             set_spotify_view(app, None);
             set_colors_view(app, None);
             translate_ui::set_view(app, None);
+            extensions_ui::set_view(app, false);
             app.store_view.set(false);
             app.logos_view.set(false);
             app.ui
@@ -1721,6 +1777,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
                 _ => {}
             }
         }
+        Ok(Outcome::App(what)) if what.starts_with("ext:") => extensions_ui::run(app, what),
         Ok(Outcome::App(what)) => translate_ui::run(app, what),
         Ok(Outcome::Confirm(c)) => {
             // Desde un atajo con la ventana oculta: se muestra para preguntar.
@@ -2113,7 +2170,8 @@ fn set_spotify_view(app: &App, view: Option<vermar_media::View>) {
     app.ui.set_spotify_search(
         view.is_some()
             || app.colors_view.get().is_some()
-            || app.translate_view.get().is_some(),
+            || app.translate_view.get().is_some()
+            || app.ext_view.get(),
     );
     let Some(view) = view else {
         return;
@@ -2195,7 +2253,8 @@ fn set_colors_view(app: &App, view: Option<vermar_colors::View>) {
     app.ui.set_spotify_search(
         view.is_some()
             || app.spotify_view.get().is_some()
-            || app.translate_view.get().is_some(),
+            || app.translate_view.get().is_some()
+            || app.ext_view.get(),
     );
     if view != Some(vermar_colors::View::Wheel) && app.ui.get_show_wheel() {
         app.ui.set_show_wheel(false);
@@ -2479,6 +2538,7 @@ fn update_collapsed(app: &App) {
         && app.spotify_view.get().is_none()
         && app.colors_view.get().is_none()
         && app.translate_view.get().is_none()
+        && !app.ext_view.get()
         && !app.ui.get_emoji_mode()
         && !app.ui.get_store_mode()
         && !app.ui.get_detail_open();
@@ -2499,6 +2559,10 @@ fn update_collapsed(app: &App) {
 }
 
 fn refresh_results_inner(app: &App, text: &str) {
+    // La vista de una extensión: todo lo escrito es para ella.
+    if app.ext_view.get() {
+        return extensions_ui::refresh(app, text);
+    }
     // SVG Logos: al entrar con "svgl " o "logo " se quita el prefijo de la
     // barra y queda vacía para buscar. Ya adentro, todo lo escrito se busca.
     let logos_on = tools::is_active(&app.config.borrow(), "svgl");
@@ -2798,6 +2862,18 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
             {
                 (title, subtitle) = command_labels(&title, &subtitle, tool);
             }
+            let (avatar_url, avatar_initial, avatar_color, avatar_vermar) =
+                match store::author_of(&r.key) {
+                    Some((name, url, vermar)) => {
+                        let (initial, color) = if vermar || name.is_empty() {
+                            (String::new(), 0)
+                        } else {
+                            icons::initial_avatar(&name)
+                        };
+                        (url.unwrap_or_default(), initial, color, vermar)
+                    }
+                    None => (String::new(), String::new(), 0, false),
+                };
             icons::RowSpec {
                 header: sections
                     .iter()
@@ -2816,6 +2892,10 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
                 round: r.round_icon,
                 dim: r.dim,
                 category: store::category_icon_of(&r.key),
+                avatar_url,
+                avatar_initial,
+                avatar_color,
+                avatar_vermar,
                 argument: r.argument.unwrap_or_default(),
                 // Ctrl+1..9 para los primeros nueve (contando la tarjeta);
                 // en la búsqueda de Spotify no (ahí va la duración).
@@ -2830,14 +2910,19 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
     let empty = results.is_empty();
     drop(engine);
 
-    // Posición de cada fila (las que llevan título de sección son más altas),
-    // para que la interfaz pueda desplazarse hasta la seleccionada.
+    // Posición de cada fila (las que llevan título de sección son más altas;
+    // las de la Tienda son de dos líneas), para que la interfaz se desplace bien.
+    let row_height = if mode == Some("store") {
+        STORE_ROW_HEIGHT
+    } else {
+        ROW_HEIGHT
+    };
     let mut top = 0.0f32;
     let tops: Vec<f32> = rows
         .iter()
         .map(|r| {
             let y = top;
-            top += ROW_HEIGHT
+            top += row_height
                 + if r.header.is_empty() {
                     0.0
                 } else {

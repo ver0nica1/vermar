@@ -569,16 +569,10 @@ pub fn fit(image: &Image, max_w: u32, max_h: u32, cover: bool) -> Image {
 
 /// Una miniatura cuadrada de `side`×`side` píxeles físicos exactos (recorta
 /// el centro si no es cuadrada), achicada con filtro de área para que Slint
-/// la copie píxel a píxel sin granulado. `round`: recortada en círculo con
-/// borde suavizado (las fotos de artistas), sin depender del `clip` de Slint,
-/// que en el renderizador por software deja el borde dentado. Los SVG se
-/// devuelven igual.
-pub fn square_thumb(image: &Image, side: u32, round: bool) -> Image {
-    thumb(image, side, if round { side as f32 / 2.0 } else { 0.0 })
-}
-
-/// Como [`square_thumb`], con las esquinas redondeadas (`radius`, en píxeles
-/// físicos; la mitad del lado es un círculo).
+/// la copie píxel a píxel sin granulado, con las esquinas redondeadas
+/// (`radius`, en píxeles físicos; la mitad del lado es un círculo, `0.0` sin
+/// redondeo), sin depender del `clip` de Slint, que en el renderizador por
+/// software deja el borde dentado. Los SVG se devuelven igual.
 pub fn thumb(image: &Image, side: u32, radius: f32) -> Image {
     let size = image.size();
     let (w, h) = (size.width as usize, size.height as usize);
@@ -622,6 +616,71 @@ pub fn thumb(image: &Image, side: u32, radius: f32) -> Image {
     }
     Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
         &out, side, side,
+    ))
+}
+
+/// Recorta y achica `image` para llenar un rectángulo `tw`×`th` píxeles físicos
+/// exactos (como `image-fit: cover`), con las esquinas redondeadas con
+/// suavizado (`radius` en píxeles físicos). Ideal para las capturas de la Tienda.
+pub fn rounded_cover(image: &Image, tw: u32, th: u32, radius: f32) -> Image {
+    let size = image.size();
+    let (w, h) = (size.width as usize, size.height as usize);
+    if w == 0 || h == 0 || tw == 0 || th == 0 {
+        return image.clone();
+    }
+    let Some(buffer) = image.to_rgba8_premultiplied() else {
+        return image.clone();
+    };
+    let src = buffer.as_bytes();
+    let target_aspect = tw as f32 / th as f32;
+    let src_aspect = w as f32 / h as f32;
+    let (cw, ch, x0, y0) = if src_aspect > target_aspect {
+        let cw = ((h as f32 * target_aspect).round() as usize).clamp(1, w);
+        (cw, h, (w - cw) / 2, 0)
+    } else {
+        let ch = ((w as f32 / target_aspect).round() as usize).clamp(1, h);
+        (w, ch, 0, (h - ch) / 2)
+    };
+    let mut cropped = Vec::with_capacity(cw * ch * 4);
+    for y in y0..y0 + ch {
+        let row = (y * w + x0) * 4;
+        cropped.extend_from_slice(&src[row..row + cw * 4]);
+    }
+    let (tw_u, th_u) = (tw as usize, th as usize);
+    let mut out = if (cw, ch) == (tw_u, th_u) {
+        cropped
+    } else {
+        resize(&cropped, cw, ch, tw_u, th_u)
+    };
+    if radius > 0.0 {
+        let hw = tw as f32 / 2.0;
+        let hh = th as f32 / 2.0;
+        let r = radius.min(hw).min(hh);
+        let cx = |x: usize| ((x as f32 + 0.5 - hw).abs() - (hw - r)).max(0.0);
+        let cy = |y: usize| ((y as f32 + 0.5 - hh).abs() - (hh - r)).max(0.0);
+        for y in 0..th_u {
+            let dy = cy(y);
+            if dy <= 0.0 {
+                continue;
+            }
+            for x in 0..tw_u {
+                let dx = cx(x);
+                if dx <= 0.0 {
+                    continue;
+                }
+                let distance = dx.hypot(dy);
+                let coverage = (r - distance + 0.5).clamp(0.0, 1.0);
+                if coverage < 1.0 {
+                    let i = (y * tw_u + x) * 4;
+                    for c in 0..4 {
+                        out[i + c] = (out[i + c] as f32 * coverage).round() as u8;
+                    }
+                }
+            }
+        }
+    }
+    Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        &out, tw, th,
     ))
 }
 
@@ -710,11 +769,11 @@ mod tests {
             };
         }
         let img = Image::from_rgba8(buf);
-        let sq = square_thumb(&img, 30, false);
+        let sq = thumb(&img, 30, 0.0);
         assert_eq!((sq.size().width, sq.size().height), (30, 30));
         let b = sq.to_rgba8_premultiplied().unwrap();
         assert_eq!(b.as_bytes()[3], 255);
-        let round = square_thumb(&img, 30, true);
+        let round = thumb(&img, 30, 15.0);
         let b = round.to_rgba8_premultiplied().unwrap();
         // Esquina transparente, centro opaco.
         assert_eq!(b.as_bytes()[3], 0);

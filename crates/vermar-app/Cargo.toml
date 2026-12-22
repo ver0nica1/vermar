@@ -17,6 +17,7 @@ vermar-clipboard.workspace = true
 vermar-files.workspace = true
 vermar-processes.workspace = true
 vermar-translate.workspace = true
+vermar-extensions.workspace = true
 vermar-editors.workspace = true
 vermar-colors.workspace = true
 vermar-svgl.workspace = true

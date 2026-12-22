@@ -1,29 +1,46 @@
-//! La Tienda (como la Store de Raycast): lo que se instala aparte.
+//! La Tienda (como la Store de Raycast): unificada en dos secciones:
 //!
-//! Hoy son las herramientas de Vermar que en Raycast serían extensiones
-//! (Spotify, Colores, SVG Logos…; las que tienen [`StoreInfo`]). Vienen
-//! dentro del `.exe`: instalar una la prende y desinstalarla la apaga (ver
-//! [`crate::tools`]). Lo que es parte de la app (Calculadora, Portapapeles…)
-//! no está aquí: se prende o se apaga en Ajustes.
+//! 1. **Vermar** (siempre arriba): herramientas nativas hechas en Rust que
+//!    vienen dentro del `.exe` (Spotify, Colores, SVG Logos…; las que tienen
+//!    [`StoreInfo`]). Instalar una la prende y desinstalarla la apaga.
+//! 2. **Extensiones de Raycast** (debajo): catálogo compatible con Windows del
+//!    fork `ver0nica1/raycast-extensions`. Al instalar una se descarga desde
+//!    GitHub, pasa por el instalador del puente (`bridge/install.js`) y sus
+//!    comandos aparecen al instante en la búsqueda de Vermar.
 //!
-//! `store ` (o `tienda `) muestra la lista con un filtro de categorías arriba
-//! a la derecha (como en Raycast). Enter abre la página de detalle; ahí
-//! Enter instala o desinstala.
+//! `store ` (o `tienda `) muestra filas de dos líneas (título y descripción),
+//! ícono, estado, categoría y avatar de GitHub del creador. Enter abre la
+//! página de detalle al estilo Raycast (capturas, descripción, comandos con
+//! explicación, README y colaboradores).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::time::Duration;
 
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{Color, ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use vermar_core::{Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix};
+use vermar_extensions::catalog::{self, CatalogEntry};
+use vermar_extensions::{Extension, Mode};
 
-use crate::config::Config;
 use crate::tools::{self, StoreInfo, TOOLS, Tool};
-use crate::{APP, CategoryRow, StoreDetail, StoreLine};
+use crate::{APP, App, CategoryRow, StoreDetail, StoreLine, StorePerson, StoreShot, Toast};
 
 /// Marcas de `kind` que la fila de la tienda dibuja como ícono en vez de
 /// texto (deben coincidir con launcher.slint).
 const STORE_INSTALLED: &str = "@installed";
 const STORE_INSTALL: &str = "@install";
+
+/// Índices de filtro especiales en la Tienda (4.. = cada categoría).
+const FILTER_ALL: usize = 0;
+const FILTER_INSTALLED: usize = 1;
+const FILTER_VERMAR: usize = 2;
+const FILTER_RAYCAST: usize = 3;
+const FILTER_CATEGORY_OFFSET: usize = 4;
+
+/// Desempate dentro de la misma puntuación (cabe en 14 bits).
+const TIE_MAX: u32 = 16_383;
+const RAYCAST_TIE_MAX: u32 = 16_000;
 
 /// Categorías: (nombre, ícono del filtro).
 pub const CATEGORIES: [(&str, &str); 6] = [
@@ -40,7 +57,7 @@ pub const DESIGN: usize = 3;
 pub const MEDIA: usize = 4;
 pub const INTERNET: usize = 5;
 
-/// Lo que hay en la Tienda: (índice en [`TOOLS`], herramienta, lo de la Tienda).
+/// Lo que hay de Vermar en la Tienda: (índice en [`TOOLS`], herramienta, info).
 fn catalog() -> impl Iterator<Item = (usize, &'static Tool, &'static StoreInfo)> {
     TOOLS
         .iter()
@@ -54,12 +71,35 @@ fn store_tool(index: usize) -> Option<(&'static Tool, &'static StoreInfo)> {
     Some((tool, tool.store.as_ref()?))
 }
 
-/// Ícono de la categoría de una fila de la Tienda (`store:<id>`), o vacío.
+/// Ícono de la categoría de una fila de la Tienda (`store:<id>` o
+/// `store-ext:<slug>`), o vacío.
 pub fn category_icon_of(key: &str) -> &'static str {
-    key.strip_prefix("store:")
-        .and_then(|id| catalog().find(|(_, t, _)| t.id == id))
-        .and_then(|(_, _, info)| CATEGORIES.get(info.category))
-        .map_or("", |(_, icon)| icon)
+    if let Some(id) = key.strip_prefix("store:") {
+        return catalog()
+            .find(|(_, t, _)| t.id == id)
+            .and_then(|(_, _, info)| CATEGORIES.get(info.category))
+            .map_or("", |(_, icon)| icon);
+    }
+    if let Some(slug) = key.strip_prefix("store-ext:") {
+        let cat = catalog::find(slug).map_or(0, CatalogEntry::primary_category);
+        return CATEGORIES.get(cat).map_or("", |(_, icon)| icon);
+    }
+    ""
+}
+
+/// Creador de una fila de la Tienda: `(nombre, url_avatar_github, es_vermar)`.
+pub fn author_of(key: &str) -> Option<(String, Option<String>, bool)> {
+    if key.starts_with("store:") {
+        return Some(("Vermar".into(), None, true));
+    }
+    if let Some(slug) = key.strip_prefix("store-ext:") {
+        let entry = catalog::find(slug)?;
+        if entry.author.is_empty() {
+            return None;
+        }
+        return Some((entry.author.clone(), entry.author_avatar_url(), false));
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -69,13 +109,23 @@ pub fn category_icon_of(key: &str) -> &'static str {
 thread_local! {
     /// Filtro elegido: 0 = todas, 1 = instaladas, 2.. = cada categoría.
     static FILTER: Cell<usize> = const { Cell::new(0) };
+    /// Extensiones de Raycast que se están descargando/instalando ahora.
+    static INSTALLING: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
 }
 
-/// Los filtros del selector: (texto, ícono).
+fn is_installing(slug: &str) -> bool {
+    INSTALLING.with(|set| set.borrow().contains(slug))
+}
+
+/// Los filtros del selector: (texto, ícono). El índice aquí coincide con
+/// [`FILTER_ALL`], [`FILTER_INSTALLED`], [`FILTER_VERMAR`], [`FILTER_RAYCAST`]
+/// y `FILTER_CATEGORY_OFFSET + i`.
 pub fn filters() -> Vec<(String, &'static str)> {
     let mut list = vec![
         ("Todas las categorías".to_string(), "store-all"),
         ("Instaladas".to_string(), "installed"),
+        ("Vermar".to_string(), "vermar"),
+        ("Raycast".to_string(), "raycast"),
     ];
     // Sin contadores, como en Raycast: la lista queda más limpia.
     for (name, icon) in CATEGORIES.iter() {
@@ -89,15 +139,16 @@ pub fn filter() -> usize {
 }
 
 pub fn set_filter(index: usize) {
-    FILTER.with(|f| f.set(index.min(CATEGORIES.len() + 1)));
+    FILTER.with(|f| f.set(index.min(CATEGORIES.len() + FILTER_CATEGORY_OFFSET - 1)));
 }
 
-/// El selector de filtros con los que coinciden con `text` (para la UI).
+/// El selector de filtros con los que coinciden con `text` (para la UI):
+/// Todas las categorías, Instaladas — (línea) — Vermar, Raycast — (línea) — categorías.
 pub fn filter_rows(text: &str) -> ModelRc<CategoryRow> {
     let text = text.trim();
     let mut fuzzy = Fuzzy::new();
     fuzzy.set_query(text);
-    let mut rows: Vec<CategoryRow> = filters()
+    let rows: Vec<CategoryRow> = filters()
         .into_iter()
         .enumerate()
         .filter(|(_, (label, _))| text.is_empty() || fuzzy.score(label).is_some())
@@ -107,10 +158,22 @@ pub fn filter_rows(text: &str) -> ModelRc<CategoryRow> {
             index: i as i32,
         })
         .collect();
-    // Como en Raycast: "Instaladas" va primero, sola, y luego "Todas" y las
-    // categorías.
-    rows.sort_by_key(|r| r.index != 1);
     ModelRc::new(VecModel::from(rows))
+}
+
+fn section_heading(filter: usize, searching: bool) -> &'static str {
+    if searching {
+        return "Resultados";
+    }
+    match filter {
+        FILTER_ALL => "Todas las extensiones",
+        FILTER_INSTALLED => "Instaladas",
+        FILTER_VERMAR => "Vermar",
+        FILTER_RAYCAST => "Raycast",
+        f => CATEGORIES
+            .get(f - FILTER_CATEGORY_OFFSET)
+            .map_or("Todas las extensiones", |(name, _)| *name),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -119,10 +182,14 @@ pub fn filter_rows(text: &str) -> ModelRc<CategoryRow> {
 
 pub const PREFIX: &str = "store";
 const LONG_PREFIX: &str = "tienda";
-/// Acciones: `DETAILS + i` y `TOGGLE + i` para la herramienta `i` de [`TOOLS`].
+/// Acciones de herramientas de Vermar: `DETAILS + i` y `TOGGLE + i`.
 const DETAILS: u32 = 0;
 const TOGGLE: u32 = 1000;
 const OPEN: u32 = 9999;
+/// Acciones de extensiones de Raycast (usan el slug de `item.key`).
+const EXT_DETAILS: u32 = 20_000;
+const EXT_TOGGLE: u32 = 20_001;
+const EXT_OPEN: u32 = 20_002;
 
 pub fn filter_of(raw: &str) -> Option<&str> {
     strip_prefix(raw, LONG_PREFIX).or_else(|| strip_prefix(raw, PREFIX))
@@ -163,14 +230,81 @@ impl Provider for StoreProvider {
         };
         let config = app.config.borrow().clone();
         let filter = filter();
+        let text_lower = text.to_lowercase();
+        let section = section_heading(filter, !text.is_empty());
         let mut fuzzy = Fuzzy::new();
         fuzzy.set_query(text);
-        for (n, (i, tool, info)) in catalog().enumerate() {
-            let installed = tools::is_active(&config, tool.id);
+
+        // 1. Extensiones nativas de Vermar.
+        if filter != FILTER_RAYCAST {
+            for (n, (i, tool, info)) in catalog().enumerate() {
+                let installed = tools::is_active(&config, tool.id);
+                let shown = match filter {
+                    FILTER_ALL | FILTER_VERMAR => true,
+                    FILTER_INSTALLED => installed,
+                    f => info.category == f - FILTER_CATEGORY_OFFSET,
+                };
+                if !shown {
+                    continue;
+                }
+                let s = if text.is_empty() {
+                    0
+                } else {
+                    match score_store_match(
+                        &mut fuzzy,
+                        &text_lower,
+                        &[tool.name, tool.id],
+                        &[tool.description, info.summary, info.keywords],
+                    ) {
+                        Some(s) => s,
+                        None => continue,
+                    }
+                };
+                let tie = TIE_MAX.saturating_sub(n as u32);
+                out.push(
+                    ResultItem::new(
+                        format!("store:{}", tool.id),
+                        tool.name,
+                        Action::Custom(DETAILS + i as u32),
+                    )
+                    .subtitle(tool.description)
+                    .section(section)
+                    .kind(if installed {
+                        STORE_INSTALLED
+                    } else {
+                        STORE_INSTALL
+                    })
+                    .primary_label("Ver detalles")
+                    .no_usage()
+                    .icon(Icon::Builtin(tool.glyph))
+                    .score(score::TOP + (s.min(65_535) << 14) + tie)
+                    .extra(
+                        if installed { "Desinstalar" } else { "Instalar" },
+                        Action::Custom(TOGGLE + i as u32),
+                    ),
+                );
+            }
+        }
+
+        // 2. Extensiones de Raycast del fork.
+        if filter == FILTER_VERMAR {
+            return;
+        }
+        let installed_exts = app.extensions.installed();
+        let installed_map: HashMap<&str, &Extension> = installed_exts
+            .iter()
+            .map(|e| (e.name.as_str(), e))
+            .collect();
+        let mut seen_slugs: HashSet<&str> = HashSet::new();
+
+        for (n, entry) in catalog::entries().iter().enumerate() {
+            seen_slugs.insert(entry.slug.as_str());
+            let local = installed_map.get(entry.slug.as_str()).copied();
+            let installed = local.is_some();
             let shown = match filter {
-                0 => true,
-                1 => installed,
-                f => info.category == f - 2,
+                FILTER_ALL | FILTER_RAYCAST => true,
+                FILTER_INSTALLED => installed,
+                f => entry.in_category(f - FILTER_CATEGORY_OFFSET),
             };
             if !shown {
                 continue;
@@ -178,36 +312,102 @@ impl Provider for StoreProvider {
             let s = if text.is_empty() {
                 0
             } else {
-                match fuzzy.best_score([tool.name, info.summary, info.keywords]) {
+                match score_raycast_entry(&mut fuzzy, entry, &text_lower) {
                     Some(s) => s,
                     None => continue,
                 }
             };
-            out.push(
-                ResultItem::new(
-                    format!("store:{}", tool.id),
-                    tool.name,
-                    Action::Custom(DETAILS + i as u32),
-                )
-                .subtitle(info.summary)
-                // Sin texto: la fila muestra un ícono (launcher.slint): un
-                // chulo en un círculo verde si está instalada y una flecha gris
-                // hacia abajo si se puede instalar.
-                .kind(if installed {
-                    STORE_INSTALLED
-                } else {
-                    STORE_INSTALL
-                })
-                .primary_label("Ver detalles")
-                .no_usage()
-                .icon(Icon::Builtin(tool.glyph))
-                // El orden del catálogo (o el de la búsqueda, si escribiste algo).
-                .score(score::TOP + s * 100 + (100 - n as u32))
-                .extra(
+            let busy = is_installing(&entry.slug);
+            let icon = local
+                .and_then(|e| e.icon.as_ref())
+                .map(|p| Icon::Image(p.to_string_lossy().into_owned()))
+                .or_else(|| entry.icon_url().map(Icon::Image))
+                .unwrap_or(Icon::Builtin("store"));
+            let tie = RAYCAST_TIE_MAX.saturating_sub(n as u32);
+            let mut item = ResultItem::new(
+                format!("store-ext:{}", entry.slug),
+                &entry.title,
+                Action::Custom(EXT_DETAILS),
+            )
+            .subtitle(&entry.description)
+            .section(section)
+            .kind(if busy {
+                "Instalando…"
+            } else if installed {
+                STORE_INSTALLED
+            } else {
+                STORE_INSTALL
+            })
+            .primary_label("Ver detalles")
+            .no_usage()
+            .icon(icon)
+            .score(score::TOP + (s.min(65_535) << 14) + tie);
+
+            if !busy {
+                if let Some(ext) = local
+                    && let Some(cmd) = ext.commands.iter().find(|c| c.mode != Mode::MenuBar)
+                {
+                    item = item.extra(format!("Abrir «{}»", cmd.title), Action::Custom(EXT_OPEN));
+                }
+                item = item.extra(
                     if installed { "Desinstalar" } else { "Instalar" },
-                    Action::Custom(TOGGLE + i as u32),
-                ),
+                    Action::Custom(EXT_TOGGLE),
+                );
+            }
+            item = item.extra("Ver en GitHub", Action::Open(entry.github_url()));
+            out.push(item);
+        }
+
+        // Extensiones instaladas a mano que no están en el catálogo.
+        let extra_base = catalog::entries().len();
+        for (k, ext) in installed_exts
+            .iter()
+            .filter(|e| !seen_slugs.contains(e.name.as_str()))
+            .enumerate()
+        {
+            let shown = matches!(
+                filter,
+                FILTER_ALL | FILTER_INSTALLED | FILTER_RAYCAST | FILTER_CATEGORY_OFFSET
             );
+            if !shown {
+                continue;
+            }
+            let s = if text.is_empty() {
+                0
+            } else {
+                match score_store_match(
+                    &mut fuzzy,
+                    &text_lower,
+                    &[ext.title.as_str(), ext.name.as_str()],
+                    &[ext.description.as_str()],
+                ) {
+                    Some(s) => s,
+                    None => continue,
+                }
+            };
+            let icon = ext
+                .icon
+                .as_ref()
+                .map(|p| Icon::Image(p.to_string_lossy().into_owned()))
+                .unwrap_or(Icon::Builtin("store"));
+            let tie = RAYCAST_TIE_MAX.saturating_sub((extra_base + k) as u32);
+            let mut item = ResultItem::new(
+                format!("store-ext:{}", ext.name),
+                &ext.title,
+                Action::Custom(EXT_DETAILS),
+            )
+            .subtitle(&ext.description)
+            .section(section)
+            .kind(STORE_INSTALLED)
+            .primary_label("Ver detalles")
+            .no_usage()
+            .icon(icon)
+            .score(score::TOP + (s.min(65_535) << 14) + tie);
+            if let Some(cmd) = ext.commands.iter().find(|c| c.mode != Mode::MenuBar) {
+                item = item.extra(format!("Abrir «{}»", cmd.title), Action::Custom(EXT_OPEN));
+            }
+            item = item.extra("Desinstalar", Action::Custom(EXT_TOGGLE));
+            out.push(item);
         }
     }
 
@@ -219,9 +419,21 @@ impl Provider for StoreProvider {
         (key == "store:open").then(|| open_item().subtitle("Vermar"))
     }
 
-    fn run_custom(&mut self, _item: &ResultItem, id: u32) -> Result<Outcome, String> {
+    fn run_custom(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {
         if id == OPEN {
             return Ok(Outcome::SetQuery(format!("{PREFIX} ")));
+        }
+        if id == EXT_DETAILS || id == EXT_TOGGLE || id == EXT_OPEN {
+            let Some(slug) = item.key.strip_prefix("store-ext:").map(str::to_string) else {
+                return Ok(Outcome::Message(String::new()));
+            };
+            slint::Timer::single_shot(Duration::ZERO, move || match id {
+                EXT_DETAILS => show_ext_details(&slug),
+                EXT_TOGGLE => toggle_extension(&slug),
+                EXT_OPEN => open_ext_first_command(&slug),
+                _ => {}
+            });
+            return Ok(Outcome::Message(String::new()));
         }
         // Lo demás toca la interfaz y config.toml: después de soltar el motor
         // (que está ejecutando esta acción).
@@ -241,36 +453,428 @@ impl Provider for StoreProvider {
     }
 }
 
+/// Puntaje justo y unificado para buscar tanto en Vermar como en Raycast:
+/// coincidencia exacta en el título > empieza por el texto > aparece en el
+/// título > coincidencia difusa en el título > solo descripción/palabras clave.
+fn score_store_match(
+    fuzzy: &mut Fuzzy,
+    query_lower: &str,
+    titles: &[&str],
+    others: &[&str],
+) -> Option<u32> {
+    if let Some(s) = fuzzy.best_score(titles.iter().copied()) {
+        let mut best_bonus = 20_000u32;
+        for t in titles {
+            let lower = t.to_lowercase();
+            if lower == query_lower {
+                best_bonus = best_bonus.max(55_000);
+            } else if lower.starts_with(query_lower) {
+                best_bonus = best_bonus.max(40_000);
+            } else if lower.contains(query_lower) {
+                best_bonus = best_bonus.max(30_000);
+            }
+        }
+        return Some((best_bonus + s.min(9_999)).min(65_535));
+    }
+    fuzzy
+        .best_score(others.iter().copied())
+        .map(|s| s.min(19_999))
+}
+
+fn score_raycast_entry(fuzzy: &mut Fuzzy, entry: &CatalogEntry, query_lower: &str) -> Option<u32> {
+    if let Some(s) = score_store_match(
+        fuzzy,
+        query_lower,
+        &[entry.title.as_str(), entry.slug.as_str()],
+        &[entry.description.as_str(), entry.author.as_str()],
+    ) {
+        return Some(s);
+    }
+    let mut best: Option<u32> = None;
+    for cmd in &entry.commands {
+        if let Some(cs) = fuzzy.score(&cmd.title) {
+            best = Some(best.map_or(cs, |b| b.max(cs)));
+        }
+    }
+    best.map(|s| s.min(19_999))
+}
+
 // ---------------------------------------------------------------------------
 // Página de detalle e instalar
 // ---------------------------------------------------------------------------
 
-thread_local! {
-    /// Herramienta de la página de detalle abierta (índice en [`TOOLS`]).
-    static DETAIL: Cell<Option<usize>> = const { Cell::new(None) };
+#[derive(Clone, PartialEq, Eq)]
+enum DetailTarget {
+    Tool(usize),
+    Extension(String),
 }
 
-fn detail_of(config: &Config, index: usize) -> Option<StoreDetail> {
+thread_local! {
+    /// Elemento de la página de detalle abierta (herramienta de Vermar o extensión de Raycast).
+    static DETAIL: RefCell<Option<DetailTarget>> = const { RefCell::new(None) };
+}
+
+fn rgb_color(rgb: u32) -> Color {
+    Color::from_rgb_u8(
+        ((rgb >> 16) & 0xFF) as u8,
+        ((rgb >> 8) & 0xFF) as u8,
+        (rgb & 0xFF) as u8,
+    )
+}
+
+/// Prefijo directo para abrir un comando nativo desde la barra principal
+/// (solo los que de verdad entran al escribir `<prefijo> `). Vacío para
+/// comandos normales que se buscan por su nombre.
+fn native_command_how(key: &str) -> &'static str {
+    match key {
+        "processes:open" => "k",
+        "translate:open" => "tr",
+        "projects:open" => "code",
+        "colors:organize" => "color",
+        "svgl:open" => "svgl",
+        "gfonts:open" => "gf",
+        "spotify:open" => "sp",
+        _ => "",
+    }
+}
+
+/// Descripción clara en español de cada comando nativo de Vermar (para la
+/// página de detalle de la Tienda, al estilo de Raycast).
+fn native_command_description(key: &str) -> &'static str {
+    match key {
+        // Cerrar procesos
+        "processes:open" => "Muestra las aplicaciones y procesos abiertos con su uso de memoria y CPU para cerrarlos rápido.",
+        // Traducir
+        "translate:open" => "Traduce palabras o frases en vivo mientras escribes, con pronunciación y audio.",
+        "translate:form" => "Abre un formulario amplio para escribir o pegar textos largos y traducirlos entre idiomas.",
+        "translate:quick" => "Traduce lo que escribas o tengas seleccionado a varios idiomas al mismo tiempo.",
+        "translate:instant-copy" => "Traduce al instante el texto que tengas seleccionado y copia el resultado al portapapeles.",
+        "translate:instant-paste" => "Traduce el texto seleccionado y lo reemplaza pegando la traducción directamente.",
+        "translate:instant-view" => "Traduce el texto seleccionado y muestra el resultado en pantalla sin salir de tu ventana.",
+        // Proyectos
+        "projects:open" => "Busca y abre tus proyectos recientes de VS Code, Cursor, Antigravity y otros editores.",
+        // Colores
+        "colors:pick" => "Activa el gotero para tomar el color de cualquier píxel en la pantalla y copiar su código.",
+        "colors:extract" => "Saca la paleta de colores principales de una imagen desde el portapapeles o un archivo.",
+        "colors:organize" => "Explora, agrupa y copia todos los colores que has guardado con sus formatos.",
+        "colors:favorites" => "Accede rápidamente a los colores que marcaste como favoritos.",
+        "colors:convert" => "Escribe un color y conviértelo al instante entre HEX, RGB, HSL, OKLCH, LCH y Display P3.",
+        "colors:names" => "Busca colores por su nombre en español o inglés y copia su código.",
+        "colors:wheel" => "Explora tonos y combinaciones visuales en una rueda de colores interactiva.",
+        // SVG Logos
+        "svgl:open" => "Busca logos oficiales de marcas en svgl.app y copia su código SVG en versión clara u oscura.",
+        // Google Fonts
+        "gfonts:open" => "Explora el catálogo de Google Fonts con vista previa real y copia su enlace o CSS.",
+        // Spotify
+        "spotify:open" => "Mira la canción que suena ahora, su portada, progreso, playlists y controles rápidos.",
+        "spotify:current" => "Muestra el título y artista de la canción actual y abre la vista de Ahora suena.",
+        "spotify:just-play" => "Escribe una canción, artista o álbum y empieza a reproducir el primer resultado al instante.",
+        "spotify:dj" => "Inicia tu sesión de Spotify DJ personalizada con un solo comando.",
+        "spotify:playpause" => "Reproduce o pausa la canción o episodio actual.",
+        "spotify:next" => "Salta a la siguiente canción o episodio.",
+        "spotify:previous" => "Vuelve a la canción o episodio anterior.",
+        "spotify:shuffle" => "Activa o desactiva la reproducción aleatoria.",
+        "spotify:repeat" => "Cambia el modo de repetición (desactivado, lista o canción).",
+        "spotify:restart" => "Reinicia la canción actual desde el principio.",
+        "spotify:forward" => "Adelanta la reproducción 15 segundos.",
+        "spotify:back" => "Retrocede la reproducción 15 segundos.",
+        "spotify:volume-up" => "Sube el volumen de reproducción de Spotify.",
+        "spotify:volume-down" => "Baja el volumen de reproducción de Spotify.",
+        "spotify:volume-0" => "Silencia el volumen de Spotify (0 %).",
+        "spotify:volume-25" => "Ajusta el volumen de Spotify al 25 %.",
+        "spotify:volume-50" => "Ajusta el volumen de Spotify al 50 %.",
+        "spotify:volume-75" => "Ajusta el volumen de Spotify al 75 %.",
+        "spotify:volume-100" => "Ajusta el volumen de Spotify al máximo (100 %).",
+        "spotify:volume" => "Escribe un porcentaje del 0 al 100 para fijar el volumen exacto de Spotify.",
+        "spotify:copy-url" => "Copia al portapapeles el enlace de Spotify de la canción que suena.",
+        "spotify:copy-embed" => "Copia el código HTML listo para incrustar la canción actual en una web.",
+        "spotify:copy-song" => "Copia el nombre del artista y título de la canción actual.",
+        "spotify:like" => "Guarda la canción actual en tus Me gusta de Spotify.",
+        "spotify:unlike" => "Quita la canción actual de tus Me gusta de Spotify.",
+        "spotify:add" => "Elige una de tus playlists para agregar la canción que suena.",
+        "spotify:remove" => "Quita la canción actual de cualquiera de tus playlists donde esté guardada.",
+        "spotify:radio" => "Crea e inicia una radio con música parecida a la canción actual.",
+        "spotify:search" => "Busca canciones, artistas, álbumes, playlists y podcasts directamente en Spotify.",
+        "spotify:library" => "Explora tus canciones guardadas, playlists, álbumes, artistas y podcasts.",
+        "spotify:queue" => "Mira las próximas canciones en la cola y salta directo a cualquiera.",
+        "spotify:devices" => "Elige en qué dispositivo activo (PC, celular, parlante) quieres reproducir.",
+        "spotify:lyrics" => "Muestra la letra sincronizada de la canción actual y permite saltar a cualquier verso.",
+        _ => "",
+    }
+}
+
+fn glyph_of(icon: &Icon, fallback: &str) -> String {
+    match icon {
+        Icon::Builtin(name) => (*name).to_string(),
+        _ => fallback.to_string(),
+    }
+}
+
+fn person_from_github(handle: &str, avatar_px: u32) -> StorePerson {
+    let (initial, color) = crate::icons::initial_avatar(handle);
+    let avatar = catalog::github_avatar_url(handle)
+        .and_then(|u| vermar_extensions::images::remote(&u))
+        .and_then(|p| crate::icons::load_icon_image(&p, avatar_px, true, false));
+    let (avatar, has_avatar) = match avatar {
+        Some(img) => (img, true),
+        None => (Image::default(), false),
+    };
+    StorePerson {
+        name: handle.into(),
+        url: catalog::github_profile_url(handle).into(),
+        avatar,
+        has_avatar,
+        initial: initial.into(),
+        color: rgb_color(color),
+        vermar: false,
+    }
+}
+
+fn detail_of_tool(app: &App, index: usize) -> Option<StoreDetail> {
     let (tool, info) = store_tool(index)?;
-    let installed = tools::is_active(config, tool.id);
-    let rows: Vec<StoreLine> = info
-        .commands
-        .iter()
-        .map(|(title, how)| StoreLine {
-            title: (*title).into(),
-            how: (*how).into(),
-        })
-        .collect();
+    let installed = tools::is_active(&app.config.borrow(), tool.id);
+    let real_commands = app.engine.borrow_mut().tool_commands(index);
+    let rows: Vec<StoreLine> = if !real_commands.is_empty() {
+        real_commands
+            .iter()
+            .map(|c| StoreLine {
+                title: c.title.as_str().into(),
+                description: native_command_description(&c.key).into(),
+                how: native_command_how(&c.key).into(),
+                glyph: glyph_of(&c.icon, tool.glyph).into(),
+                icon: Image::default(),
+                has_icon: false,
+            })
+            .collect()
+    } else {
+        info.commands
+            .iter()
+            .map(|(title, how)| StoreLine {
+                title: (*title).into(),
+                description: tool.description.into(),
+                how: if *how == "Comando" { "" } else { *how }.into(),
+                glyph: tool.glyph.into(),
+                icon: Image::default(),
+                has_icon: false,
+            })
+            .collect()
+    };
+    let (cat_name, cat_icon) = CATEGORIES[info.category];
     Some(StoreDetail {
         name: tool.name.into(),
-        summary: info.summary.into(),
+        author: "Vermar".into(),
+        author_url: SharedString::new(),
+        author_avatar: Image::default(),
+        author_has_avatar: false,
+        author_initial: SharedString::new(),
+        author_color: Color::default(),
+        author_vermar: true,
         description: tool.description.into(),
-        category: CATEGORIES[info.category].0.into(),
+        category: cat_name.into(),
+        category_icon: cat_icon.into(),
+        readme_url: SharedString::new(),
+        repo_url: SharedString::new(),
         glyph: tool.glyph.into(),
+        icon: Image::default(),
+        small_icon: Image::default(),
+        has_icon: false,
         installed,
         core: false,
+        busy: false,
+        screenshots: ModelRc::default(),
         commands: ModelRc::new(VecModel::from(rows)),
+        contributors: ModelRc::new(VecModel::from(vec![StorePerson {
+            name: "Vermar".into(),
+            url: SharedString::new(),
+            avatar: Image::default(),
+            has_avatar: false,
+            initial: SharedString::new(),
+            color: Color::default(),
+            vermar: true,
+        }])),
         action: if installed { "Desinstalar" } else { "Instalar" }.into(),
+    })
+}
+
+fn load_detail_icons(path: &Path, scale: f32) -> Option<(Image, Image)> {
+    let scale = scale.clamp(0.5, 4.0);
+    let big_px = (64.0 * scale).round().max(16.0) as u32;
+    let small_px = (20.0 * scale).round().max(12.0) as u32;
+    let big = crate::icons::load_icon_image(path, big_px, false, true)?;
+    let small = crate::icons::load_icon_image(path, small_px, false, true)?;
+    Some((big, small))
+}
+
+fn detail_of_ext(app: &App, slug: &str) -> Option<StoreDetail> {
+    let entry = catalog::find(slug);
+    let local = app.extensions.installed().into_iter().find(|e| e.name == slug);
+    if entry.is_none() && local.is_none() {
+        return None;
+    }
+    let installed = local.is_some();
+    let busy = is_installing(slug);
+
+    let name = entry
+        .map(|e| e.title.as_str())
+        .or_else(|| local.as_ref().map(|e| e.title.as_str()))
+        .unwrap_or(slug);
+    let author = entry.map(|e| e.author.as_str()).unwrap_or("");
+    let mut description = entry
+        .map(|e| e.description.as_str())
+        .or_else(|| local.as_ref().map(|e| e.description.as_str()))
+        .unwrap_or("")
+        .to_string();
+    if entry.is_some_and(|e| e.needs_prefs) {
+        if !description.is_empty() {
+            description.push_str("\n\n");
+        }
+        description.push_str(
+            "Nota: esta extensión pide configuración (API key o ajustes) que todavía no está en Ajustes de Vermar.",
+        );
+    }
+    let cat_idx = entry.map_or(0, CatalogEntry::primary_category);
+    let (cat_name, cat_icon) = CATEGORIES.get(cat_idx).copied().unwrap_or(CATEGORIES[0]);
+
+    let scale = app.ui.window().scale_factor().clamp(0.5, 4.0);
+    let small_px = (20.0 * scale).round().max(12.0) as u32;
+    let icon_path = local
+        .as_ref()
+        .and_then(|e| e.icon.clone())
+        .or_else(|| {
+            entry
+                .and_then(CatalogEntry::icon_url)
+                .and_then(|u| vermar_extensions::images::remote(&u))
+        });
+    let (icon, small_icon, has_icon) = icon_path
+        .as_deref()
+        .and_then(|p| load_detail_icons(p, scale))
+        .map_or((Image::default(), Image::default(), false), |(b, s)| (b, s, true));
+
+    let (author_url, author_avatar, author_has_avatar, author_initial, author_color) =
+        if author.is_empty() {
+            (SharedString::new(), Image::default(), false, SharedString::new(), Color::default())
+        } else {
+            let p = person_from_github(author, small_px);
+            (p.url, p.avatar, p.has_avatar, p.initial, p.color)
+        };
+
+    // Capturas de pantalla (`extensions/<slug>/metadata/*.png`), bajo demanda.
+    let shot_w = (216.0 * scale).round().max(64.0) as u32;
+    let shot_h = (136.0 * scale).round().max(40.0) as u32;
+    let shot_radius = (10.0 * scale).round();
+    let shots: Vec<StoreShot> = vermar_extensions::metadata::screenshots(slug)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|url| {
+            let path = vermar_extensions::images::remote(&url)?;
+            let img = crate::icons::load_screenshot_image(&path, shot_w, shot_h, shot_radius)?;
+            Some(StoreShot {
+                image: img,
+                url: url.into(),
+            })
+        })
+        .collect();
+
+    // Comandos con título y descripción (como en Raycast).
+    let rows: Vec<StoreLine> = if let Some(ext) = local.as_ref() {
+        ext.commands
+            .iter()
+            .filter(|c| c.mode != Mode::MenuBar)
+            .map(|c| {
+                let own = c
+                    .icon
+                    .as_ref()
+                    .filter(|p| Some(*p) != ext.icon.as_ref())
+                    .and_then(|p| crate::icons::load_icon_image(p, small_px, false, true));
+                let (cmd_icon, has_cmd_icon) = match own {
+                    Some(img) => (img, true),
+                    None => (Image::default(), false),
+                };
+                let desc = if !c.description.is_empty() {
+                    c.description.as_str()
+                } else {
+                    entry
+                        .and_then(|e| e.commands.iter().find(|ec| ec.name == c.name))
+                        .map(|ec| ec.description.as_str())
+                        .unwrap_or("")
+                };
+                StoreLine {
+                    title: c.title.as_str().into(),
+                    description: desc.into(),
+                    how: SharedString::new(),
+                    glyph: "store".into(),
+                    icon: cmd_icon,
+                    has_icon: has_cmd_icon,
+                }
+            })
+            .collect()
+    } else if let Some(entry) = entry {
+        entry
+            .commands
+            .iter()
+            .map(|c| StoreLine {
+                title: c.title.as_str().into(),
+                description: c.description.as_str().into(),
+                how: SharedString::new(),
+                glyph: "store".into(),
+                icon: Image::default(),
+                has_icon: false,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    // Colaboradores en la barra lateral (o el creador si no tiene lista aparte).
+    let contributors: Vec<StorePerson> = if let Some(entry) = entry {
+        if !entry.contributors.is_empty() {
+            entry
+                .contributors
+                .iter()
+                .map(|c| person_from_github(c, small_px))
+                .collect()
+        } else if !entry.author.is_empty() {
+            vec![person_from_github(&entry.author, small_px)]
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    let action = if busy {
+        "Instalando…"
+    } else if installed {
+        "Desinstalar"
+    } else {
+        "Instalar"
+    };
+
+    Some(StoreDetail {
+        name: name.into(),
+        author: author.into(),
+        author_url,
+        author_avatar,
+        author_has_avatar,
+        author_initial,
+        author_color,
+        author_vermar: false,
+        description: description.into(),
+        category: cat_name.into(),
+        category_icon: cat_icon.into(),
+        readme_url: entry.map(CatalogEntry::readme_url).unwrap_or_default().into(),
+        repo_url: entry.map(CatalogEntry::github_url).unwrap_or_default().into(),
+        glyph: "store".into(),
+        icon,
+        small_icon,
+        has_icon,
+        installed,
+        core: false,
+        busy,
+        screenshots: ModelRc::new(VecModel::from(shots)),
+        commands: ModelRc::new(VecModel::from(rows)),
+        contributors: ModelRc::new(VecModel::from(contributors)),
+        action: action.into(),
     })
 }
 
@@ -279,24 +883,85 @@ pub fn show_details(index: usize) {
     let Some(app) = APP.with(|a| a.borrow().clone()) else {
         return;
     };
-    let Some(detail) = detail_of(&app.config.borrow(), index) else {
+    let Some(detail) = detail_of_tool(&app, index) else {
         return;
     };
-    DETAIL.with(|d| d.set(Some(index)));
+    DETAIL.with(|d| *d.borrow_mut() = Some(DetailTarget::Tool(index)));
     app.ui.set_detail(detail);
+    app.ui.invoke_reset_detail_scroll();
     app.ui.set_detail_open(true);
     app.ui.set_hint(SharedString::new());
 }
 
+/// Abre la página de detalle de la extensión de Raycast `slug`.
+fn show_ext_details(slug: &str) {
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    let Some(detail) = detail_of_ext(&app, slug) else {
+        return;
+    };
+    DETAIL.with(|d| *d.borrow_mut() = Some(DetailTarget::Extension(slug.to_string())));
+    app.ui.set_detail(detail);
+    app.ui.invoke_reset_detail_scroll();
+    app.ui.set_detail_open(true);
+    app.ui.set_hint(SharedString::new());
+}
+
+/// Llegaron los metadatos (capturas) de la extensión `slug`: si su detalle
+/// está abierto, empieza a bajar las capturas y actualiza la vista.
+pub fn metadata_ready(app: &App, slug: &str) {
+    if !app.ui.get_detail_open() {
+        return;
+    }
+    let same = DETAIL.with(|d| matches!(d.borrow().as_ref(), Some(DetailTarget::Extension(s)) if s == slug));
+    if same && let Some(detail) = detail_of_ext(app, slug) {
+        app.ui.set_detail(detail);
+    }
+}
+
+/// Terminó de bajar una imagen remota (ícono, avatar o captura): si pertenece
+/// a la página de detalle abierta, la actualiza en vivo.
+pub fn image_ready(app: &App, url: &str) {
+    if !app.ui.get_detail_open() {
+        return;
+    }
+    let slug = DETAIL.with(|d| match d.borrow().as_ref() {
+        Some(DetailTarget::Extension(s)) => Some(s.clone()),
+        _ => None,
+    });
+    let Some(slug) = slug else {
+        return;
+    };
+    let matches_entry = catalog::find(&slug).is_some_and(|e| {
+        e.icon_url().as_deref() == Some(url)
+            || e.author_avatar_url().as_deref() == Some(url)
+            || e.contributors
+                .iter()
+                .any(|c| catalog::github_avatar_url(c).as_deref() == Some(url))
+    });
+    let matches_shot = !matches_entry
+        && vermar_extensions::metadata::screenshots(&slug)
+            .is_some_and(|shots| shots.iter().any(|s| s == url));
+    if (matches_entry || matches_shot)
+        && let Some(detail) = detail_of_ext(app, &slug)
+    {
+        app.ui.set_detail(detail);
+    }
+}
+
 /// Se cerró la página de detalle (Esc o la flecha).
 pub fn detail_closed() {
-    DETAIL.with(|d| d.set(None));
+    DETAIL.with(|d| *d.borrow_mut() = None);
 }
 
 /// Enter en la página de detalle: instalar o desinstalar.
 pub fn detail_activate() {
-    if let Some(index) = DETAIL.with(Cell::get) {
-        toggle_tool(index);
+    let target = DETAIL.with(|d| d.borrow().clone());
+    match target {
+        Some(DetailTarget::Tool(index)) => toggle_tool(index),
+        Some(DetailTarget::Extension(slug)) => toggle_extension(&slug),
+        None => {}
     }
 }
 
@@ -333,12 +998,210 @@ pub fn set_installed(index: usize, on: bool) {
         Err(e) => Err(format!("No se pudo guardar: {e}")),
     };
     // La página de detalle (si está abierta) muestra el estado nuevo.
-    if DETAIL.with(Cell::get) == Some(index)
-        && let Some(detail) = detail_of(&app.config.borrow(), index)
-    {
+    let same_detail = DETAIL.with(|d| *d.borrow() == Some(DetailTarget::Tool(index)));
+    if same_detail && let Some(detail) = detail_of_tool(&app, index) {
         app.ui.set_detail(detail);
     }
     let rows = slint::Model::row_count(&app.ui.get_results()) as i32;
     app.ui.set_selected(selected.min(rows - 1).max(0));
     crate::toast_result(&app, message);
+}
+
+// ---------------------------------------------------------------------------
+// Instalar, desinstalar y abrir extensiones de Raycast
+// ---------------------------------------------------------------------------
+
+fn ext_title(app: &App, slug: &str) -> String {
+    catalog::find(slug)
+        .map(|e| e.title.clone())
+        .or_else(|| {
+            app.extensions
+                .installed()
+                .into_iter()
+                .find(|e| e.name == slug)
+                .map(|e| e.title)
+        })
+        .unwrap_or_else(|| slug.to_string())
+}
+
+fn toggle_extension(slug: &str) {
+    if is_installing(slug) {
+        return;
+    }
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    let installed = app.extensions.installed().iter().any(|e| e.name == slug);
+    if installed {
+        uninstall_extension(&app, slug);
+    } else {
+        install_extension(&app, slug);
+    }
+}
+
+fn uninstall_extension(app: &App, slug: &str) {
+    let title = ext_title(app, slug);
+    if app.extensions.is_open_extension(slug) {
+        crate::extensions_ui::set_view(app, false);
+    }
+    let message = match vermar_extensions::installer::uninstall(slug) {
+        Ok(()) => {
+            app.extensions.reload();
+            Ok(format!("{title} desinstalada"))
+        }
+        Err(e) => Err(e),
+    };
+    refresh_store_and_detail(app, slug);
+    crate::toast_result(app, message);
+}
+
+fn install_extension(app: &App, slug: &str) {
+    let title = ext_title(app, slug);
+    INSTALLING.with(|set| {
+        set.borrow_mut().insert(slug.to_string());
+    });
+    refresh_store_and_detail(app, slug);
+    crate::toast(app, Toast::Working, format!("Instalando {title}…"));
+
+    let slug_bg = slug.to_string();
+    let title_bg = title;
+    let _ = std::thread::Builder::new()
+        .name(format!("ext-install-{slug}"))
+        .spawn(move || {
+            let result = vermar_extensions::installer::install(&slug_bg);
+            let _ = slint::invoke_from_event_loop(move || {
+                finish_install(slug_bg, title_bg, result);
+            });
+        });
+}
+
+fn finish_install(slug: String, title: String, result: Result<(), String>) {
+    INSTALLING.with(|set| {
+        set.borrow_mut().remove(&slug);
+    });
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    let message = match result {
+        Ok(()) => {
+            app.extensions.reload();
+            Ok(format!("{title} instalada"))
+        }
+        Err(e) => Err(e),
+    };
+    refresh_store_and_detail(&app, &slug);
+    crate::toast_result(&app, message);
+}
+
+fn refresh_store_and_detail(app: &App, slug: &str) {
+    if app.store_view.get() {
+        crate::refresh_keeping_selection(app);
+    }
+    let same_detail =
+        DETAIL.with(|d| matches!(d.borrow().as_ref(), Some(DetailTarget::Extension(s)) if s == slug));
+    if same_detail {
+        match detail_of_ext(app, slug) {
+            Some(detail) => app.ui.set_detail(detail),
+            None => {
+                app.ui.set_detail_open(false);
+                detail_closed();
+            }
+        }
+    }
+}
+
+fn open_ext_first_command(slug: &str) {
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    let cmd = app
+        .extensions
+        .installed()
+        .into_iter()
+        .find(|e| e.name == slug)
+        .and_then(|e| e.commands.into_iter().find(|c| c.mode != Mode::MenuBar));
+    let Some(cmd) = cmd else {
+        return;
+    };
+    app.ui.set_detail_open(false);
+    detail_closed();
+    match app.extensions.open(slug, &cmd.name) {
+        Ok(Mode::View) => crate::extensions_ui::run(&app, vermar_extensions::app::OPEN),
+        Ok(_) => crate::extensions_ui::run(&app, vermar_extensions::app::RUN),
+        Err(e) => crate::toast(&app, Toast::Failure, e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busqueda_unificada_prioriza_mejor_coincidencia() {
+        let mut fuzzy = Fuzzy::new();
+        fuzzy.set_query("notion");
+        let notion = catalog::find("notion").unwrap();
+        let s_notion = score_raycast_entry(&mut fuzzy, notion, "notion").unwrap();
+        let s_vermar = score_store_match(
+            &mut fuzzy,
+            "notion",
+            &["Proyectos", "projects"],
+            &["Abre tus proyectos recientes de VS Code", "proyectos"],
+        )
+        .unwrap_or(0);
+        assert!(s_notion > s_vermar);
+
+        // Con barra vacía, Vermar desempata por encima de Raycast.
+        assert!(TIE_MAX > RAYCAST_TIE_MAX);
+        // Orden del selector: Todas las categorías (0), Instaladas (1), Vermar (2), Raycast (3), categorías (4..).
+        let labels: Vec<String> = filters().into_iter().map(|(l, _)| l).collect();
+        assert_eq!(labels[0], "Todas las categorías");
+        assert_eq!(labels[1], "Instaladas");
+        assert_eq!(labels[2], "Vermar");
+        assert_eq!(labels[3], "Raycast");
+        // Todos los comandos de Spotify y Colores tienen descripción.
+        assert!(!native_command_description("spotify:previous").is_empty());
+        assert!(!native_command_description("spotify:devices").is_empty());
+        assert!(!native_command_description("colors:wheel").is_empty());
+        assert!(!native_command_description("translate:form").is_empty());
+    }
+
+    #[test]
+    fn iconos_de_categoria_en_la_tienda() {
+        assert_eq!(category_icon_of("store:spotify"), "media");
+        assert_eq!(category_icon_of("store:projects"), "development");
+        assert!(!category_icon_of("store-ext:http-status-codes").is_empty());
+        assert!(!category_icon_of("store-ext:hacker-news").is_empty());
+        assert_eq!(category_icon_of("store-ext:manual-ext"), "productivity");
+        assert_eq!(category_icon_of("otro:clave"), "");
+    }
+
+    #[test]
+    fn buscar_prioriza_titulo_sobre_descripcion() {
+        let http = catalog::find("http-status-codes").unwrap();
+        let hn = catalog::find("hacker-news").unwrap();
+        let mut fuzzy = Fuzzy::new();
+        fuzzy.set_query("http");
+        let s_http = score_raycast_entry(&mut fuzzy, http, "http").unwrap();
+        let s_hn = score_raycast_entry(&mut fuzzy, hn, "http").unwrap_or(0);
+        assert!(s_http > s_hn);
+    }
+
+    #[test]
+    fn prefijos_de_comandos_nativos() {
+        assert_eq!(native_command_how("spotify:open"), "sp");
+        assert_eq!(native_command_how("spotify:devices"), "");
+        assert_eq!(native_command_how("spotify:lyrics"), "");
+        assert_eq!(native_command_how("colors:organize"), "color");
+        assert_eq!(native_command_how("colors:wheel"), "");
+    }
+
+    #[test]
+    fn autor_de_cada_fila_de_la_tienda() {
+        assert_eq!(author_of("store:spotify"), Some(("Vermar".into(), None, true)));
+        let (name, url, vermar) = author_of("store-ext:http-status-codes").unwrap();
+        assert!(!name.is_empty());
+        assert!(url.unwrap().contains("github.com/"));
+        assert!(!vermar);
+    }
 }

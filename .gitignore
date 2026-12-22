@@ -1,5 +1,6 @@
 /target
 *.pdb
+/bridge/node_modules
 
 # Solo para desarrollo: se quedan en este equipo, no se suben
 ICONOS.md

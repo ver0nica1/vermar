@@ -37,8 +37,10 @@ use crate::ResultRow;
 
 /// Tamaño lógico con que se dibujan los íconos (debe coincidir con launcher.slint y settings.slint).
 pub const ICON_LOGICAL: f32 = 24.0;
+/// Tamaño lógico de los avatares de creador en la Tienda (20 px = 25 px a 125 %).
+pub const AVATAR_LOGICAL: f32 = 20.0;
 /// Solo se retienen en memoria los pocos íconos visibles en pantalla (~10 filas).
-const MAX_IN_MEMORY: usize = 16;
+const MAX_IN_MEMORY: usize = 32;
 
 /// Extensiones cuyo ícono depende del archivo concreto (no solo del tipo).
 const OWN_ICON: &[&str] = &["exe", "lnk", "ico", "url", "appref-ms", "msc", "cpl", "scr"];
@@ -104,6 +106,8 @@ pub struct IconCache {
     dir: Option<PathBuf>,
     /// Lado del ícono en píxeles reales para la escala actual.
     px: Cell<u32>,
+    /// Escala física activa (para avatares de 20 px, etc.).
+    scale: Cell<f32>,
     /// Tema activo de la interfaz (para variantes UWP `altform-unplated` / `lightunplated`).
     dark: Cell<bool>,
     /// Pequeño LRU (los más recientes al final) solo para los íconos visibles.
@@ -153,6 +157,7 @@ impl IconCache {
         Self {
             dir,
             px: Cell::new(icon_px(scale)),
+            scale: Cell::new(scale.clamp(1.0, 4.0)),
             dark: Cell::new(dark),
             memory: RefCell::new(Vec::new()),
             requested: RefCell::new(HashSet::new()),
@@ -163,11 +168,14 @@ impl IconCache {
     /// Ajusta el tamaño a la escala de la pantalla donde se abre la ventana.
     /// Devuelve `true` si cambió (hay que recargar los íconos visibles).
     pub fn set_scale(&self, scale: f32) -> bool {
-        let px = icon_px(scale);
-        if px == self.px.get() {
+        let clamped = scale.clamp(1.0, 4.0);
+        let px = icon_px(clamped);
+        let changed = px != self.px.get() || (clamped - self.scale.get()).abs() > 0.001;
+        if !changed {
             return false;
         }
         self.px.set(px);
+        self.scale.set(clamped);
         self.memory.borrow_mut().clear();
         self.requested.borrow_mut().clear();
         true
@@ -218,8 +226,35 @@ impl IconCache {
             memory.push(entry);
             return Some(img);
         }
-        let img = Image::load_from_path(std::path::Path::new(path)).ok()?;
-        let img = crate::imgscale::square_thumb(&img, px, round);
+        let remote_path;
+        let disk_path = if path.starts_with("http://") || path.starts_with("https://") {
+            remote_path = vermar_extensions::images::remote(path)?;
+            remote_path.as_path()
+        } else {
+            std::path::Path::new(path)
+        };
+        let img = load_icon_image(disk_path, px, round, !round)?;
+        if memory.len() >= MAX_IN_MEMORY {
+            memory.remove(0);
+        }
+        memory.push((key, img.clone()));
+        Some(img)
+    }
+
+    /// Carga un avatar circular de GitHub (20 px lógicos) bajo demanda, con
+    /// caché en memoria. Devuelve `None` si aún se está descargando o no existe.
+    pub fn load_avatar(&self, url: &str) -> Option<Image> {
+        let px = (AVATAR_LOGICAL * self.scale.get()).round().max(12.0) as u32;
+        let key = format!("file-image:avatar:{px}:{url}");
+        let mut memory = self.memory.borrow_mut();
+        if let Some(pos) = memory.iter().position(|(k, _)| *k == key) {
+            let entry = memory.remove(pos);
+            let img = entry.1.clone();
+            memory.push(entry);
+            return Some(img);
+        }
+        let disk_path = vermar_extensions::images::remote(url)?;
+        let img = load_icon_image(&disk_path, px, true, false)?;
         if memory.len() >= MAX_IN_MEMORY {
             memory.remove(0);
         }
@@ -297,7 +332,14 @@ impl IconCache {
                     out.image = img;
                     out.has_image = true;
                 }
-                None => out.glyph = "image".into(),
+                None => {
+                    out.glyph = if path.starts_with("http://") || path.starts_with("https://") {
+                        "store"
+                    } else {
+                        "image"
+                    }
+                    .into();
+                }
             },
             icon => {
                 let fallback = match icon {
@@ -381,6 +423,123 @@ fn icon_px(scale: f32) -> u32 {
     (ICON_LOGICAL * scale.clamp(1.0, 4.0)).round() as u32
 }
 
+/// Carga una imagen de disco (PNG con Lanczos3 en luz lineal, o cualquier otro
+/// formato soportado por Slint) al tamaño físico exacto `px`×`px`.
+/// - `round`: recorta en círculo suavizado (fotos de artistas).
+/// - `squircle`: deja un margen sutil como los tiles de Vermar y redondea
+///   esquinas cuadradas llenas (p. ej. logos PNG de extensiones de Raycast),
+///   sin tocar logos que ya tienen bordes transparentes.
+pub fn load_icon_image(
+    path: &std::path::Path,
+    px: u32,
+    round: bool,
+    squircle: bool,
+) -> Option<Image> {
+    if px == 0 {
+        return None;
+    }
+    if let Ok(bytes) = std::fs::read(path)
+        && let Some((w, h, straight)) = pixels::decode_png(&bytes)
+    {
+        let raw = pixels::Rgba {
+            width: w,
+            height: h,
+            px: straight,
+        };
+        let margin = if squircle {
+            if px >= 64 {
+                2
+            } else if px >= 24 {
+                1
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let inner = px.saturating_sub(2 * margin).max(1);
+        let mut fitted = pixels::fit_square(&raw, inner);
+        if round || squircle {
+            let radius = if round {
+                inner as f32 / 2.0
+            } else {
+                (inner as f32 * 0.225).max(2.0)
+            };
+            apply_rounded_alpha(&mut fitted.px, inner as usize, radius);
+        }
+        let mut out = vec![0u8; (px * px * 4) as usize];
+        for y in 0..inner {
+            for x in 0..inner {
+                let s = ((y * inner + x) * 4) as usize;
+                let d = (((y + margin) * px + (x + margin)) * 4) as usize;
+                let a = fitted.px[s + 3];
+                if a == 0 {
+                    continue;
+                }
+                let af = a as f32 / 255.0;
+                out[d] = (fitted.px[s] as f32 * af).round().clamp(0.0, 255.0) as u8;
+                out[d + 1] = (fitted.px[s + 1] as f32 * af).round().clamp(0.0, 255.0) as u8;
+                out[d + 2] = (fitted.px[s + 2] as f32 * af).round().clamp(0.0, 255.0) as u8;
+                out[d + 3] = a;
+            }
+        }
+        return Some(Image::from_rgba8_premultiplied(
+            SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&out, px, px),
+        ));
+    }
+    let img = Image::load_from_path(path).ok()?;
+    let radius = if round {
+        px as f32 / 2.0
+    } else if squircle {
+        (px as f32 * 0.225).max(2.0)
+    } else {
+        0.0
+    };
+    Some(crate::imgscale::thumb(&img, px, radius))
+}
+
+/// Carga una captura de pantalla para la Tienda al tamaño físico exacto
+/// `w`×`h` con esquinas suavemente redondeadas.
+pub fn load_screenshot_image(path: &std::path::Path, w: u32, h: u32, radius: f32) -> Option<Image> {
+    let img = Image::load_from_path(path).ok()?;
+    Some(crate::imgscale::rounded_cover(&img, w, h, radius))
+}
+
+/// Inicial y color determinístico para avatares sin foto de GitHub (como los
+/// círculos de color con inicial en la Store de Raycast).
+pub fn initial_avatar(name: &str) -> (String, u32) {
+    const PALETTE: [u32; 8] = [
+        0xE9547A, 0x5B7CFA, 0x22A86B, 0xF08C2E, 0x8B5CF6, 0x0EA5E9, 0xE0565B, 0x14B8A6,
+    ];
+    let initial = name
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".into());
+    let mut h: u32 = 2166136261;
+    for b in name.bytes() {
+        h ^= b.to_ascii_lowercase() as u32;
+        h = h.wrapping_mul(16777619);
+    }
+    (initial, PALETTE[(h as usize) % PALETTE.len()])
+}
+
+/// Suaviza el canal alfa (recto) en las esquinas con un radio `radius`.
+fn apply_rounded_alpha(straight: &mut [u8], side: usize, radius: f32) {
+    let half = side as f32 / 2.0;
+    let corner = |v: usize| ((v as f32 + 0.5 - half).abs() - (half - radius)).max(0.0);
+    for y in 0..side {
+        for x in 0..side {
+            let dist = corner(x).hypot(corner(y));
+            let coverage = (radius - dist + 0.5).clamp(0.0, 1.0);
+            if coverage < 1.0 {
+                let i = (y * side + x) * 4 + 3;
+                straight[i] = (straight[i] as f32 * coverage).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
 /// Extrae, reduce al tamaño exacto y guarda el PNG. Corre en el hilo de íconos.
 fn process(job: &Job) -> Option<()> {
     let big = uwp::store_logo(&job.source, (job.px * 3).max(96), job.dark)
@@ -426,6 +585,13 @@ pub struct RowSpec {
     pub dim: bool,
     /// Tienda: ícono de la categoría de la herramienta, o vacío.
     pub category: &'static str,
+    /// Tienda: URL del avatar de GitHub del creador, o vacío.
+    pub avatar_url: String,
+    /// Tienda: inicial y color si aún no llegó el avatar o no tiene en GitHub.
+    pub avatar_initial: String,
+    pub avatar_color: u32,
+    /// Tienda: usar el logo de Vermar como avatar del creador.
+    pub avatar_vermar: bool,
     /// Texto de ayuda de su casilla, si pide un dato («Volumen»), o vacío.
     pub argument: &'static str,
 }
@@ -507,6 +673,24 @@ impl ResultsModel {
             self.notify.row_changed(i);
         }
     }
+
+    /// Una imagen remota terminó de bajar: redibuja solo las filas que la usan
+    /// (ícono de la extensión o avatar del creador).
+    pub fn image_ready(&self, url: &str) {
+        let changed: Vec<usize> = self
+            .rows
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                matches!(&r.icon, Icon::Image(p) if p == url) || r.avatar_url == url
+            })
+            .map(|(i, _)| i)
+            .collect();
+        for i in changed {
+            self.notify.row_changed(i);
+        }
+    }
 }
 
 impl Model for ResultsModel {
@@ -522,6 +706,14 @@ impl Model for ResultsModel {
         // Mientras llega el ícono real (o si no se pudo extraer), uno genérico
         // vectorial del mismo tipo: nítido a cualquier escala.
         let icon = self.icons.parts_shaped(&spec.icon, spec.round);
+        let (avatar, has_avatar) = if !spec.avatar_url.is_empty() {
+            match self.icons.load_avatar(&spec.avatar_url) {
+                Some(img) => (img, true),
+                None => (Image::default(), false),
+            }
+        } else {
+            (Image::default(), false)
+        };
         Some(ResultRow {
             header: spec.header.as_str().into(),
             title: spec.title.as_str().into(),
@@ -540,6 +732,15 @@ impl Model for ResultsModel {
             round: spec.round,
             dim: spec.dim,
             category: spec.category.into(),
+            avatar,
+            has_avatar,
+            avatar_initial: spec.avatar_initial.as_str().into(),
+            avatar_color: slint::Color::from_rgb_u8(
+                (spec.avatar_color >> 16) as u8,
+                (spec.avatar_color >> 8) as u8,
+                spec.avatar_color as u8,
+            ),
+            avatar_vermar: spec.avatar_vermar,
             argument: spec.argument.into(),
             icon: icon.image,
             has_icon: icon.has_image,

@@ -1,0 +1,14 @@
+{
+  "name": "vermar-bridge",
+  "private": true,
+  "description": "Corre extensiones hechas para Raycast dentro de Vermar.",
+  "license": "MIT",
+  "type": "commonjs",
+  "main": "host.js",
+  "dependencies": {
+    "@raycast/utils": "2.3.3",
+    "esbuild": "0.28.2",
+    "react": "19.3.1",
+    "react-reconciler": "0.34.0"
+  }
+}
