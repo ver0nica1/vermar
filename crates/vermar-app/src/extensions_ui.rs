@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use slint::{ModelRc, SharedString, VecModel};
-use vermar_core::Outcome;
+use vermar_core::{Outcome, i18n, t};
 use vermar_extensions::{Notice, ToastStyle, VIEW_PREFIX, app as cmd};
 
 use crate::{APP, App, CategoryRow, Toast, win};
@@ -14,6 +14,8 @@ use crate::{APP, App, CategoryRow, Toast, win};
 thread_local! {
     /// Cuántas vistas había encima la última vez (al cambiar, se limpia la búsqueda).
     static DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// Si pusimos nosotros el aviso de carga (evita comparar contra texto visible).
+    static LOADING_HINT: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Entra a la vista de la extensión abierta (o sale, y la cierra).
@@ -24,6 +26,7 @@ pub fn set_view(app: &App, on: bool) {
     if !on {
         app.extensions.close();
         DEPTH.set(0);
+        LOADING_HINT.set(false);
         app.ui.set_spotify_search(
             app.spotify_view.get().is_some()
                 || app.colors_view.get().is_some()
@@ -94,14 +97,13 @@ fn sync_header(app: &App) {
     sync_loading(app, view.loading);
 }
 
-const LOADING: &str = "Cargando…";
-
 /// "Cargando…" abajo mientras la extensión trabaja y todavía no hay filas; se
 /// quita en cuanto llegan.
 fn sync_loading(app: &App, loading: bool) {
     if loading && app.engine.borrow().results().is_empty() {
-        app.ui.set_hint(LOADING.into());
-    } else if app.ui.get_hint() == LOADING {
+        LOADING_HINT.set(true);
+        app.ui.set_hint(t("Cargando…", "Loading…").into());
+    } else if LOADING_HINT.replace(false) {
         app.ui.set_hint(SharedString::new());
     }
 }
@@ -195,13 +197,25 @@ fn handle(app: &App, notice: Notice) {
         }
         Notice::Copy(text) => {
             if let Err(e) = vermar_clipboard::set_text(&text) {
-                notify(app, Toast::Failure, format!("No se pudo copiar: {e}"));
+                let msg = if i18n::is_en() {
+                    format!("Couldn't copy: {e}")
+                } else {
+                    format!("No se pudo copiar: {e}")
+                };
+                notify(app, Toast::Failure, msg);
             }
         }
         Notice::Paste(text) => match vermar_clipboard::set_text(&text) {
             Ok(()) if visible => crate::handle_outcome(app, Ok(Outcome::Paste)),
             Ok(()) => win::send_ctrl_v(),
-            Err(e) => notify(app, Toast::Failure, format!("No se pudo pegar: {e}")),
+            Err(e) => {
+                let msg = if i18n::is_en() {
+                    format!("Couldn't paste: {e}")
+                } else {
+                    format!("No se pudo pegar: {e}")
+                };
+                notify(app, Toast::Failure, msg);
+            }
         },
         Notice::Open(target) => {
             if let Err(e) = crate::actions::open(&target) {
@@ -225,12 +239,21 @@ fn handle(app: &App, notice: Notice) {
             }
         }
         Notice::Error(message) => {
-            notify(app, Toast::Failure, format!("La extensión falló: {message}"));
+            let msg = if i18n::is_en() {
+                format!("Extension failed: {message}")
+            } else {
+                format!("La extensión falló: {message}")
+            };
+            notify(app, Toast::Failure, msg);
         }
         Notice::OpenPreferences => notify(
             app,
             Toast::Warning,
-            "Las preferencias de las extensiones todavía no están en Ajustes".into(),
+            t(
+                "Las preferencias de las extensiones todavía no están en Ajustes",
+                "Extension preferences aren't in Settings yet",
+            )
+            .into(),
         ),
         Notice::Request { id, what } => answer(app, id, &what),
     }
@@ -254,6 +277,13 @@ fn answer(app: &App, id: u64, what: &str) {
         ),
         // Las preguntas de "¿Seguro?" todavía se aceptan solas.
         "confirm" => control.reply(id, Ok(true.into())),
-        _ => control.reply(id, Err(format!("{what} no está disponible en Vermar"))),
+        _ => control.reply(
+            id,
+            Err(if i18n::is_en() {
+                format!("{what} isn't available in Vermar")
+            } else {
+                format!("{what} no está disponible en Vermar")
+            }),
+        ),
     }
 }

@@ -36,7 +36,11 @@ pub fn on_file_changed() {
         Ok(new) if new != *app.config.borrow() => apply(&app, new),
         Ok(_) => {} // otro archivo de la carpeta (p. ej. usage.toml) o sin cambios
         Err(e) => {
-            let message = format!("config.toml tiene un error y no se aplicó: {e}");
+            let message = if vermar_core::i18n::is_en() {
+                format!("config.toml has an error and wasn't applied: {e}")
+            } else {
+                format!("config.toml tiene un error y no se aplicó: {e}")
+            };
             settings::show_status(&message, true);
             tray::notify("Vermar", &message);
         }
@@ -59,17 +63,28 @@ pub fn hotkey_failed(app: &App, error: &str) {
         return;
     };
     let failed = app.main_hotkey.replace(previous.clone());
-    let message = format!("No se pudo usar {failed}: {error}. Vermar sigue con {previous}.");
+    let message = if vermar_core::i18n::is_en() {
+        format!("Couldn't use {failed}: {error}. Vermar keeps {previous}.")
+    } else {
+        format!("No se pudo usar {failed}: {error}. Vermar sigue con {previous}.")
+    };
     if let Err(e) = save(|doc| config::set(doc, None, "hotkey", previous_in_file.as_str())) {
-        settings::show_status(
-            &format!("{message} Además, no se pudo corregir config.toml: {e}"),
-            true,
-        );
+        let full = if vermar_core::i18n::is_en() {
+            format!("{message} Also couldn't fix config.toml: {e}")
+        } else {
+            format!("{message} Además, no se pudo corregir config.toml: {e}")
+        };
+        settings::show_status(&full, true);
     } else {
         settings::show_status(&message, true);
     }
     // Junto al campo, corto (el aviso de arriba tiene el mensaje completo).
-    settings::show_hotkey_error(&format!("{failed} está ocupado; sigue {previous}."));
+    let short = if vermar_core::i18n::is_en() {
+        format!("{failed} is in use; keeping {previous}.")
+    } else {
+        format!("{failed} está ocupado; sigue {previous}.")
+    };
+    settings::show_hotkey_error(&short);
     tray::notify("Vermar", &message);
 }
 
@@ -126,11 +141,19 @@ pub fn apply(app: &App, new: Config) {
                 hotkey::send(hotkey::Command::SetMain(Some(h)));
             }
             Err(e) => {
-                let message = format!(
-                    "El atajo «{}» de config.toml no es válido ({e}). Vermar sigue con {}.",
-                    new.hotkey,
-                    app.main_hotkey.borrow()
-                );
+                let message = if vermar_core::i18n::is_en() {
+                    format!(
+                        "Hotkey “{}” in config.toml isn't valid ({e}). Vermar keeps {}.",
+                        new.hotkey,
+                        app.main_hotkey.borrow()
+                    )
+                } else {
+                    format!(
+                        "El atajo «{}» de config.toml no es válido ({e}). Vermar sigue con {}.",
+                        new.hotkey,
+                        app.main_hotkey.borrow()
+                    )
+                };
                 settings::show_status(&message, true);
                 tray::notify("Vermar", &message);
             }
@@ -146,14 +169,19 @@ pub fn apply(app: &App, new: Config) {
             autostart::disable()
         };
         if let Err(e) = result {
-            settings::show_status(
-                &format!("No se pudo cambiar el inicio con Windows: {e}"),
-                true,
-            );
+            let msg = if vermar_core::i18n::is_en() {
+                format!("Couldn't update Launch at Login: {e}")
+            } else {
+                format!("No se pudo cambiar el inicio con Windows: {e}")
+            };
+            settings::show_status(&msg, true);
         }
     }
     if new.tray_icon != old.tray_icon {
         tray::set_visible(new.tray_icon);
+    }
+    if new.language != old.language {
+        crate::apply_language(app, new.language);
     }
     // Lo visual se aplica con una transición corta si el launcher está abierto.
     if new.theme != old.theme

@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use vermar_core::{i18n, t};
 
 use crate::web::{self, TOKENS_FILE};
 
@@ -35,14 +36,26 @@ impl ApiError {
     /// El mensaje para mostrar abajo en el launcher.
     pub fn message(&self) -> String {
         match self {
-            ApiError::NotConnected => {
-                "Conecta tu cuenta de Spotify en Ajustes > Spotify".into()
-            }
-            ApiError::NeedsReconnect => {
-                "Vuelve a conectar Spotify en Ajustes (hay permisos nuevos)".into()
-            }
-            ApiError::Premium => "Spotify solo lo permite con Premium".into(),
-            ApiError::NoDevice => "Abre Spotify en algún dispositivo".into(),
+            ApiError::NotConnected => t(
+                "Conecta tu cuenta de Spotify en Ajustes > Spotify",
+                "Connect your Spotify account in Settings > Spotify",
+            )
+            .into(),
+            ApiError::NeedsReconnect => t(
+                "Vuelve a conectar Spotify en Ajustes (hay permisos nuevos)",
+                "Reconnect Spotify in Settings (new permissions required)",
+            )
+            .into(),
+            ApiError::Premium => t(
+                "Spotify solo lo permite con Premium",
+                "Spotify requires Premium for this action",
+            )
+            .into(),
+            ApiError::NoDevice => t(
+                "Abre Spotify en algún dispositivo",
+                "Open Spotify on a device first",
+            )
+            .into(),
             ApiError::Other(m) => m.clone(),
         }
     }
@@ -73,6 +86,8 @@ pub struct Entry {
     pub detail: String,
     /// Playlist: su versión (cambia cuando cambian sus canciones).
     pub snapshot: String,
+    /// Dispositivo: ¿es un computador? (evita comparar contra `subtitle` traducido).
+    pub is_computer: bool,
     /// Canción: su álbum.
     pub album: Option<Box<Entry>>,
 }
@@ -142,7 +157,13 @@ impl Api {
                 (Method::Post, Some(b)) => self.agent.post(&url).header("Authorization", &auth).send_json(b),
                 (Method::Post, None) => self.agent.post(&url).header("Authorization", &auth).send_empty(),
             };
-            let mut resp = sent.map_err(|e| ApiError::Other(format!("No se pudo contactar con Spotify: {e}")))?;
+            let mut resp = sent.map_err(|e| {
+                ApiError::Other(if i18n::is_en() {
+                    format!("Couldn't reach Spotify: {e}")
+                } else {
+                    format!("No se pudo contactar con Spotify: {e}")
+                })
+            })?;
             let status = resp.status().as_u16();
             let text = resp.body_mut().read_to_string().unwrap_or_default();
             let json: Option<Value> = serde_json::from_str(&text).ok();
@@ -171,11 +192,21 @@ impl Api {
             } else if reason == "NO_ACTIVE_DEVICE" || lower.contains("no active device") {
                 ApiError::NoDevice
             } else if reason == "VOLUME_CONTROL_DISALLOW" || lower.contains("control device volume") {
-                ApiError::Other("Ese dispositivo no deja cambiarle el volumen desde aquí".into())
+                ApiError::Other(
+                    t(
+                        "Ese dispositivo no deja cambiarle el volumen desde aquí",
+                        "That device doesn't allow changing volume remotely",
+                    )
+                    .into(),
+                )
             } else if status == 401 {
                 ApiError::NotConnected
             } else if message.is_empty() {
-                ApiError::Other(format!("Spotify respondió {status}"))
+                ApiError::Other(if i18n::is_en() {
+                    format!("Spotify returned {status}")
+                } else {
+                    format!("Spotify respondió {status}")
+                })
             } else {
                 ApiError::Other(format!("Spotify: {message}"))
             });
@@ -351,7 +382,7 @@ impl Api {
         let liked = self.get("/me/tracks?limit=50").ok();
         let mut out = vec![Entry {
             kind: "liked".into(),
-            title: "Tus me gusta".into(),
+            title: t("Tus me gusta", "Liked Songs").into(),
             url: "https://open.spotify.com/collection/tracks".into(),
             detail: liked
                 .as_ref()
@@ -503,14 +534,30 @@ impl Api {
             .flatten()
             // Algunos parlantes salen en la lista pero no se dejan controlar.
             .filter(|d| d["id"].is_string() && d["is_restricted"].as_bool() != Some(true))
-            .map(|d| Entry {
-                kind: "device".into(),
-                title: d["name"].as_str().unwrap_or("Dispositivo").to_string(),
-                subtitle: device_type(d["type"].as_str().unwrap_or("")),
-                uri: d["id"].as_str().unwrap_or("").to_string(),
-                flag: d["is_active"].as_bool().unwrap_or(false),
-                detail: d["volume_percent"].as_u64().map(|v| format!("{v} %")).unwrap_or_default(),
-                ..Entry::default()
+            .map(|d| {
+                let raw_type = d["type"].as_str().unwrap_or("");
+                Entry {
+                    kind: "device".into(),
+                    title: d["name"]
+                        .as_str()
+                        .unwrap_or(t("Dispositivo", "Device"))
+                        .to_string(),
+                    subtitle: device_type(raw_type),
+                    uri: d["id"].as_str().unwrap_or("").to_string(),
+                    flag: d["is_active"].as_bool().unwrap_or(false),
+                    is_computer: raw_type == "Computer",
+                    detail: d["volume_percent"]
+                        .as_u64()
+                        .map(|v| {
+                            if i18n::is_en() {
+                                format!("{v}%")
+                            } else {
+                                format!("{v} %")
+                            }
+                        })
+                        .unwrap_or_default(),
+                    ..Entry::default()
+                }
             })
             .collect())
     }
@@ -519,8 +566,9 @@ impl Api {
     /// playlist o "Tus me gusta", los álbumes de un artista o los episodios de
     /// un podcast. Dice también si quedan más.
     pub fn inside(&self, kind: &str, id: &str, page: usize) -> Result<(Vec<Entry>, bool), ApiError> {
-        let path = inside_path(kind, id, page)
-            .ok_or_else(|| ApiError::Other("Esto no se puede abrir".into()))?;
+        let path = inside_path(kind, id, page).ok_or_else(|| {
+            ApiError::Other(t("Esto no se puede abrir", "This item can't be opened").into())
+        })?;
         let json = self.get(&path)?;
         let entries = json["items"]
             .as_array()
@@ -650,7 +698,13 @@ fn inside_path(kind: &str, id: &str, page: usize) -> Option<String> {
 }
 
 fn no_volume() -> ApiError {
-    ApiError::Other("Pon algo a sonar en Spotify para cambiar el volumen".into())
+    ApiError::Other(
+        t(
+            "Pon algo a sonar en Spotify para cambiar el volumen",
+            "Play something in Spotify to change volume",
+        )
+        .into(),
+    )
 }
 
 fn library_path(uri: &str) -> String {
@@ -756,7 +810,10 @@ fn entry(item: &Value, kind: &str) -> Entry {
                 .collect::<Vec<_>>()
                 .join(" · ")
         }
-        "episode" => item["show"]["name"].as_str().unwrap_or("Episodio").to_string(),
+        "episode" => item["show"]["name"]
+            .as_str()
+            .unwrap_or(t("Episodio", "Episode"))
+            .to_string(),
         // "Feid · 2026", como en Raycast.
         "album" => [
             artists(item).as_str(),
@@ -782,13 +839,20 @@ fn entry(item: &Value, kind: &str) -> Entry {
         album: (kind == "track" && item["album"]["uri"].is_string())
             .then(|| Box::new(entry(&item["album"], "album"))),
         flag: kind == "album" && item["album_type"].as_str() == Some("single"),
+        is_computer: false,
         snapshot: snapshot(Some(item)),
         detail: if kind == "album" {
             item["total_tracks"].as_u64().map(songs).unwrap_or_default()
         } else if kind == "show" {
             match item["total_episodes"].as_u64() {
-                Some(1) => "1 episodio".into(),
-                Some(n) => format!("{n} episodios"),
+                Some(1) => t("1 episodio", "1 episode").into(),
+                Some(n) => {
+                    if i18n::is_en() {
+                        format!("{n} episodes")
+                    } else {
+                        format!("{n} episodios")
+                    }
+                }
                 None => String::new(),
             }
         } else if kind == "playlist" {
@@ -815,22 +879,32 @@ fn entry(item: &Value, kind: &str) -> Entry {
     }
 }
 
-/// "1 canción", "24 canciones".
+/// "1 canción", "24 canciones" / "1 song", "24 songs".
 fn songs(n: u64) -> String {
-    if n == 1 { "1 canción".into() } else { format!("{n} canciones") }
+    if i18n::is_en() {
+        if n == 1 {
+            "1 song".into()
+        } else {
+            format!("{n} songs")
+        }
+    } else if n == 1 {
+        "1 canción".into()
+    } else {
+        format!("{n} canciones")
+    }
 }
 
 fn device_type(kind: &str) -> String {
     match kind {
-        "Computer" => "Computador",
-        "Smartphone" => "Celular",
-        "Speaker" => "Parlante",
-        "TV" => "Televisor",
-        "Tablet" => "Tableta",
+        "Computer" => t("Computador", "Computer"),
+        "Smartphone" => t("Celular", "Phone"),
+        "Speaker" => t("Parlante", "Speaker"),
+        "TV" => t("Televisor", "TV"),
+        "Tablet" => t("Tableta", "Tablet"),
         "CastVideo" | "CastAudio" => "Chromecast",
-        "GameConsole" => "Consola",
-        "Automobile" => "Carro",
-        "" => "Dispositivo",
+        "GameConsole" => t("Consola", "Console"),
+        "Automobile" => t("Carro", "Car"),
+        "" => t("Dispositivo", "Device"),
         other => other,
     }
     .to_string()
@@ -932,10 +1006,16 @@ mod tests {
             "name": "Ferxxo", "uri": "spotify:album:9", "album_type": "single",
             "release_date": "2026-09-18", "total_tracks": 8, "artists": [{ "name": "Feid" }]
         });
-        let album = entry(&album, "album");
-        assert_eq!((album.subtitle.as_str(), album.detail.as_str()), ("Feid · 2026", "8 canciones"));
-        assert!(album.flag);
-        assert_eq!(Start::from(album).body(), json!({ "context_uri": "spotify:album:9" }));
+        i18n::with_lang(vermar_core::Lang::Es, || {
+            let album = entry(&album, "album");
+            assert_eq!((album.subtitle.as_str(), album.detail.as_str()), ("Feid · 2026", "8 canciones"));
+            assert!(album.flag);
+            assert_eq!(Start::from(album).body(), json!({ "context_uri": "spotify:album:9" }));
+        });
+        i18n::with_lang(vermar_core::Lang::En, || {
+            let album = entry(&album, "album");
+            assert_eq!((album.subtitle.as_str(), album.detail.as_str()), ("Feid · 2026", "8 songs"));
+        });
     }
 
     #[test]
@@ -959,7 +1039,15 @@ mod tests {
 
     #[test]
     fn nombres_de_dispositivos() {
-        assert_eq!(device_type("Smartphone"), "Celular");
-        assert_eq!(device_type("Otro"), "Otro");
+        i18n::with_lang(vermar_core::Lang::Es, || {
+            assert_eq!(device_type("Smartphone"), "Celular");
+            assert_eq!(device_type("Computer"), "Computador");
+            assert_eq!(device_type("Otro"), "Otro");
+        });
+        i18n::with_lang(vermar_core::Lang::En, || {
+            assert_eq!(device_type("Smartphone"), "Phone");
+            assert_eq!(device_type("Computer"), "Computer");
+            assert_eq!(device_type("Otro"), "Otro");
+        });
     }
 }

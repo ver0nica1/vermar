@@ -11,6 +11,7 @@ mod engine;
 mod hotkey;
 mod extensions_ui;
 mod hud;
+mod i18n;
 mod icons;
 mod imgscale;
 mod live;
@@ -87,6 +88,8 @@ struct App {
     action_keys: RefCell<Vec<&'static str>>,
     /// El submenú de cada una ("Copiar como" ›), si va en uno.
     action_submenus: RefCell<Vec<Option<vermar_core::Submenu>>>,
+    /// Estilo visual (ícono, grupo, destructivo) de cada acción abierta.
+    action_styles: RefCell<Vec<vermar_core::ActionStyle>>,
     /// El submenú abierto en el panel.
     open_submenu: RefCell<Option<String>>,
     /// Acciones del logo del panel Ctrl+K: (id del logo, acciones en orden).
@@ -292,8 +295,12 @@ fn go_live(restarting: bool, welcome: bool) {
     let hotkey = match hotkey::Hotkey::parse(&hotkey_text) {
         Ok(h) => h,
         Err(e) => {
-            app.ui
-                .set_hint(format!("Atajo inválido ({e}); usando Alt+Space").into());
+            let msg = if vermar_core::i18n::is_en() {
+                format!("Invalid hotkey ({e}); using Alt+Space")
+            } else {
+                format!("Atajo inválido ({e}); usando Alt+Space")
+            };
+            app.ui.set_hint(msg.into());
             hotkey::Hotkey::parse("Alt+Space").expect("atajo de respaldo válido")
         }
     };
@@ -364,9 +371,14 @@ fn go_live(restarting: bool, welcome: bool) {
     if welcome {
         // Un momento después, cuando el ícono ya existe.
         slint::Timer::single_shot(Duration::from_millis(1500), move || {
+            let body = if vermar_core::i18n::is_en() {
+                format!("Open it with {hotkey_text}. Right-click this icon for more options.")
+            } else {
+                format!("Ábrelo con {hotkey_text}. Clic derecho en este ícono para más opciones.")
+            };
             tray::notify(
-                "Vermar está listo",
-                &format!("Ábrelo con {hotkey_text}. Clic derecho en este ícono para más opciones."),
+                vermar_core::t("Vermar está listo", "Vermar is ready"),
+                &body,
             );
         });
     }
@@ -407,6 +419,7 @@ fn main() {
     }
     boottrace::mark("instancia única tomada");
     let (config, config_error) = config::load();
+    vermar_core::i18n::set_lang(config.language.resolve());
     autostart::seed_cache(config.start_at_login);
     boottrace::mark("config cargada");
     let usage = usage::Usage::load(config::config_dir().map(|d| d.join("usage.toml")));
@@ -516,6 +529,7 @@ fn main() {
     CREATING_LAUNCHER.set(true);
     let ui = Launcher::new().expect("no se pudo crear la ventana");
     CREATING_LAUNCHER.set(false);
+    i18n::apply!(ui);
     boottrace::mark("launcher creado");
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     // Escala de la pantalla donde está el mouse (se ajusta en cada apertura).
@@ -564,6 +578,7 @@ fn main() {
         collapsed: Cell::new(false),
         action_keys: RefCell::new(Vec::new()),
         action_submenus: RefCell::new(Vec::new()),
+        action_styles: RefCell::new(Vec::new()),
         open_submenu: RefCell::new(None),
         logo_actions: RefCell::new((0, Vec::new())),
         font_category: Cell::new(0),
@@ -898,7 +913,7 @@ fn on_tray_event(event: tray::TrayEvent) {
                 let _ = std::fs::create_dir_all(&dir);
                 actions::open(&dir.to_string_lossy())
             }
-            None => Err("no se encontró %APPDATA%".into()),
+            None => Err(vermar_core::t("no se encontró %APPDATA%", "%APPDATA% not found").into()),
         },
         tray::TrayEvent::Tool(key) => {
             let result = app.engine.borrow_mut().run_key(key);
@@ -1227,6 +1242,7 @@ fn wire_callbacks(app: &Rc<App>) {
     app.ui.on_open_actions(move |index| {
         a.action_keys.borrow_mut().clear();
         a.action_submenus.borrow_mut().clear();
+        a.action_styles.borrow_mut().clear();
         // En la cuadrícula de colores, `index` es la muestra: se usan las
         // acciones de su resultado.
         let index = match a.emoji_model.swatch(index.max(0) as usize) {
@@ -1235,8 +1251,8 @@ fn wire_callbacks(app: &Rc<App>) {
                 *a.actions.borrow_mut() = engine.action_labels(swatch.index);
                 *a.action_keys.borrow_mut() = engine.action_shortcuts(swatch.index);
                 *a.action_submenus.borrow_mut() = engine.action_submenus(swatch.index);
+                *a.action_styles.borrow_mut() = engine.action_styles(swatch.index);
                 drop(engine);
-                a.ui.set_actions_title(swatch.title.into());
                 show_actions(&a, "");
                 return;
             }
@@ -1247,8 +1263,11 @@ fn wire_callbacks(app: &Rc<App>) {
         {
             let actions = a.svgl.actions(logo.id);
             *a.actions.borrow_mut() = actions.iter().map(|(label, _)| label.clone()).collect();
+            *a.action_styles.borrow_mut() = actions
+                .iter()
+                .map(|(_, kind)| logo_action_style(*kind))
+                .collect();
             *a.logo_actions.borrow_mut() = (logo.id, actions.into_iter().map(|(_, k)| k).collect());
-            a.ui.set_actions_title(logo.title.into());
             show_actions(&a, "");
             return;
         }
@@ -1257,35 +1276,35 @@ fn wire_callbacks(app: &Rc<App>) {
         {
             let actions = a.fonts.actions(&font.family);
             *a.actions.borrow_mut() = actions.iter().map(|(label, _)| label.clone()).collect();
+            *a.action_styles.borrow_mut() = actions
+                .iter()
+                .map(|(_, kind)| font_action_style(*kind))
+                .collect();
             *a.font_actions.borrow_mut() = (
                 font.family.clone(),
                 actions.into_iter().map(|(_, k)| k).collect(),
             );
-            a.ui.set_actions_title(font.family.into());
             show_actions(&a, "");
             return;
         }
         if a.ui.get_emoji_mode() {
-            let title = a
-                .emoji_model
-                .entry(index.max(0) as usize)
-                .map(|e| format!("{}  {}", e.emoji, emoji::capitalize_name(e.name)))
-                .unwrap_or_default();
-            *a.actions.borrow_mut() = vec!["Pegar".into(), "Copiar".into()];
-            a.ui.set_actions_title(title.into());
+            *a.actions.borrow_mut() = vec![
+                vermar_core::t("Pegar", "Paste").into(),
+                vermar_core::t("Copiar", "Copy").into(),
+            ];
+            *a.action_styles.borrow_mut() = vec![
+                vermar_core::ActionStyle::new("clipboard", 0),
+                vermar_core::ActionStyle::new("clipboard", 1),
+            ];
             show_actions(&a, "");
             return;
         }
         let engine = a.engine.borrow();
-        let title = engine
-            .title_of(index as usize)
-            .unwrap_or_default()
-            .to_string();
         *a.actions.borrow_mut() = engine.action_labels(index as usize);
         *a.action_keys.borrow_mut() = engine.action_shortcuts(index as usize);
         *a.action_submenus.borrow_mut() = engine.action_submenus(index as usize);
+        *a.action_styles.borrow_mut() = engine.action_styles(index as usize);
         drop(engine);
-        a.ui.set_actions_title(title.into());
         show_actions(&a, "");
     });
 
@@ -1385,7 +1404,11 @@ fn wire_callbacks(app: &Rc<App>) {
             refresh_results(&a, &text);
             if view == vermar_colors::View::Organize && idx == 1 {
                 a.ui.set_hint(
-                    "Ctrl+S selecciona un color; Ctrl+K, qué hacer con los seleccionados".into(),
+                    vermar_core::t(
+                        "Ctrl+S selecciona un color; Ctrl+K, qué hacer con los seleccionados",
+                        "Ctrl+S selects a color; Ctrl+K shows actions for selected colors",
+                    )
+                    .into(),
                 );
             }
             return;
@@ -1551,12 +1574,6 @@ fn wire_callbacks(app: &Rc<App>) {
     app.ui.on_media_command(move |cmd| {
         let np = a.spotify.now();
         match cmd.as_str() {
-            "copy" => {
-                let song = np.song();
-                if !song.is_empty() && vermar_clipboard::set_text(&song).is_ok() {
-                    toast(&a, Toast::Success, format!("Se copió «{song}»"));
-                }
-            }
             "open" => {
                 if actions::open("spotify:").is_ok() {
                     hide(&a);
@@ -1580,14 +1597,14 @@ fn wire_callbacks(app: &Rc<App>) {
     });
 }
 
-/// Acciones del menú de Vermar (botón de tres líneas): (texto, ícono, modificador, tecla, grupo, destructiva).
-const MENU: [(&str, &str, &str, &str, u8, bool); 6] = [
-    ("Ajustes", "sliders", "Ctrl", ",", 0, false),
-    ("Configuración inicial", "check", "", "", 0, false),
-    ("Acerca de Vermar", "info", "", "", 0, false),
-    ("Abrir carpeta de configuración", "folder", "", "", 1, false),
-    ("Recargar Vermar", "reset", "", "", 1, false),
-    ("Salir de Vermar", "logout", "", "", 2, true),
+/// Acciones del menú de Vermar (botón de tres líneas): (ES, EN, ícono, modificador, tecla, grupo, destructiva).
+const MENU: [(&str, &str, &str, &str, &str, u8, bool); 6] = [
+    ("Ajustes", "Settings", "sliders", "Ctrl", ",", 0, false),
+    ("Configuración inicial", "Welcome Setup", "check", "", "", 0, false),
+    ("Acerca de Vermar", "About Vermar", "info", "", "", 0, false),
+    ("Abrir carpeta de configuración", "Open Config Folder", "folder", "", "", 1, false),
+    ("Recargar Vermar", "Reload Vermar", "reset", "", "", 1, false),
+    ("Salir de Vermar", "Quit Vermar", "logout", "", "", 2, true),
 ];
 
 /// Llena el menú de Vermar con las acciones que coinciden con `filter`.
@@ -1599,12 +1616,14 @@ fn show_menu(app: &App, filter: &str) {
     let rows: Vec<ActionRow> = MENU
         .iter()
         .enumerate()
-        .filter(|(_, (label, _, _, _, _, _))| filter.is_empty() || fuzzy.score(label).is_some())
-        .map(|(i, (label, icon, modifier, key, group, destructive))| {
+        .filter(|(_, (es, en, _, _, _, _, _))| {
+            filter.is_empty() || fuzzy.best_score([*es, *en]).is_some()
+        })
+        .map(|(i, (es, en, icon, modifier, key, group, destructive))| {
             let separator_before = last_group.is_some_and(|g| g != *group);
             last_group = Some(*group);
             ActionRow {
-                label: (*label).into(),
+                label: vermar_core::t(es, en).into(),
                 icon: (*icon).into(),
                 modifier: (*modifier).into(),
                 modifier2: SharedString::new(),
@@ -1641,7 +1660,7 @@ fn run_menu(app: &App, index: i32) {
                 hide(app);
                 actions::open(&dir.to_string_lossy())
             }
-            None => Err("no se encontró %APPDATA%".into()),
+            None => Err(vermar_core::t("no se encontró %APPDATA%", "%APPDATA% not found").into()),
         },
         4 => reload(),
         5 => {
@@ -1662,7 +1681,13 @@ fn reload() -> Result<(), String> {
     std::process::Command::new(exe)
         .arg("--restart")
         .spawn()
-        .map_err(|e| format!("no se pudo arrancar de nuevo: {e}"))?;
+        .map_err(|e| {
+            if vermar_core::i18n::is_en() {
+                format!("couldn't restart: {e}")
+            } else {
+                format!("no se pudo arrancar de nuevo: {e}")
+            }
+        })?;
     let _ = slint::quit_event_loop();
     Ok(())
 }
@@ -1684,7 +1709,7 @@ pub fn open_store_page(index: usize) {
     let Some(app) = APP.with(|a| a.borrow().clone()) else {
         return;
     };
-    handle_outcome(&app, Ok(Outcome::SetQuery("tienda ".into())));
+    handle_outcome(&app, Ok(Outcome::SetQuery(format!("{} ", store::PREFIX))));
     store::show_details(index);
 }
 
@@ -1897,12 +1922,13 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
 
 /// Los filtros de la cuadrícula de logos: (texto, filtro, ícono).
 fn logo_filters(app: &App) -> Vec<(String, vermar_svgl::LogoFilter, &'static str)> {
+    use vermar_core::t;
     use vermar_svgl::LogoFilter;
     let mut list = vec![
-        ("Todos los logos".to_string(), LogoFilter::All, "all"),
-        ("Fijados".to_string(), LogoFilter::Pinned, "pinned"),
+        (t("Todos los logos", "All Logos").to_string(), LogoFilter::All, "all"),
+        (t("Fijados", "Pinned").to_string(), LogoFilter::Pinned, "pinned"),
         (
-            "Usados recientemente".to_string(),
+            t("Usados recientemente", "Recently Used").to_string(),
             LogoFilter::Recent,
             "recent",
         ),
@@ -1981,12 +2007,24 @@ fn refresh_logos(app: &App, text: &str) {
     let hint = match state {
         vermar_svgl::Catalog::Failed(e) => e,
         vermar_svgl::Catalog::Ready if total == 0 => match filter {
-            vermar_svgl::LogoFilter::Pinned => "Todavía no fijaste logos (Ctrl+K → Fijar)".into(),
-            vermar_svgl::LogoFilter::Recent => "Todavía no usaste ningún logo".into(),
-            _ => "Ningún logo coincide".into(),
+            vermar_svgl::LogoFilter::Pinned => vermar_core::t(
+                "Todavía no fijaste logos (Ctrl+K → Fijar)",
+                "No pinned logos yet (Ctrl+K → Pin)",
+            )
+            .into(),
+            vermar_svgl::LogoFilter::Recent => vermar_core::t(
+                "Todavía no usaste ningún logo",
+                "No recently used logos yet",
+            )
+            .into(),
+            _ => vermar_core::t("Ningún logo coincide", "No matching logos").into(),
         },
         vermar_svgl::Catalog::Ready => String::new(),
-        _ => "Bajando el catálogo de svgl.app… (solo la primera vez)".into(),
+        _ => vermar_core::t(
+            "Bajando el catálogo de svgl.app… (solo la primera vez)",
+            "Downloading svgl.app catalog… (first time only)",
+        )
+        .into(),
     };
     app.ui.set_hint(hint.into());
 }
@@ -2036,12 +2074,13 @@ fn run_logo_action(app: &App, logo: &vermar_svgl::LogoCell, action: usize) {
 
 /// Los filtros de la cuadrícula de fuentes: (texto, filtro, ícono).
 fn font_filters(app: &App) -> Vec<(String, vermar_fonts::FontFilter, &'static str)> {
+    use vermar_core::t;
     use vermar_fonts::FontFilter;
     let mut list = vec![
-        ("Todas las fuentes".to_string(), FontFilter::All, "all"),
-        ("Fijadas".to_string(), FontFilter::Pinned, "pinned"),
+        (t("Todas las fuentes", "All Fonts").to_string(), FontFilter::All, "all"),
+        (t("Fijadas", "Pinned").to_string(), FontFilter::Pinned, "pinned"),
         (
-            "Usadas recientemente".to_string(),
+            t("Usadas recientemente", "Recently Used").to_string(),
             FontFilter::Recent,
             "recent",
         ),
@@ -2123,12 +2162,24 @@ fn refresh_fonts(app: &App, text: &str) {
     let hint = match state {
         Catalog::Failed(e) => e,
         Catalog::Ready if total == 0 => match filter {
-            FontFilter::Pinned => "Todavía no fijaste fuentes (Ctrl+K → Fijar)".into(),
-            FontFilter::Recent => "Todavía no usaste ninguna fuente".into(),
-            _ => "Ninguna fuente coincide".into(),
+            FontFilter::Pinned => vermar_core::t(
+                "Todavía no fijaste fuentes (Ctrl+K → Fijar)",
+                "No pinned fonts yet (Ctrl+K → Pin)",
+            )
+            .into(),
+            FontFilter::Recent => vermar_core::t(
+                "Todavía no usaste ninguna fuente",
+                "No recently used fonts yet",
+            )
+            .into(),
+            _ => vermar_core::t("Ninguna fuente coincide", "No matching fonts").into(),
         },
         Catalog::Ready => String::new(),
-        _ => "Bajando el catálogo de Google Fonts… (solo la primera vez)".into(),
+        _ => vermar_core::t(
+            "Bajando el catálogo de Google Fonts… (solo la primera vez)",
+            "Downloading Google Fonts catalog… (first time only)",
+        )
+        .into(),
     };
     app.ui.set_hint(hint.into());
 }
@@ -2422,7 +2473,11 @@ fn refresh_color_grid(app: &App, search: &str, cols: usize) {
     let (title, text, action) = match notice {
         _ if total > 0 => (String::new(), String::new(), enter),
         Some(notice) => notice,
-        None => ("Ningún color coincide".into(), String::new(), ""),
+        None => (
+            vermar_core::t("Ningún color coincide", "No matching colors").into(),
+            String::new(),
+            "",
+        ),
     };
     app.ui.set_empty_title(title.into());
     app.ui.set_empty_text(text.into());
@@ -2805,7 +2860,8 @@ fn refresh_results_inner(app: &App, text: &str) {
         app.ui.set_emoji_count(total as i32);
         update_emoji_selection(app, 0, total > 0);
         if total == 0 {
-            app.ui.set_hint("Ningún emoji coincide".into());
+            app.ui
+                .set_hint(vermar_core::t("Ningún emoji coincide", "No matching emojis").into());
         } else {
             app.ui.set_hint(SharedString::new());
         }
@@ -2835,14 +2891,15 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
     let mode = engine.mode();
     let first_key = results.first().map(|r| r.key.as_str());
     let is_media = first_key == Some(vermar_media::CARD_KEY);
-    let has_card = first_key == Some("calc") || is_media;
+    let is_calc = first_key.is_some_and(|k| k == "calc" || k == "calc:currency");
+    let has_card = is_calc || is_media;
     if let Some(item) = results.first().filter(|_| is_media) {
         app.ui.set_card_kind("media".into());
         app.ui.set_media(media_card(app, item));
     }
-    if let Some(calc) = results.first().filter(|_| has_card && !is_media) {
+    if let Some(calc) = results.first().filter(|_| is_calc) {
         app.ui.set_card_kind("calc".into());
-        let currency = calc.kind == "Monedas";
+        let currency = calc.key == "calc:currency";
         // "2,5*4" se muestra como "2,5 × 4".
         let pretty = text
             .trim()
@@ -2852,12 +2909,17 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
         app.ui.set_card(CalcCard {
             left_parts: ModelRc::new(VecModel::from(calc_parts(text))),
             left: pretty.into(),
-            left_caption: if currency { "Moneda" } else { "Expresión" }.into(),
+            left_caption: if currency {
+                vermar_core::t("Moneda", "Currency")
+            } else {
+                vermar_core::t("Expresión", "Expression")
+            }
+            .into(),
             right: calc.title.as_str().into(),
             // El subtítulo de la calculadora repite la expresión ("= 2,5*4");
             // el de las conversiones sí aporta ("10 km → mi", la tasa del día).
             right_caption: if calc.subtitle.starts_with('=') {
-                "Resultado"
+                vermar_core::t("Resultado", "Result")
             } else {
                 calc.subtitle.as_str()
             }
@@ -2910,7 +2972,7 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
             if mode.is_some() {
                 mode_label(mode)
             } else {
-                "Resultados"
+                vermar_core::t("Resultados", "Results")
             },
         )];
     }
@@ -2919,10 +2981,10 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
         .enumerate()
         .skip(offset)
         .map(|(i, r)| {
-            let (mut title, mut subtitle, badge, badge_tone) = format_row_visuals(r, mode);
+            let (mut title, mut subtitle, badge, badge_tone) = format_row_visuals(r);
             // Comandos como en Raycast: el nombre de la función y, al lado, el
             // de la herramienta ("Siguiente canción  Spotify").
-            if r.kind == "Comando"
+            if r.is_command
                 && r.key != vermar_media::CURRENT_KEY // el suyo dice qué suena
                 && let Some(tool) = engine
                     .provider_name(r.provider)
@@ -2965,6 +3027,7 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
                 avatar_color,
                 avatar_vermar,
                 argument: r.argument.unwrap_or_default(),
+                arg_numeric: r.arg_numeric,
                 // Ctrl+1..9 para los primeros nueve (contando la tarjeta);
                 // en la búsqueda de Spotify no (ahí va la duración).
                 shortcut: if i < 9 && r.accessory.is_empty() && !own_sections {
@@ -3008,7 +3071,8 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
     app.ui.set_selected(initial_sel);
     app.ui.set_mode(mode_label(mode).into());
     if empty && !query.is_empty() {
-        app.ui.set_hint("Sin resultados".into());
+        app.ui
+            .set_hint(vermar_core::t("Sin resultados", "No results").into());
     } else {
         app.ui.set_hint(SharedString::new());
     }
@@ -3034,43 +3098,16 @@ enum Live {
 }
 
 /// Separa título, subtítulo y píldora accesoria (estilo Apple/Raycast) para
-/// procesos (`k `), proyectos (`code `), colores (`color `) y controles de Spotify (`sp `).
+/// proyectos (`code `) y resultados con `badge` propio (como procesos `k `).
 fn format_row_visuals(
     r: &vermar_core::ResultItem,
-    mode: Option<&str>,
 ) -> (String, String, String, &'static str) {
-    // Cerrar procesos (`k `): RAM y CPU en píldora a la derecha; procesos en subtítulo.
-    if r.key.starts_with("proc:") {
-        let mut metrics = Vec::new();
-        let mut extra = Vec::new();
-        let mut high = false;
-        for part in r.subtitle.split(" · ") {
-            if part.contains("GB") || part.contains("MB") {
-                if part.contains("GB") {
-                    high = true;
-                }
-                metrics.push(part);
-            } else if part.contains("CPU") {
-                let compact = part.replace(" % CPU", "%");
-                if let Some(num) = compact
-                    .strip_suffix('%')
-                    .and_then(|s| s.replace(',', ".").parse::<f32>().ok())
-                    && num >= 20.0
-                {
-                    high = true;
-                }
-                if compact != "0%" {
-                    metrics.push(part.trim_end_matches(" CPU"));
-                }
-            } else if !part.is_empty() {
-                extra.push(part);
-            }
-        }
+    if let Some(badge) = &r.badge {
         return (
             r.title.clone(),
-            extra.join(" · "),
-            metrics.join(" · "),
-            if high { "warn" } else { "" },
+            r.subtitle.clone(),
+            badge.to_string(),
+            r.badge_tone,
         );
     }
 
@@ -3082,35 +3119,6 @@ fn format_row_visuals(
             r.kind.to_string(),
             "accent",
         );
-    }
-
-    // Controles de Spotify (`sp `): estado en píldora verde/neutra.
-    if mode == Some("spotify") {
-        if r.key == "spotify:row:shuffle" {
-            let on = r.title.ends_with("sí");
-            return (
-                "Aleatorio".into(),
-                String::new(),
-                if on { "Activado" } else { "Desactivado" }.into(),
-                if on { "green" } else { "" },
-            );
-        }
-        if r.key == "spotify:row:repeat"
-            && let Some(val) = r.title.strip_prefix("Repetir: ")
-        {
-            let active = val != "no";
-            let label = match val {
-                "la lista" => "Lista",
-                "la canción" => "Canción",
-                _ => "No",
-            };
-            return (
-                "Repetir".into(),
-                String::new(),
-                label.into(),
-                if active { "green" } else { "" },
-            );
-        }
     }
 
     (r.title.clone(), r.subtitle.clone(), String::new(), "")
@@ -3174,7 +3182,6 @@ fn media_card(app: &App, item: &vermar_core::ResultItem) -> MediaCard {
         subtitle: item.subtitle.as_str().into(),
         artist: np.artist.as_str().into(),
         album: np.album.as_str().into(),
-        has_song: !np.song().is_empty(),
         playing: np.playing,
         running: np.running,
         can_next: np.can_next,
@@ -3184,7 +3191,6 @@ fn media_card(app: &App, item: &vermar_core::ResultItem) -> MediaCard {
         has_repeat: np.repeat.is_some(),
         repeat_active: np.repeat.is_some_and(|r| r != vermar_media::Repeat::Off),
         repeat_track: np.repeat == Some(vermar_media::Repeat::Track),
-        repeat_label: np.repeat.map(|r| r.label()).unwrap_or("").into(),
         action: engine::label_of(item).into(),
         ..Default::default()
     };
@@ -3238,8 +3244,8 @@ fn media_account(app: &App, np: &vermar_media::NowPlaying, card: &mut MediaCard,
         }
         .into();
         card.playlists_note = match (checking, liked) {
-            (true, _) => "Revisando…",
-            (false, Some(_)) => "Ninguna",
+            (true, _) => vermar_core::t("Revisando…", "Checking…"),
+            (false, Some(_)) => vermar_core::t("Ninguna", "None"),
             _ => "",
         }
         .into();
@@ -3469,213 +3475,24 @@ fn refresh_keeping_selection(app: &App) {
 
 /// Nombre visible de un modo (el proveedor que reclamó la búsqueda).
 fn mode_label(mode: Option<&str>) -> &'static str {
+    use vermar_core::t;
     match mode {
-        Some("clipboard") => "Portapapeles",
-        Some("files") => "Archivos",
-        Some("processes") => "Procesos",
-        Some("translate") => "Traducir",
-        Some("projects") => "Proyectos",
-        Some("colors") => "Colores",
+        Some("clipboard") => t("Portapapeles", "Clipboard"),
+        Some("files") => t("Archivos", "Files"),
+        Some("processes") => t("Procesos", "Processes"),
+        Some("translate") => t("Traducir", "Translate"),
+        Some("projects") => t("Proyectos", "Projects"),
+        Some("colors") => t("Colores", "Colors"),
         Some("svgl") => "SVG Logos",
         Some("google-fonts") => "Google Fonts",
         Some("spotify") => "Spotify",
-        Some("store") => "Tienda",
+        Some("store") => t("Tienda", "Store"),
         Some("emoji") => "Emoji",
         Some("snippets") => "Snippets",
-        Some("web") => "Búsqueda web",
-        Some(_) => "Resultados",
+        Some("web") => t("Búsqueda web", "Web Search"),
+        Some(_) => t("Resultados", "Results"),
         None => "",
     }
-}
-
-/// Ícono, grupo y tono destructivo para una acción de Ctrl+K (estilo Raycast).
-fn action_style(label: &str, index: usize) -> (&'static str, u8, bool) {
-    let lower = label.to_lowercase();
-    // Colores: en el orden y los grupos de Raycast.
-    if lower.contains("grupo") {
-        return match lower.split(' ').next() {
-            Some("borrar") => ("trash", 21, true),
-            Some("renombrar") => ("pencil", 21, false),
-            Some("copiar") => ("clipboard", 21, false),
-            Some("sacar") => ("close", 21, false),
-            Some("nuevo") => ("plus", 21, false),
-            _ => ("folder", 21, false),
-        };
-    }
-    if lower.contains("selecc") {
-        return match lower.split(' ').next() {
-            Some("copiar") => ("clipboard", 20, false),
-            Some("seleccionar") => ("check", 20, false),
-            _ => ("close", 20, false),
-        };
-    }
-    if lower.contains("favorito") {
-        return match lower.split(' ').next() {
-            Some("quitar") => ("star-off", 19, false),
-            Some("subir") => ("arrow-up", 19, false),
-            Some("bajar") => ("arrow-down", 19, false),
-            _ => ("star", 19, false),
-        };
-    }
-    if lower.contains("editar nombre") {
-        return ("pencil", 1, false);
-    }
-    if lower.contains("borrar")
-        || lower.contains("eliminar")
-        || lower.contains("forzar cierre")
-        || lower.contains("desinstalar")
-    {
-        return ("trash", 3, true);
-    }
-    if lower.starts_with("cerrar") || lower.contains("salir") {
-        return ("close", 3, true);
-    }
-    if lower.starts_with("desfijar") || lower.contains("quitar de fijad") {
-        return ("pin-off", 1, false);
-    }
-    if lower.contains("fijar") {
-        return ("pin", 1, false);
-    }
-    // Spotify: un ícono que dice qué hace cada acción y grupos como en
-    // Raycast (me gusta · canciones · radio/playlist/dispositivo · …).
-    if lower.contains("seguir la letra") {
-        let off = lower.starts_with("dejar");
-        return (if off { "eye-off" } else { "eye" }, 13, false);
-    }
-    if lower.contains("en internet") {
-        return ("web", 2, false);
-    }
-    if lower.contains("ya no me gusta") {
-        return ("heart-off", 11, false);
-    }
-    if lower.contains("me gusta") {
-        return ("heart", 11, false);
-    }
-    match lower.as_str() {
-        "agregar a tu biblioteca" => return ("plus", 11, false),
-        "quitar de tu biblioteca" => return ("minus", 11, false),
-        "copiar código para insertar" => return ("code", 1, false),
-        "buscar otra vez" => return ("search", 0, false),
-        _ => {}
-    }
-    if lower.contains("radio") {
-        return ("music", 13, false);
-    }
-    if lower.contains("a una playlist") {
-        return ("playlist-add", 13, false);
-    }
-    match lower.as_str() {
-        "agregar aquí" => return ("plus", 0, false),
-        "quitar de aquí" => return ("minus", 0, false),
-        "ya está agregada" => return ("check", 0, false),
-        "ver canciones" | "ver episodios" | "ir al álbum" | "ver canciones populares" => return ("list", 0, false),
-        "ver álbumes" => return ("grid", 0, false),
-        _ => {}
-    }
-    if lower.contains("dispositivo") || lower.contains("pasar la música") {
-        return ("devices", 13, false);
-    }
-    if lower.contains("a la cola") {
-        return ("plus", 13, false);
-    }
-    if lower.contains("volver a empezar") {
-        return ("restart", 14, false);
-    }
-    if lower.contains("adelantar") {
-        return ("forward15", 14, false);
-    }
-    if lower.contains("atrasar") {
-        return ("back15", 14, false);
-    }
-    if lower.contains("subir volumen") {
-        return ("volume-up", 14, false);
-    }
-    if lower.contains("bajar volumen") {
-        return ("volume-down", 14, false);
-    }
-    if lower == "tu biblioteca" {
-        return ("library", 15, false);
-    }
-    if lower == "buscar" {
-        return ("search", 15, false);
-    }
-    if lower == "actualizar" {
-        return ("refresh", 15, false);
-    }
-    if lower == "reintentar" {
-        return ("refresh", 0, false);
-    }
-    if lower.contains("abrir en spotify") {
-        return ("external", 1, false);
-    }
-    if lower.contains("copiar enlace") {
-        return ("link", 1, false);
-    }
-    if lower.contains("copiar") || lower.contains("pegar") {
-        return ("clipboard", 1, false);
-    }
-    if lower.contains("carpeta") || lower.contains("explorador") {
-        return ("folder", 2, false);
-    }
-    if lower.contains("conectar spotify") || lower.contains("cuenta de spotify") {
-        return ("person", 2, false);
-    }
-    if lower.contains("siguiente") {
-        return ("next", 12, false);
-    }
-    if lower.contains("anterior") {
-        return ("previous", 12, false);
-    }
-    if lower.contains("aleatorio") {
-        return ("shuffle", 14, false);
-    }
-    if lower.contains("repetir") {
-        return ("repeat", 14, false);
-    }
-    if lower.contains("pausar") {
-        return ("pause", 0, false);
-    }
-    if lower.contains("reproducir") || lower == "ir a este momento" {
-        return ("play", 0, false);
-    }
-    if lower.contains("abrir spotify") {
-        return ("app", 2, false);
-    }
-    if lower.contains("buscar") {
-        return ("search", 0, false);
-    }
-    if lower.contains("sitio")
-        || lower.contains("web")
-        || lower.contains("enlace")
-        || lower.contains("url")
-    {
-        return ("web", 2, false);
-    }
-    if lower.contains("instalar") {
-        return ("store", 0, false);
-    }
-    if lower.contains("ajuste") || lower.contains("configurar") {
-        return ("sliders", 2, false);
-    }
-    if lower.contains("código") || lower.contains("svg") || lower.contains("editor") {
-        return ("code", 0, false);
-    }
-    let icon = match lower.split(' ').next().unwrap_or("") {
-        "ejecutar" if lower.contains("administrador") => "shield",
-        "abrir" => "app",
-        "guardar" => "download",
-        "crear" => "plus",
-        "editar" => "pencil",
-        "cambiar" => "switch",
-        "elegir" => "eyedropper",
-        "acomodar" => "layout",
-        "conectar" => "person",
-        "poner" => "volume",
-        "ver" if lower.contains("google") => "web",
-        "ver" => "info",
-        _ => "run",
-    };
-    (icon, u8::from(index > 0), false)
 }
 
 /// "Ctrl+Shift+L" → ("Ctrl", "Shift", "L"); "Ctrl+Right" → ("Ctrl", "", "→").
@@ -3696,6 +3513,83 @@ fn shortcut_keys(shortcut: &'static str) -> (&'static str, &'static str, &'stati
     )
 }
 
+fn logo_action_style(action: vermar_svgl::LogoAction) -> vermar_core::ActionStyle {
+    use vermar_core::ActionStyle as S;
+    use vermar_svgl::LogoAction as A;
+    match action {
+        A::CopySvg => S::new("clipboard", 0),
+        A::CopyOther | A::CopyWordmark => S::new("clipboard", 1),
+        A::Save => S::new("download", 1),
+        A::CopyUrl => S::new("link", 1),
+        A::OpenSite => S::new("web", 2),
+        A::TogglePin => S::new("pin", 1),
+    }
+}
+
+fn font_action_style(action: vermar_fonts::FontAction) -> vermar_core::ActionStyle {
+    use vermar_core::ActionStyle as S;
+    use vermar_fonts::FontAction as A;
+    match action {
+        A::CopyLink => S::new("code", 0),
+        A::CopyImport | A::CopyFamilyCss | A::CopyName => S::new("clipboard", 1),
+        A::CopyCssUrl => S::new("link", 1),
+        A::Download => S::new("download", 1),
+        A::OpenSpecimen => S::new("web", 2),
+        A::TogglePin => S::new("pin", 1),
+    }
+}
+
+/// Cambia el idioma activo en vivo en todas las ventanas abiertas y refresca
+/// las vistas y menús del launcher sin reiniciar.
+pub(crate) fn apply_language(app: &App, language: config::Language) {
+    vermar_core::i18n::set_lang(language.resolve());
+    app.svgl.clear_failed();
+    app.fonts.clear_failed();
+    app.translate.clear_failed();
+    app.spotify.clear_cache();
+    i18n::apply!(app.ui);
+    settings::set_lang();
+    welcome::set_lang();
+    notes::set_lang();
+    traymenu::set_lang();
+    show_menu(app, "");
+    if app.ui.get_actions_open() {
+        app.ui.set_actions_open(false);
+    }
+    if app.ui.get_category_open() {
+        app.ui.set_category_open(false);
+    }
+    if app.store_view.get() {
+        app.ui.set_emoji_categories(store::filter_rows(""));
+        store::refresh_detail(app);
+    } else if let Some(view) = app.spotify_view.get() {
+        app.ui.set_view_placeholder(view.placeholder().into());
+        app.ui.set_view_title(view.title().into());
+        show_spotify_filters(app, view, "");
+    } else if let Some(view) = app.colors_view.get() {
+        app.ui.set_view_placeholder(view.placeholder().into());
+        app.ui.set_view_title(view.title().into());
+        show_colors_filters(app, view, "");
+    } else if let Some(view) = app.translate_view.get() {
+        app.ui.set_view_placeholder(view.placeholder().into());
+        app.ui.set_view_title(view.title().into());
+        translate_ui::show_filters(app, "");
+    } else if app.logos_view.get() {
+        show_logo_filters(app, "");
+    } else if app.ui.get_emoji_mode() {
+        if app.ui.get_grid_kind() == "fonts" {
+            show_font_filters(app, "");
+        } else {
+            show_emoji_categories(&app.ui, "");
+            let cat = vermar_snippets::EmojiCategory::ALL
+                .get(app.emoji_category.get())
+                .copied()
+                .unwrap_or(vermar_snippets::EmojiCategory::All);
+            app.ui.set_emoji_category_label(cat.label().into());
+        }
+    }
+}
+
 /// Abre el panel Ctrl+K con las acciones de `app.actions` (sin submenú).
 fn show_actions(app: &App, filter: &str) {
     app.open_submenu.borrow_mut().take();
@@ -3713,36 +3607,43 @@ fn show_action_rows(app: &App, filter: &str) {
     let mut last_group: Option<u8> = None;
     let actions = app.actions.borrow();
     let submenus = app.action_submenus.borrow();
+    let styles = app.action_styles.borrow();
     let open = app.open_submenu.borrow();
     let mut rows: Vec<ActionRow> = Vec::new();
     let mut last_submenu = "";
     for (i, label) in actions.iter().enumerate() {
         let submenu = submenus.get(i).and_then(Option::as_ref);
         let title = submenu.map_or("", |s| s.title.as_str());
-        // (lo que dice, su número, su atajo y con qué se elige su ícono)
-        let (shown, index, own, style) = if let Some(open) = &*open {
+        let declared = styles.get(i).copied().unwrap_or_default();
+        // (lo que dice, su número, su atajo, estilo declarado)
+        let (shown, index, own, chosen_style) = if let Some(open) = &*open {
             if title != open {
                 continue;
             }
-            let style = if label.starts_with("Nuevo") {
-                label
+            let st = if !declared.is_default() {
+                declared
             } else {
-                title
+                submenu.map_or_else(Default::default, |s| s.style)
             };
-            (label.clone(), i as i32, "", style)
+            (label.clone(), i as i32, "", st)
         } else if let Some(submenu) = submenu {
             if filter.is_empty() {
                 // Una fila por submenú: la de su primera acción.
                 if std::mem::replace(&mut last_submenu, title) == title {
                     continue;
                 }
-                (title.to_string(), -1 - i as i32, submenu.shortcut, title)
+                (title.to_string(), -1 - i as i32, submenu.shortcut, submenu.style)
             } else {
-                (format!("{title} › {label}"), i as i32, "", title)
+                let st = if !declared.is_default() {
+                    declared
+                } else {
+                    submenu.style
+                };
+                (format!("{title} › {label}"), i as i32, "", st)
             }
         } else {
             let own = app.action_keys.borrow().get(i).copied().unwrap_or("");
-            (label.clone(), i as i32, own, label.as_str())
+            (label.clone(), i as i32, own, declared)
         };
         if !filter.is_empty() && fuzzy.score(&shown).is_none() {
             continue;
@@ -3758,7 +3659,19 @@ fn show_action_rows(app: &App, filter: &str) {
                 _ => ("", "", ""),
             }
         };
-        let (icon, group, destructive) = action_style(style, i);
+        let (icon, group, destructive) = (
+            if chosen_style.icon.is_empty() {
+                "run"
+            } else {
+                chosen_style.icon
+            },
+            if chosen_style.is_default() {
+                u8::from(i > 0)
+            } else {
+                chosen_style.group
+            },
+            chosen_style.destructive,
+        );
         let separator_before = i > 0 && last_group.is_some_and(|g| g != group);
         last_group = Some(group);
         rows.push(ActionRow {

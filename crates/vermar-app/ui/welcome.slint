@@ -4,7 +4,7 @@
 // salta si no queda ninguna). Todo se puede saltar y cambiar después en
 // Ajustes. Ver welcome.rs.
 
-import { Theme, Keycap, KeyText, GlyphTile } from "common.slint";
+import { I18n, Theme, Keycap, KeyText, GlyphTile } from "common.slint";
 import { ToolNav } from "settings.slint";
 
 // Interruptor estilo Apple (el mismo aspecto que en Ajustes).
@@ -372,7 +372,7 @@ component TipRow inherits VerticalLayout {
 }
 
 export component WelcomeWindow inherits Window {
-    title: "Bienvenida a Vermar";
+    title: I18n.en ? "Welcome to Vermar" : "Bienvenida a Vermar";
     preferred-width: 700px;
     preferred-height: 550px;
     min-width: 620px;
@@ -386,6 +386,7 @@ export component WelcomeWindow inherits Window {
     in property <[string]> hotkey-keys;
     // 0 = seguir a Windows, 1 = claro, 2 = oscuro.
     in-out property <int> appearance: 0;
+    in property <int> language; // 0 = system, 1 = es, 2 = en
     in property <[ToolNav]> tools;
     // ¿Está instalado Spotify? Si no, su cuenta no se ofrece y el paso de
     // Cuentas se salta. Con el Traductor sale su consejo al final.
@@ -406,6 +407,7 @@ export component WelcomeWindow inherits Window {
     in-out property <float> keys-p: 0.0;
 
     callback set-appearance(int);
+    callback set-language(int);
     callback set-tool(string, bool);
     callback connect-spotify();
     callback finish();
@@ -441,7 +443,7 @@ export component WelcomeWindow inherits Window {
                     width: parent.width - 96px;
                     y: root.hero-base-y + 104px + 14px * (1.0 - root.title-p);
                     opacity: root.title-p;
-                    text: "Bienvenido a Vermar";
+                    text: I18n.en ? "Welcome to Vermar" : "Bienvenido a Vermar";
                     font-size: 30px;
                     font-weight: 700;
                     color: Theme.text;
@@ -454,7 +456,7 @@ export component WelcomeWindow inherits Window {
                     width: parent.width - 96px;
                     y: root.hero-base-y + 148px + 12px * (1.0 - root.sub-p);
                     opacity: root.sub-p;
-                    text: "Todo a un atajo de distancia.";
+                    text: I18n.en ? "Everything, one shortcut away." : "Todo a un atajo de distancia.";
                     font-size: 15px;
                     color: Theme.dim;
                     horizontal-alignment: center;
@@ -506,10 +508,56 @@ export component WelcomeWindow inherits Window {
                             }
                         }
                         Text {
-                            text: "Ábrelo cuando quieras · Personalizable en Ajustes";
+                            text: I18n.en ? "Open it anytime · Customizable in Settings" : "Ábrelo cuando quieras · Personalizable en Ajustes";
                             font-size: 11.5px;
                             color: Theme.faint;
                             horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                // Selector discreto de idioma (Sistema · Español · English).
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - self.height - 20px + 8px * (1.0 - root.keys-p);
+                    height: 30px;
+                    width: lang-row.preferred-width;
+                    border-radius: 15px;
+                    background: Theme.soft;
+                    border-width: 1px;
+                    border-color: Theme.line.with-alpha(0.75);
+                    opacity: root.keys-p;
+                    visible: root.keys-p > 0.01;
+                    lang-row := HorizontalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        for opt[i] in [
+                            I18n.en ? "System" : "Sistema",
+                            "Español",
+                            "English",
+                        ]: Rectangle {
+                            property <bool> on: root.language == i;
+                            height: 24px;
+                            width: opt-lbl.preferred-width + 20px;
+                            border-radius: 12px;
+                            background: self.on ? Theme.accent
+                                : opt-area.has-hover ? Theme.text.with-alpha(0.08) : transparent;
+                            animate background { duration: 120ms; }
+                            opt-lbl := Text {
+                                text: opt;
+                                font-size: 11.5px;
+                                font-weight: parent.on ? 600 : 500;
+                                color: parent.on ? Theme.on-accent : (opt-area.has-hover ? Theme.text : Theme.dim);
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            opt-area := TouchArea {
+                                mouse-cursor: pointer;
+                                enabled: root.keys-p > 0.5;
+                                clicked => {
+                                    root.set-language(i);
+                                }
+                            }
                         }
                     }
                 }
@@ -525,14 +573,14 @@ export component WelcomeWindow inherits Window {
                 alignment: center;
 
                 Text {
-                    text: "Elige tu apariencia";
+                    text: I18n.en ? "Choose your appearance" : "Elige tu apariencia";
                     font-size: 26px;
                     font-weight: 700;
                     color: Theme.text;
                     horizontal-alignment: center;
                 }
                 Text {
-                    text: "Más temas disponibles en Ajustes.";
+                    text: I18n.en ? "More themes available in Settings." : "Más temas disponibles en Ajustes.";
                     font-size: 14px;
                     color: Theme.dim;
                     horizontal-alignment: center;
@@ -543,8 +591,8 @@ export component WelcomeWindow inherits Window {
                 HorizontalLayout {
                     spacing: 14px;
                     Choice {
-                        title: "Automático";
-                        subtitle: "Igual que Windows";
+                        title: I18n.en ? "Automatic" : "Automático";
+                        subtitle: I18n.en ? "Match Windows" : "Igual que Windows";
                         selected: root.appearance == 0;
                         split-preview: true;
                         clicked => {
@@ -553,8 +601,8 @@ export component WelcomeWindow inherits Window {
                         }
                     }
                     Choice {
-                        title: "Claro";
-                        subtitle: "Siempre claro";
+                        title: I18n.en ? "Light" : "Claro";
+                        subtitle: I18n.en ? "Always light" : "Siempre claro";
                         selected: root.appearance == 1;
                         preview-bg: #f5f5f7;
                         preview-fg: #1d1d1f;
@@ -566,8 +614,8 @@ export component WelcomeWindow inherits Window {
                         }
                     }
                     Choice {
-                        title: "Oscuro";
-                        subtitle: "Siempre oscuro";
+                        title: I18n.en ? "Dark" : "Oscuro";
+                        subtitle: I18n.en ? "Always dark" : "Siempre oscuro";
                         selected: root.appearance == 2;
                         preview-bg: #1c1c22;
                         preview-fg: #f5f5f7;
@@ -589,14 +637,14 @@ export component WelcomeWindow inherits Window {
                 padding-bottom: 16px;
                 spacing: 8px;
                 Text {
-                    text: "Herramientas";
+                    text: I18n.en ? "Tools" : "Herramientas";
                     font-size: 25px;
                     font-weight: 700;
                     color: Theme.text;
                     horizontal-alignment: center;
                 }
                 Text {
-                    text: "Activa solo las que quieras usar.";
+                    text: I18n.en ? "Enable only the ones you want to use." : "Activa solo las que quieras usar.";
                     font-size: 13.5px;
                     color: Theme.dim;
                     horizontal-alignment: center;
@@ -669,14 +717,14 @@ export component WelcomeWindow inherits Window {
                 spacing: 10px;
                 alignment: center;
                 Text {
-                    text: "Cuentas";
+                    text: I18n.en ? "Accounts" : "Cuentas";
                     font-size: 26px;
                     font-weight: 700;
                     color: Theme.text;
                     horizontal-alignment: center;
                 }
                 Text {
-                    text: "Opcional. Puedes conectarlas más tarde.";
+                    text: I18n.en ? "Optional. You can connect them later." : "Opcional. Puedes conectarlas más tarde.";
                     font-size: 14px;
                     color: Theme.dim;
                     horizontal-alignment: center;
@@ -694,7 +742,7 @@ export component WelcomeWindow inherits Window {
                             title: "Spotify";
                             status: root.spotify-status;
                             done: root.spotify-done;
-                            action: root.spotify-done ? "Ver" : "Conectar";
+                            action: root.spotify-done ? (I18n.en ? "View" : "Ver") : (I18n.en ? "Connect" : "Conectar");
                             clicked => {
                                 root.connect-spotify();
                             }
@@ -729,14 +777,14 @@ export component WelcomeWindow inherits Window {
                     }
                 }
                 Text {
-                    text: "Todo listo";
+                    text: I18n.en ? "All set" : "Todo listo";
                     font-size: 26px;
                     font-weight: 700;
                     color: Theme.text;
                     horizontal-alignment: center;
                 }
                 Text {
-                    text: "Algunos atajos para empezar:";
+                    text: I18n.en ? "A few shortcuts to get started:" : "Algunos atajos para empezar:";
                     font-size: 13.5px;
                     color: Theme.dim;
                     horizontal-alignment: center;
@@ -756,20 +804,20 @@ export component WelcomeWindow inherits Window {
                         VerticalLayout {
                             TipRow {
                                 key: "Ctrl K";
-                                text: "Más acciones";
+                                text: I18n.en ? "More actions" : "Más acciones";
                                 first: true;
                             }
                             TipRow {
                                 key: "Ctrl ,";
-                                text: "Ajustes";
+                                text: I18n.en ? "Settings" : "Ajustes";
                             }
                             if root.spotify-on: TipRow {
                                 key: "sp";
-                                text: "Control de Spotify";
+                                text: I18n.en ? "Spotify controls" : "Control de Spotify";
                             }
                             if root.translate-on: TipRow {
                                 key: "tr";
-                                text: "Traductor rápido";
+                                text: I18n.en ? "Quick translator" : "Traductor rápido";
                             }
                         }
                     }
@@ -807,7 +855,7 @@ export component WelcomeWindow inherits Window {
                     }
                     if root.step > 0 && root.step < root.last-step: WButton {
                         y: (parent.height - self.height) / 2;
-                        text: "Atrás";
+                        text: I18n.en ? "Back" : "Atrás";
                         clicked => {
                             root.step -= 1;
                         }
@@ -815,7 +863,7 @@ export component WelcomeWindow inherits Window {
                     if root.step < root.last-step: WButton {
                         y: (parent.height - self.height) / 2;
                         text: root.step == 3 && !(root.spotify-on && root.spotify-done)
-                            ? "Omitir" : "Continuar";
+                            ? (I18n.en ? "Skip" : "Omitir") : (I18n.en ? "Continue" : "Continuar");
                         primary: true;
                         clicked => {
                             // Sin Spotify no hay cuentas que conectar.
@@ -824,7 +872,7 @@ export component WelcomeWindow inherits Window {
                     }
                     if root.step == root.last-step: WButton {
                         y: (parent.height - self.height) / 2;
-                        text: "Empezar";
+                        text: I18n.en ? "Get Started" : "Empezar";
                         primary: true;
                         clicked => {
                             root.finish();

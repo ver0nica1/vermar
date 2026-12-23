@@ -18,7 +18,9 @@ pub mod tree;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use vermar_core::{Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, score};
+use vermar_core::{
+    Action, ActionStyle, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, i18n, score, t,
+};
 
 pub use manifest::{Command, Extension, Mode};
 pub use session::bridge_dir;
@@ -146,9 +148,13 @@ impl ExtensionsControl {
 
     /// Abre un comando (y cierra el que estaba).
     pub fn open(&self, ext_name: &str, cmd_name: &str) -> Result<Mode, String> {
-        let (ext, cmd) = self
-            .command(ext_name, cmd_name)
-            .ok_or("Esa extensión ya no está instalada.")?;
+        let (ext, cmd) = self.command(ext_name, cmd_name).ok_or_else(|| {
+            t(
+                "Esa extensión ya no está instalada.",
+                "That extension is no longer installed.",
+            )
+            .to_string()
+        })?;
         let generation = {
             let mut inner = self.inner.lock().unwrap();
             inner.session = None;
@@ -272,7 +278,7 @@ impl ExtensionsControl {
         let (ext, cmd) = inner.current.as_ref()?;
         let mut info = ViewInfo {
             title: cmd.title.clone(),
-            placeholder: "Buscar…".into(),
+            placeholder: t("Buscar…", "Search…").into(),
             loading: inner.tree.is_none(),
             depth: inner.depth,
             icon: cmd
@@ -370,11 +376,21 @@ impl ExtensionsControl {
                 }
             }
             "Form" => out.push(
-                ResultItem::new("extrow:form", "Esta extensión usa un formulario", Action::Custom(u32::MAX - 1))
-                    .subtitle("Vermar todavía no puede mostrar formularios de extensiones.")
-                    .icon(Icon::Builtin("info"))
-                    .no_usage()
-                    .primary_label(""),
+                ResultItem::new(
+                    "extrow:form",
+                    t(
+                        "Esta extensión usa un formulario",
+                        "This extension uses a form",
+                    ),
+                    Action::Custom(u32::MAX - 1),
+                )
+                .subtitle(t(
+                    "Vermar todavía no puede mostrar formularios de extensiones.",
+                    "Vermar doesn't support extension forms yet.",
+                ))
+                .icon(Icon::Builtin("info"))
+                .no_usage()
+                .primary_label(""),
             ),
             _ => {}
         }
@@ -403,9 +419,11 @@ impl ExtensionsControl {
                 self.event(node, "onAction", json!([]));
                 Ok(Outcome::App(app::IDLE))
             }
-            Some((_, ty, false)) => Ok(Outcome::Warn(format!(
-                "Vermar todavía no sabe hacer esta acción ({ty})."
-            ))),
+            Some((_, ty, false)) => Ok(Outcome::Warn(if i18n::is_en() {
+                format!("Vermar doesn't support this action yet ({ty}).")
+            } else {
+                format!("Vermar todavía no sabe hacer esta acción ({ty}).")
+            })),
             None => Ok(Outcome::App(app::IDLE)),
         }
     }
@@ -436,21 +454,34 @@ fn add_actions(item: &mut ResultItem, panel: Option<&Node>) {
     let list = tree::actions(panel);
     let mut actions = list.iter().enumerate().map(|(i, a)| {
         let (label, action) = tree::action_of(a.node, i);
-        (label, action, tree::shortcut(a.node.props.get("shortcut")), a.submenu.clone())
+        let style = tree::action_style(a.node, i == 0);
+        (
+            label,
+            action,
+            style,
+            tree::shortcut(a.node.props.get("shortcut")),
+            a.submenu.clone(),
+        )
     });
     match actions.next() {
-        Some((label, action, _, _)) => {
+        Some((label, action, style, _, _)) => {
             item.action = action;
             item.primary_label = Some(tree::intern(&label));
+            item.primary_style = style;
         }
         None => item.primary_label = Some(""),
     }
-    for (label, action, shortcut, submenu) in actions {
+    for (label, action, style, shortcut, submenu) in actions {
         item.extra_actions.push(vermar_core::NamedAction {
             label,
             action,
             shortcut,
-            submenu: submenu.map(|title| vermar_core::Submenu { title, shortcut: "" }),
+            submenu: submenu.map(|title| vermar_core::Submenu {
+                title,
+                shortcut: "",
+                style: ActionStyle::new("run", 1),
+            }),
+            style,
         });
     }
 }
@@ -520,7 +551,11 @@ fn exited(inner: &Arc<Mutex<Inner>>, generation: u64, log: String) {
     let reported = guard.notices.iter().any(|n| matches!(n, Notice::Error(_) | Notice::Done));
     let is_view = guard.current.as_ref().is_some_and(|(_, c)| c.mode == Mode::View);
     if !reported && (is_view || !log.is_empty()) {
-        let last = log.lines().last().unwrap_or("La extensión se cerró.").to_string();
+        let last = log
+            .lines()
+            .last()
+            .unwrap_or_else(|| t("La extensión se cerró.", "The extension exited."))
+            .to_string();
         guard.notices.push(Notice::Error(last));
     }
     guard.session = None;
@@ -571,9 +606,14 @@ impl ExtensionsProvider {
                         Action::Custom(OPEN_COMMAND),
                     )
                     .subtitle(subtitle.clone())
-                    .kind("Comando")
+                    .command()
                     .icon(icon)
-                    .primary_label("Abrir comando"),
+                    .primary_label(t("Abrir comando", "Open Command"))
+                    .primary_icon(if cmd.mode == Mode::NoView {
+                        "run"
+                    } else {
+                        "app"
+                    }),
                 );
             }
         }
@@ -723,5 +763,108 @@ mod tests {
                 Notice::Hud("Copiado".into()),
             ]
         );
+    }
+
+    #[test]
+    fn localizacion_y_estilos_de_extensiones() {
+        let provider_with = || {
+            let control = ExtensionsControl::default();
+            *control.installed.lock().unwrap() = vec![Extension {
+                name: "demo".into(),
+                title: "Demo".into(),
+                description: String::new(),
+                dir: "no-existe".into(),
+                icon: None,
+                commands: vec![
+                    Command {
+                        name: "list".into(),
+                        title: "Browse Items".into(),
+                        subtitle: String::new(),
+                        description: String::new(),
+                        mode: Mode::View,
+                        icon: None,
+                    },
+                    Command {
+                        name: "copy".into(),
+                        title: "Quick Copy".into(),
+                        subtitle: String::new(),
+                        description: String::new(),
+                        mode: Mode::NoView,
+                        icon: None,
+                    },
+                ],
+            }];
+            ExtensionsProvider { control }
+        };
+
+        i18n::with_lang(vermar_core::Lang::Es, || {
+            let p = provider_with();
+            let cmds = p.command_items();
+            assert_eq!(cmds.len(), 2);
+            assert!(cmds[0].is_command);
+            assert_eq!(cmds[0].kind, "Comando");
+            assert_eq!(cmds[0].primary_label, Some("Abrir comando"));
+            assert_eq!(cmds[0].primary_style, ActionStyle::icon("app"));
+            assert_eq!(cmds[1].primary_style, ActionStyle::icon("run"));
+
+            assert_eq!(
+                p.control.open("missing", "cmd").unwrap_err(),
+                "Esa extensión ya no está instalada."
+            );
+
+            let form = control_with(json!({"id": 1, "type": "Form"}));
+            assert_eq!(form.view().unwrap().placeholder, "Buscar…");
+            let mut rows = Vec::new();
+            form.rows("", &mut rows);
+            assert_eq!(rows[0].title, "Esta extensión usa un formulario");
+        });
+
+        i18n::with_lang(vermar_core::Lang::En, || {
+            let p = provider_with();
+            let cmds = p.command_items();
+            assert_eq!(cmds[0].kind, "Command");
+            assert_eq!(cmds[0].primary_label, Some("Open Command"));
+            assert_eq!(cmds[0].title, "Browse Items");
+            assert_eq!(
+                p.control.open("missing", "cmd").unwrap_err(),
+                "That extension is no longer installed."
+            );
+
+            let form = control_with(json!({"id": 1, "type": "Form"}));
+            assert_eq!(form.view().unwrap().placeholder, "Search…");
+            let mut rows = Vec::new();
+            form.rows("", &mut rows);
+            assert_eq!(rows[0].title, "This extension uses a form");
+
+            let list = control_with(json!({
+                "id": 1, "type": "List",
+                "children": [
+                    {"id": 2, "type": "List.Item", "props": {"title": "Item"},
+                     "slots": {"actions": {"id": 3, "type": "ActionPanel", "children": [
+                        {"id": 4, "type": "Action.CopyToClipboard", "props": {"content": "x"}},
+                        {"id": 5, "type": "Action.OpenInBrowser", "props": {"url": "https://a.b"}},
+                        {"id": 6, "type": "Action.Push", "props": {"title": "Details"}}
+                     ]}}}
+                ]
+            }));
+            let mut rows = Vec::new();
+            list.rows("", &mut rows);
+            assert_eq!(rows[0].primary_label, Some("Copy to Clipboard"));
+            assert_eq!(rows[0].primary_style, ActionStyle::new("clipboard", 0));
+            assert_eq!(rows[0].extra_actions[0].label, "Open in Browser");
+            assert_eq!(rows[0].extra_actions[0].style, ActionStyle::new("web", 2));
+            assert_eq!(rows[0].extra_actions[1].style, ActionStyle::new("run", 1));
+            assert_eq!(
+                list.activate("extrow:2", 2).unwrap(),
+                Outcome::Warn("Vermar doesn't support this action yet (Action.Push).".into())
+            );
+
+            let generation = list.inner.lock().unwrap().generation;
+            exited(&list.inner, generation, String::new());
+            assert_eq!(
+                list.take_notices(),
+                vec![Notice::Error("The extension exited.".into())]
+            );
+        });
     }
 }

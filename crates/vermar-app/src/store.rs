@@ -19,7 +19,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use slint::{Color, ComponentHandle, Image, ModelRc, SharedString, VecModel};
-use vermar_core::{Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix};
+use vermar_core::{
+    Action, ActionStyle, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, i18n, score,
+    strip_prefix, t,
+};
 use vermar_extensions::catalog::{self, CatalogEntry};
 use vermar_extensions::{Extension, Mode};
 
@@ -42,15 +45,25 @@ const FILTER_CATEGORY_OFFSET: usize = 4;
 const TIE_MAX: u32 = 16_383;
 const RAYCAST_TIE_MAX: u32 = 16_000;
 
-/// Categorías: (nombre, ícono del filtro).
-pub const CATEGORIES: [(&str, &str); 6] = [
-    ("Productividad", "productivity"),
-    ("Sistema", "system"),
-    ("Desarrollo", "development"),
-    ("Diseño", "design"),
-    ("Multimedia", "media"),
-    ("Internet", "internet"),
+/// Categorías: (nombre ES, nombre EN, ícono del filtro).
+pub const CATEGORIES: [(&str, &str, &str); 6] = [
+    ("Productividad", "Productivity", "productivity"),
+    ("Sistema", "System", "system"),
+    ("Desarrollo", "Development", "development"),
+    ("Diseño", "Design", "design"),
+    ("Multimedia", "Media", "media"),
+    ("Internet", "Internet", "internet"),
 ];
+
+fn category_name(index: usize) -> &'static str {
+    CATEGORIES
+        .get(index)
+        .map_or(t("Productividad", "Productivity"), |(es, en, _)| t(es, en))
+}
+
+fn category_icon(index: usize) -> &'static str {
+    CATEGORIES.get(index).map_or("", |(_, _, icon)| icon)
+}
 pub const SYSTEM: usize = 1;
 pub const DEVELOPMENT: usize = 2;
 pub const DESIGN: usize = 3;
@@ -77,12 +90,11 @@ pub fn category_icon_of(key: &str) -> &'static str {
     if let Some(id) = key.strip_prefix("store:") {
         return catalog()
             .find(|(_, t, _)| t.id == id)
-            .and_then(|(_, _, info)| CATEGORIES.get(info.category))
-            .map_or("", |(_, icon)| icon);
+            .map_or("", |(_, _, info)| category_icon(info.category));
     }
     if let Some(slug) = key.strip_prefix("store-ext:") {
         let cat = catalog::find(slug).map_or(0, CatalogEntry::primary_category);
-        return CATEGORIES.get(cat).map_or("", |(_, icon)| icon);
+        return category_icon(cat);
     }
     ""
 }
@@ -122,14 +134,14 @@ fn is_installing(slug: &str) -> bool {
 /// y `FILTER_CATEGORY_OFFSET + i`.
 pub fn filters() -> Vec<(String, &'static str)> {
     let mut list = vec![
-        ("Todas las categorías".to_string(), "store-all"),
-        ("Instaladas".to_string(), "installed"),
+        (t("Todas las categorías", "All Categories").to_string(), "store-all"),
+        (t("Instaladas", "Installed").to_string(), "installed"),
         ("Vermar".to_string(), "vermar"),
         ("Raycast".to_string(), "raycast"),
     ];
     // Sin contadores, como en Raycast: la lista queda más limpia.
-    for (name, icon) in CATEGORIES.iter() {
-        list.push((name.to_string(), *icon));
+    for (es, en, icon) in CATEGORIES.iter() {
+        list.push((t(es, en).to_string(), *icon));
     }
     list
 }
@@ -163,16 +175,16 @@ pub fn filter_rows(text: &str) -> ModelRc<CategoryRow> {
 
 fn section_heading(filter: usize, searching: bool) -> &'static str {
     if searching {
-        return "Resultados";
+        return t("Resultados", "Results");
     }
     match filter {
-        FILTER_ALL => "Todas las extensiones",
-        FILTER_INSTALLED => "Instaladas",
+        FILTER_ALL => t("Todas las extensiones", "All Extensions"),
+        FILTER_INSTALLED => t("Instaladas", "Installed"),
         FILTER_VERMAR => "Vermar",
         FILTER_RAYCAST => "Raycast",
         f => CATEGORIES
             .get(f - FILTER_CATEGORY_OFFSET)
-            .map_or("Todas las extensiones", |(name, _)| *name),
+            .map_or(t("Todas las extensiones", "All Extensions"), |(es, en, _)| t(es, en)),
     }
 }
 
@@ -196,10 +208,12 @@ pub fn filter_of(raw: &str) -> Option<&str> {
 }
 
 fn open_item() -> ResultItem {
-    ResultItem::new("store:open", "Tienda", Action::Custom(OPEN))
-        .subtitle("Instala o quita extensiones")
-        .kind("Comando")
-        .primary_label("Abrir")
+    ResultItem::new("store:open", t("Tienda", "Store"), Action::Custom(OPEN))
+        .alt_title(t("Store", "Tienda"))
+        .subtitle(t("Instala o quita extensiones", "Install or remove extensions"))
+        .command()
+        .primary_label(t("Abrir", "Open"))
+        .primary_icon("store")
         .icon(Icon::Builtin("store"))
 }
 
@@ -219,7 +233,7 @@ impl Provider for StoreProvider {
             if !query.text.is_empty()
                 && let Some(s) = query
                     .fuzzy
-                    .best_score(["Tienda", "store tienda extensiones instalar desinstalar"])
+                    .best_score(["Tienda", "Store", "store tienda extensiones extensions instalar install uninstall"])
             {
                 out.push(open_item().score(score::FUZZY_BASE + s));
             }
@@ -253,8 +267,8 @@ impl Provider for StoreProvider {
                     match score_store_match(
                         &mut fuzzy,
                         &text_lower,
-                        &[tool.name, tool.id],
-                        &[tool.description, info.summary, info.keywords],
+                        &[tool.title(), tool.name, tool.name_en, tool.id],
+                        &[tool.desc(), tool.description, tool.description_en, info.keywords],
                     ) {
                         Some(s) => s,
                         None => continue,
@@ -264,23 +278,33 @@ impl Provider for StoreProvider {
                 out.push(
                     ResultItem::new(
                         format!("store:{}", tool.id),
-                        tool.name,
+                        tool.title(),
                         Action::Custom(DETAILS + i as u32),
                     )
-                    .subtitle(tool.description)
+                    .subtitle(tool.desc())
                     .section(section)
                     .kind(if installed {
                         STORE_INSTALLED
                     } else {
                         STORE_INSTALL
                     })
-                    .primary_label("Ver detalles")
+                    .primary_label(t("Ver detalles", "View Details"))
+                    .primary_icon("info")
                     .no_usage()
                     .icon(Icon::Builtin(tool.glyph))
                     .score(score::TOP + (s.min(65_535) << 14) + tie)
-                    .extra(
-                        if installed { "Desinstalar" } else { "Instalar" },
+                    .extra_styled(
+                        if installed {
+                            t("Desinstalar", "Uninstall")
+                        } else {
+                            t("Instalar", "Install")
+                        },
                         Action::Custom(TOGGLE + i as u32),
+                        if installed {
+                            ActionStyle::danger("trash", 3)
+                        } else {
+                            ActionStyle::new("store", 1)
+                        },
                     ),
                 );
             }
@@ -332,13 +356,14 @@ impl Provider for StoreProvider {
             .subtitle(&entry.description)
             .section(section)
             .kind(if busy {
-                "Instalando…"
+                t("Instalando…", "Installing…")
             } else if installed {
                 STORE_INSTALLED
             } else {
                 STORE_INSTALL
             })
-            .primary_label("Ver detalles")
+            .primary_label(t("Ver detalles", "View Details"))
+            .primary_icon("info")
             .no_usage()
             .icon(icon)
             .score(score::TOP + (s.min(65_535) << 14) + tie);
@@ -347,14 +372,32 @@ impl Provider for StoreProvider {
                 if let Some(ext) = local
                     && let Some(cmd) = ext.commands.iter().find(|c| c.mode != Mode::MenuBar)
                 {
-                    item = item.extra(format!("Abrir «{}»", cmd.title), Action::Custom(EXT_OPEN));
+                    let label = if i18n::is_en() {
+                        format!("Open “{}”", cmd.title)
+                    } else {
+                        format!("Abrir «{}»", cmd.title)
+                    };
+                    item = item.extra_styled(label, Action::Custom(EXT_OPEN), ActionStyle::new("app", 1));
                 }
-                item = item.extra(
-                    if installed { "Desinstalar" } else { "Instalar" },
+                item = item.extra_styled(
+                    if installed {
+                        t("Desinstalar", "Uninstall")
+                    } else {
+                        t("Instalar", "Install")
+                    },
                     Action::Custom(EXT_TOGGLE),
+                    if installed {
+                        ActionStyle::danger("trash", 3)
+                    } else {
+                        ActionStyle::new("store", 1)
+                    },
                 );
             }
-            item = item.extra("Ver en GitHub", Action::Open(entry.github_url()));
+            item = item.extra_styled(
+                t("Ver en GitHub", "View on GitHub"),
+                Action::Open(entry.github_url()),
+                ActionStyle::new("web", 2),
+            );
             out.push(item);
         }
 
@@ -399,14 +442,24 @@ impl Provider for StoreProvider {
             .subtitle(&ext.description)
             .section(section)
             .kind(STORE_INSTALLED)
-            .primary_label("Ver detalles")
+            .primary_label(t("Ver detalles", "View Details"))
+            .primary_icon("info")
             .no_usage()
             .icon(icon)
             .score(score::TOP + (s.min(65_535) << 14) + tie);
             if let Some(cmd) = ext.commands.iter().find(|c| c.mode != Mode::MenuBar) {
-                item = item.extra(format!("Abrir «{}»", cmd.title), Action::Custom(EXT_OPEN));
+                let label = if i18n::is_en() {
+                    format!("Open “{}”", cmd.title)
+                } else {
+                    format!("Abrir «{}»", cmd.title)
+                };
+                item = item.extra_styled(label, Action::Custom(EXT_OPEN), ActionStyle::new("app", 1));
             }
-            item = item.extra("Desinstalar", Action::Custom(EXT_TOGGLE));
+            item = item.extra_styled(
+                t("Desinstalar", "Uninstall"),
+                Action::Custom(EXT_TOGGLE),
+                ActionStyle::danger("trash", 3),
+            );
             out.push(item);
         }
     }
@@ -538,67 +591,217 @@ fn native_command_how(key: &str) -> &'static str {
     }
 }
 
-/// Descripción clara en español de cada comando nativo de Vermar (para la
-/// página de detalle de la Tienda, al estilo de Raycast).
+/// Descripción clara de cada comando nativo de Vermar (para la página de
+/// detalle de la Tienda, al estilo de Raycast).
 fn native_command_description(key: &str) -> &'static str {
     match key {
         // Cerrar procesos
-        "processes:open" => "Muestra las aplicaciones y procesos abiertos con su uso de memoria y CPU para cerrarlos rápido.",
+        "processes:open" => t(
+            "Muestra las aplicaciones y procesos abiertos con su uso de memoria y CPU para cerrarlos rápido.",
+            "Lists running apps and processes with memory and CPU usage so you can close them quickly.",
+        ),
         // Traducir
-        "translate:open" => "Traduce palabras o frases en vivo mientras escribes, con pronunciación y audio.",
-        "translate:form" => "Abre un formulario amplio para escribir o pegar textos largos y traducirlos entre idiomas.",
-        "translate:quick" => "Traduce lo que escribas o tengas seleccionado a varios idiomas al mismo tiempo.",
-        "translate:instant-copy" => "Traduce al instante el texto que tengas seleccionado y copia el resultado al portapapeles.",
-        "translate:instant-paste" => "Traduce el texto seleccionado y lo reemplaza pegando la traducción directamente.",
-        "translate:instant-view" => "Traduce el texto seleccionado y muestra el resultado en pantalla sin salir de tu ventana.",
+        "translate:open" => t(
+            "Traduce palabras o frases en vivo mientras escribes, con pronunciación y audio.",
+            "Translate words or phrases live as you type, with pronunciation and audio playback.",
+        ),
+        "translate:form" => t(
+            "Abre un formulario amplio para escribir o pegar textos largos y traducirlos entre idiomas.",
+            "Opens a larger form to write or paste longer text and translate between languages.",
+        ),
+        "translate:quick" => t(
+            "Traduce lo que escribas o tengas seleccionado a varios idiomas al mismo tiempo.",
+            "Translate what you type or have selected into multiple languages at once.",
+        ),
+        "translate:instant-copy" => t(
+            "Traduce al instante el texto que tengas seleccionado y copia el resultado al portapapeles.",
+            "Instantly translate selected text and copy the result to the clipboard.",
+        ),
+        "translate:instant-paste" => t(
+            "Traduce el texto seleccionado y lo reemplaza pegando la traducción directamente.",
+            "Translate selected text and replace it by pasting the translation directly.",
+        ),
+        "translate:instant-view" => t(
+            "Traduce el texto seleccionado y muestra el resultado en pantalla sin salir de tu ventana.",
+            "Translate selected text and display the result on screen without leaving your window.",
+        ),
         // Proyectos
-        "projects:open" => "Busca y abre tus proyectos recientes de VS Code, Cursor, Antigravity y otros editores.",
+        "projects:open" => t(
+            "Busca y abre tus proyectos recientes de VS Code, Cursor, Antigravity y otros editores.",
+            "Search and open your recent projects from VS Code, Cursor, Antigravity, and other editors.",
+        ),
         // Colores
-        "colors:pick" => "Activa el gotero para tomar el color de cualquier píxel en la pantalla y copiar su código.",
-        "colors:extract" => "Saca la paleta de colores principales de una imagen desde el portapapeles o un archivo.",
-        "colors:organize" => "Explora, agrupa y copia todos los colores que has guardado con sus formatos.",
-        "colors:favorites" => "Accede rápidamente a los colores que marcaste como favoritos.",
-        "colors:convert" => "Escribe un color y conviértelo al instante entre HEX, RGB, HSL, OKLCH, LCH y Display P3.",
-        "colors:names" => "Busca colores por su nombre en español o inglés y copia su código.",
-        "colors:wheel" => "Explora tonos y combinaciones visuales en una rueda de colores interactiva.",
+        "colors:pick" => t(
+            "Activa el gotero para tomar el color de cualquier píxel en la pantalla y copiar su código.",
+            "Opens the eyedropper to pick any pixel color from your screen and copy its code.",
+        ),
+        "colors:extract" => t(
+            "Saca la paleta de colores principales de una imagen desde el portapapeles o un archivo.",
+            "Extract the main color palette from an image in your clipboard or a file.",
+        ),
+        "colors:organize" => t(
+            "Explora, agrupa y copia todos los colores que has guardado con sus formatos.",
+            "Browse, group, and copy all your saved colors in any supported format.",
+        ),
+        "colors:favorites" => t(
+            "Accede rápidamente a los colores que marcaste como favoritos.",
+            "Quickly access colors you've marked as favorites.",
+        ),
+        "colors:convert" => t(
+            "Escribe un color y conviértelo al instante entre HEX, RGB, HSL, OKLCH, LCH y Display P3.",
+            "Type a color and convert it instantly between HEX, RGB, HSL, OKLCH, LCH, and Display P3.",
+        ),
+        "colors:names" => t(
+            "Busca colores por su nombre en español o inglés y copia su código.",
+            "Search colors by name in Spanish or English and copy their code.",
+        ),
+        "colors:wheel" => t(
+            "Explora tonos y combinaciones visuales en una rueda de colores interactiva.",
+            "Explore hues and visual palettes on an interactive color wheel.",
+        ),
         // SVG Logos
-        "svgl:open" => "Busca logos oficiales de marcas en svgl.app y copia su código SVG en versión clara u oscura.",
+        "svgl:open" => t(
+            "Busca logos oficiales de marcas en svgl.app y copia su código SVG en versión clara u oscura.",
+            "Search official brand logos on svgl.app and copy their light or dark SVG code.",
+        ),
         // Google Fonts
-        "gfonts:open" => "Explora el catálogo de Google Fonts con vista previa real y copia su enlace o CSS.",
+        "gfonts:open" => t(
+            "Explora el catálogo de Google Fonts con vista previa real y copia su enlace o CSS.",
+            "Browse the Google Fonts catalog with live previews and copy its HTML link or CSS.",
+        ),
         // Spotify
-        "spotify:open" => "Mira la canción que suena ahora, su portada, progreso, playlists y controles rápidos.",
-        "spotify:current" => "Muestra el título y artista de la canción actual y abre la vista de Ahora suena.",
-        "spotify:just-play" => "Escribe una canción, artista o álbum y empieza a reproducir el primer resultado al instante.",
-        "spotify:dj" => "Inicia tu sesión de Spotify DJ personalizada con un solo comando.",
-        "spotify:playpause" => "Reproduce o pausa la canción o episodio actual.",
-        "spotify:next" => "Salta a la siguiente canción o episodio.",
-        "spotify:previous" => "Vuelve a la canción o episodio anterior.",
-        "spotify:shuffle" => "Activa o desactiva la reproducción aleatoria.",
-        "spotify:repeat" => "Cambia el modo de repetición (desactivado, lista o canción).",
-        "spotify:restart" => "Reinicia la canción actual desde el principio.",
-        "spotify:forward" => "Adelanta la reproducción 15 segundos.",
-        "spotify:back" => "Retrocede la reproducción 15 segundos.",
-        "spotify:volume-up" => "Sube el volumen de reproducción de Spotify.",
-        "spotify:volume-down" => "Baja el volumen de reproducción de Spotify.",
-        "spotify:volume-0" => "Silencia el volumen de Spotify (0 %).",
-        "spotify:volume-25" => "Ajusta el volumen de Spotify al 25 %.",
-        "spotify:volume-50" => "Ajusta el volumen de Spotify al 50 %.",
-        "spotify:volume-75" => "Ajusta el volumen de Spotify al 75 %.",
-        "spotify:volume-100" => "Ajusta el volumen de Spotify al máximo (100 %).",
-        "spotify:volume" => "Escribe un porcentaje del 0 al 100 para fijar el volumen exacto de Spotify.",
-        "spotify:copy-url" => "Copia al portapapeles el enlace de Spotify de la canción que suena.",
-        "spotify:copy-embed" => "Copia el código HTML listo para incrustar la canción actual en una web.",
-        "spotify:copy-song" => "Copia el nombre del artista y título de la canción actual.",
-        "spotify:like" => "Guarda la canción actual en tus Me gusta de Spotify.",
-        "spotify:unlike" => "Quita la canción actual de tus Me gusta de Spotify.",
-        "spotify:add" => "Elige una de tus playlists para agregar la canción que suena.",
-        "spotify:remove" => "Quita la canción actual de cualquiera de tus playlists donde esté guardada.",
-        "spotify:radio" => "Crea e inicia una radio con música parecida a la canción actual.",
-        "spotify:search" => "Busca canciones, artistas, álbumes, playlists y podcasts directamente en Spotify.",
-        "spotify:library" => "Explora tus canciones guardadas, playlists, álbumes, artistas y podcasts.",
-        "spotify:queue" => "Mira las próximas canciones en la cola y salta directo a cualquiera.",
-        "spotify:devices" => "Elige en qué dispositivo activo (PC, celular, parlante) quieres reproducir.",
-        "spotify:lyrics" => "Muestra la letra sincronizada de la canción actual y permite saltar a cualquier verso.",
+        "spotify:open" => t(
+            "Mira la canción que suena ahora, su portada, progreso, playlists y controles rápidos.",
+            "View the currently playing track, cover art, progress, playlists, and quick controls.",
+        ),
+        "spotify:current" => t(
+            "Muestra el título y artista de la canción actual y abre la vista de Ahora suena.",
+            "Shows the current track title and artist and opens the Now Playing view.",
+        ),
+        "spotify:just-play" => t(
+            "Escribe una canción, artista o álbum y empieza a reproducir el primer resultado al instante.",
+            "Type a song, artist, or album and immediately start playing the top match.",
+        ),
+        "spotify:dj" => t(
+            "Inicia tu sesión de Spotify DJ personalizada con un solo comando.",
+            "Start your personalized Spotify DJ session with a single command.",
+        ),
+        "spotify:playpause" => t(
+            "Reproduce o pausa la canción o episodio actual.",
+            "Play or pause the current song or episode.",
+        ),
+        "spotify:next" => t(
+            "Salta a la siguiente canción o episodio.",
+            "Skip to the next song or episode.",
+        ),
+        "spotify:previous" => t(
+            "Vuelve a la canción o episodio anterior.",
+            "Go back to the previous song or episode.",
+        ),
+        "spotify:shuffle" => t(
+            "Activa o desactiva la reproducción aleatoria.",
+            "Toggle shuffle playback on or off.",
+        ),
+        "spotify:repeat" => t(
+            "Cambia el modo de repetición (desactivado, lista o canción).",
+            "Cycle repeat mode (off, playlist, or track).",
+        ),
+        "spotify:restart" => t(
+            "Reinicia la canción actual desde el principio.",
+            "Restart the current song from the beginning.",
+        ),
+        "spotify:forward" => t(
+            "Adelanta la reproducción 15 segundos.",
+            "Skip playback forward by 15 seconds.",
+        ),
+        "spotify:back" => t(
+            "Retrocede la reproducción 15 segundos.",
+            "Skip playback backward by 15 seconds.",
+        ),
+        "spotify:volume-up" => t(
+            "Sube el volumen de reproducción de Spotify.",
+            "Turn Spotify playback volume up.",
+        ),
+        "spotify:volume-down" => t(
+            "Baja el volumen de reproducción de Spotify.",
+            "Turn Spotify playback volume down.",
+        ),
+        "spotify:volume-0" => t(
+            "Silencia el volumen de Spotify (0 %).",
+            "Mute Spotify playback volume (0%).",
+        ),
+        "spotify:volume-25" => t(
+            "Ajusta el volumen de Spotify al 25 %.",
+            "Set Spotify volume to 25%.",
+        ),
+        "spotify:volume-50" => t(
+            "Ajusta el volumen de Spotify al 50 %.",
+            "Set Spotify volume to 50%.",
+        ),
+        "spotify:volume-75" => t(
+            "Ajusta el volumen de Spotify al 75 %.",
+            "Set Spotify volume to 75%.",
+        ),
+        "spotify:volume-100" => t(
+            "Ajusta el volumen de Spotify al máximo (100 %).",
+            "Set Spotify volume to maximum (100%).",
+        ),
+        "spotify:volume" => t(
+            "Escribe un porcentaje del 0 al 100 para fijar el volumen exacto de Spotify.",
+            "Enter a percentage from 0 to 100 to set the exact Spotify volume.",
+        ),
+        "spotify:copy-url" => t(
+            "Copia al portapapeles el enlace de Spotify de la canción que suena.",
+            "Copy the Spotify link for the currently playing track.",
+        ),
+        "spotify:copy-embed" => t(
+            "Copia el código HTML listo para incrustar la canción actual en una web.",
+            "Copy the ready-to-use HTML embed code for the current track.",
+        ),
+        "spotify:copy-song" => t(
+            "Copia el nombre del artista y título de la canción actual.",
+            "Copy the artist and title of the current track.",
+        ),
+        "spotify:like" => t(
+            "Guarda la canción actual en tus Me gusta de Spotify.",
+            "Save the current track to your Spotify Liked Songs.",
+        ),
+        "spotify:unlike" => t(
+            "Quita la canción actual de tus Me gusta de Spotify.",
+            "Remove the current track from your Spotify Liked Songs.",
+        ),
+        "spotify:add" => t(
+            "Elige una de tus playlists para agregar la canción que suena.",
+            "Choose one of your playlists to add the currently playing track.",
+        ),
+        "spotify:remove" => t(
+            "Quita la canción actual de cualquiera de tus playlists donde esté guardada.",
+            "Remove the current track from any of your playlists containing it.",
+        ),
+        "spotify:radio" => t(
+            "Crea e inicia una radio con música parecida a la canción actual.",
+            "Start a radio station with music similar to the current track.",
+        ),
+        "spotify:search" => t(
+            "Busca canciones, artistas, álbumes, playlists y podcasts directamente en Spotify.",
+            "Search songs, artists, albums, playlists, and podcasts directly in Spotify.",
+        ),
+        "spotify:library" => t(
+            "Explora tus canciones guardadas, playlists, álbumes, artistas y podcasts.",
+            "Browse your liked songs, playlists, albums, artists, and podcasts.",
+        ),
+        "spotify:queue" => t(
+            "Mira las próximas canciones en la cola y salta directo a cualquiera.",
+            "View upcoming tracks in your queue and jump directly to any of them.",
+        ),
+        "spotify:devices" => t(
+            "Elige en qué dispositivo activo (PC, celular, parlante) quieres reproducir.",
+            "Choose which active device (PC, phone, speaker) to play on.",
+        ),
+        "spotify:lyrics" => t(
+            "Muestra la letra sincronizada de la canción actual y permite saltar a cualquier verso.",
+            "Display synced lyrics for the current track and jump to any line.",
+        ),
         _ => "",
     }
 }
@@ -634,34 +837,21 @@ fn detail_of_tool(app: &App, index: usize) -> Option<StoreDetail> {
     let (tool, info) = store_tool(index)?;
     let installed = tools::is_active(&app.config.borrow(), tool.id);
     let real_commands = app.engine.borrow_mut().tool_commands(index);
-    let rows: Vec<StoreLine> = if !real_commands.is_empty() {
-        real_commands
-            .iter()
-            .map(|c| StoreLine {
-                title: c.title.as_str().into(),
-                description: native_command_description(&c.key).into(),
-                how: native_command_how(&c.key).into(),
-                glyph: glyph_of(&c.icon, tool.glyph).into(),
-                icon: Image::default(),
-                has_icon: false,
-            })
-            .collect()
-    } else {
-        info.commands
-            .iter()
-            .map(|(title, how)| StoreLine {
-                title: (*title).into(),
-                description: tool.description.into(),
-                how: if *how == "Comando" { "" } else { *how }.into(),
-                glyph: tool.glyph.into(),
-                icon: Image::default(),
-                has_icon: false,
-            })
-            .collect()
-    };
-    let (cat_name, cat_icon) = CATEGORIES[info.category];
+    let rows: Vec<StoreLine> = real_commands
+        .iter()
+        .map(|c| StoreLine {
+            title: c.title.as_str().into(),
+            description: native_command_description(&c.key).into(),
+            how: native_command_how(&c.key).into(),
+            glyph: glyph_of(&c.icon, tool.glyph).into(),
+            icon: Image::default(),
+            has_icon: false,
+        })
+        .collect();
+    let cat_name = category_name(info.category);
+    let cat_icon = category_icon(info.category);
     Some(StoreDetail {
-        name: tool.name.into(),
+        name: tool.title().into(),
         author: "Vermar".into(),
         author_url: SharedString::new(),
         author_avatar: Image::default(),
@@ -669,7 +859,7 @@ fn detail_of_tool(app: &App, index: usize) -> Option<StoreDetail> {
         author_initial: SharedString::new(),
         author_color: Color::default(),
         author_vermar: true,
-        description: tool.description.into(),
+        description: tool.desc().into(),
         category: cat_name.into(),
         category_icon: cat_icon.into(),
         readme_url: SharedString::new(),
@@ -692,7 +882,12 @@ fn detail_of_tool(app: &App, index: usize) -> Option<StoreDetail> {
             color: Color::default(),
             vermar: true,
         }])),
-        action: if installed { "Desinstalar" } else { "Instalar" }.into(),
+        action: if installed {
+            t("Desinstalar", "Uninstall")
+        } else {
+            t("Instalar", "Install")
+        }
+        .into(),
     })
 }
 
@@ -728,12 +923,14 @@ fn detail_of_ext(app: &App, slug: &str) -> Option<StoreDetail> {
         if !description.is_empty() {
             description.push_str("\n\n");
         }
-        description.push_str(
+        description.push_str(t(
             "Nota: esta extensión pide configuración (API key o ajustes) que todavía no está en Ajustes de Vermar.",
-        );
+            "Note: this extension requires settings (API key or preferences) that aren't in Vermar Settings yet.",
+        ));
     }
     let cat_idx = entry.map_or(0, CatalogEntry::primary_category);
-    let (cat_name, cat_icon) = CATEGORIES.get(cat_idx).copied().unwrap_or(CATEGORIES[0]);
+    let cat_name = category_name(cat_idx);
+    let cat_icon = category_icon(cat_idx);
 
     let scale = app.ui.window().scale_factor().clamp(0.5, 4.0);
     let small_px = (20.0 * scale).round().max(12.0) as u32;
@@ -843,11 +1040,11 @@ fn detail_of_ext(app: &App, slug: &str) -> Option<StoreDetail> {
     };
 
     let action = if busy {
-        "Instalando…"
+        t("Instalando…", "Installing…")
     } else if installed {
-        "Desinstalar"
+        t("Desinstalar", "Uninstall")
     } else {
-        "Instalar"
+        t("Instalar", "Install")
     };
 
     Some(StoreDetail {
@@ -950,6 +1147,22 @@ pub fn image_ready(app: &App, url: &str) {
     }
 }
 
+/// Recarga la página de detalle abierta (p. ej. al cambiar de idioma en vivo).
+pub fn refresh_detail(app: &App) {
+    if !app.ui.get_detail_open() {
+        return;
+    }
+    let target = DETAIL.with(|d| d.borrow().clone());
+    let detail = match target {
+        Some(DetailTarget::Tool(index)) => detail_of_tool(app, index),
+        Some(DetailTarget::Extension(slug)) => detail_of_ext(app, &slug),
+        None => None,
+    };
+    if let Some(detail) = detail {
+        app.ui.set_detail(detail);
+    }
+}
+
 /// Se cerró la página de detalle (Esc o la flecha).
 pub fn detail_closed() {
     DETAIL.with(|d| *d.borrow_mut() = None);
@@ -993,9 +1206,21 @@ pub fn set_installed(index: usize, on: bool) {
     // La lista se vuelve a armar: que quede elegida la misma fila.
     let selected = app.ui.get_selected();
     let message = match tools::set_active(index, on) {
-        Ok(()) if on => Ok(format!("{} instalada", tool.name)),
-        Ok(()) => Ok(format!("{} desinstalada", tool.name)),
-        Err(e) => Err(format!("No se pudo guardar: {e}")),
+        Ok(()) if on => Ok(if i18n::is_en() {
+            format!("{} installed", tool.title())
+        } else {
+            format!("{} instalada", tool.title())
+        }),
+        Ok(()) => Ok(if i18n::is_en() {
+            format!("{} uninstalled", tool.title())
+        } else {
+            format!("{} desinstalada", tool.title())
+        }),
+        Err(e) => Err(if i18n::is_en() {
+            format!("Couldn't save: {e}")
+        } else {
+            format!("No se pudo guardar: {e}")
+        }),
     };
     // La página de detalle (si está abierta) muestra el estado nuevo.
     let same_detail = DETAIL.with(|d| *d.borrow() == Some(DetailTarget::Tool(index)));
@@ -1047,7 +1272,11 @@ fn uninstall_extension(app: &App, slug: &str) {
     let message = match vermar_extensions::installer::uninstall(slug) {
         Ok(()) => {
             app.extensions.reload();
-            Ok(format!("{title} desinstalada"))
+            Ok(if i18n::is_en() {
+                format!("{title} uninstalled")
+            } else {
+                format!("{title} desinstalada")
+            })
         }
         Err(e) => Err(e),
     };
@@ -1061,7 +1290,12 @@ fn install_extension(app: &App, slug: &str) {
         set.borrow_mut().insert(slug.to_string());
     });
     refresh_store_and_detail(app, slug);
-    crate::toast(app, Toast::Working, format!("Instalando {title}…"));
+    let working = if i18n::is_en() {
+        format!("Installing {title}…")
+    } else {
+        format!("Instalando {title}…")
+    };
+    crate::toast(app, Toast::Working, working);
 
     let slug_bg = slug.to_string();
     let title_bg = title;
@@ -1085,7 +1319,11 @@ fn finish_install(slug: String, title: String, result: Result<(), String>) {
     let message = match result {
         Ok(()) => {
             app.extensions.reload();
-            Ok(format!("{title} instalada"))
+            Ok(if i18n::is_en() {
+                format!("{title} installed")
+            } else {
+                format!("{title} instalada")
+            })
         }
         Err(e) => Err(e),
     };
@@ -1159,6 +1397,11 @@ mod tests {
         assert_eq!(labels[1], "Instaladas");
         assert_eq!(labels[2], "Vermar");
         assert_eq!(labels[3], "Raycast");
+        vermar_core::i18n::with_lang(vermar_core::Lang::En, || {
+            let labels: Vec<String> = filters().into_iter().map(|(l, _)| l).collect();
+            assert_eq!(labels[0], "All Categories");
+            assert_eq!(labels[1], "Installed");
+        });
         // Todos los comandos de Spotify y Colores tienen descripción.
         assert!(!native_command_description("spotify:previous").is_empty());
         assert!(!native_command_description("spotify:devices").is_empty());

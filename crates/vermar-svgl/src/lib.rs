@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use vermar_core::{Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, score};
+use vermar_core::{Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, i18n, score, t};
 
 pub const PREFIX: &str = "svgl";
 pub const LONG_PREFIX: &str = "logo";
@@ -390,6 +390,15 @@ impl SvglControl {
         self.inner.dark.store(dark, Ordering::SeqCst);
     }
 
+    /// Limpia un fallo guardado del catálogo para reintentar (y no dejar
+    /// mensajes en el idioma anterior al cambiar de idioma en vivo).
+    pub fn clear_failed(&self) {
+        let mut state = Inner::lock(&self.inner.catalog);
+        if matches!(*state, Catalog::Failed(_)) {
+            *state = Catalog::Missing;
+        }
+    }
+
     /// Carga el catálogo de la caché la primera vez, y lo pide a internet si
     /// no hay o tiene más de 7 días. Devuelve en qué estado quedó.
     pub fn ensure_catalog(&self) -> Catalog {
@@ -476,7 +485,7 @@ impl SvglControl {
                     .filter_map(by_id)
                     .filter(|l| score_of(l).is_some())
                     .collect();
-                out.push(section("Fijados", list));
+                out.push(section(t("Fijados", "Pinned"), list));
             }
             LogoFilter::Recent => {
                 let list: Vec<&Logo> = recent
@@ -484,7 +493,7 @@ impl SvglControl {
                     .filter_map(by_id)
                     .filter(|l| score_of(l).is_some())
                     .collect();
-                out.push(section("Usados recientemente", list));
+                out.push(section(t("Usados recientemente", "Recently Used"), list));
             }
             LogoFilter::Category(cat) => {
                 let mut list: Vec<(u32, &Logo)> = logos
@@ -502,7 +511,7 @@ impl SvglControl {
                     .collect();
                 sort_found(&mut list, false);
                 out.push(section(
-                    "Resultados",
+                    t("Resultados", "Results"),
                     list.into_iter().map(|(_, l)| l).collect(),
                 ));
             }
@@ -510,11 +519,11 @@ impl SvglControl {
                 // Como Raycast: fijados, recientes y luego cada categoría
                 // (cada logo una sola vez, en su primera categoría).
                 out.push(section(
-                    "Fijados",
+                    t("Fijados", "Pinned"),
                     pinned.iter().filter_map(by_id).collect(),
                 ));
                 out.push(section(
-                    "Usados recientemente",
+                    t("Usados recientemente", "Recently Used"),
                     recent.iter().filter_map(by_id).collect(),
                 ));
                 for (cat, _) in self.categories() {
@@ -550,26 +559,49 @@ impl SvglControl {
             return Vec::new();
         };
         let dark = self.inner.dark.load(Ordering::SeqCst);
-        let mut list = vec![("Copiar SVG".to_string(), LogoAction::CopySvg)];
+        let mut list = vec![(t("Copiar SVG", "Copy SVG").to_string(), LogoAction::CopySvg)];
         if logo.route.has_two() {
             let other = if dark {
-                "Copiar versión para fondo claro"
+                t(
+                    "Copiar versión para fondo claro",
+                    "Copy Light Background Version",
+                )
             } else {
-                "Copiar versión para fondo oscuro"
+                t(
+                    "Copiar versión para fondo oscuro",
+                    "Copy Dark Background Version",
+                )
             };
             list.push((other.into(), LogoAction::CopyOther));
         }
         if logo.wordmark.is_some() {
-            list.push(("Copiar logo con nombre".into(), LogoAction::CopyWordmark));
+            list.push((
+                t("Copiar logo con nombre", "Copy Wordmark SVG").into(),
+                LogoAction::CopyWordmark,
+            ));
         }
-        list.push(("Guardar en Descargas".into(), LogoAction::Save));
-        list.push(("Copiar dirección del SVG".into(), LogoAction::CopyUrl));
+        list.push((
+            t("Guardar en Descargas", "Save to Downloads").into(),
+            LogoAction::Save,
+        ));
+        list.push((
+            t("Copiar dirección del SVG", "Copy SVG URL").into(),
+            LogoAction::CopyUrl,
+        ));
         if logo.url.is_some() {
-            list.push(("Abrir sitio de la marca".into(), LogoAction::OpenSite));
+            list.push((
+                t("Abrir sitio de la marca", "Open Brand Website").into(),
+                LogoAction::OpenSite,
+            ));
         }
         let pinned = Inner::lock(&self.inner.pinned).contains(&id);
         list.push((
-            if pinned { "Quitar de fijados" } else { "Fijar" }.into(),
+            if pinned {
+                t("Quitar de fijados", "Unpin")
+            } else {
+                t("Fijar", "Pin")
+            }
+            .into(),
             LogoAction::TogglePin,
         ));
         list
@@ -578,14 +610,26 @@ impl SvglControl {
     /// Hace la acción con el logo `id`.
     pub fn run(&self, id: u64, action: LogoAction) -> Result<Done, String> {
         let inner = &self.inner;
-        let logo = inner.find(id).ok_or("ese logo ya no está en el catálogo")?;
+        let logo = inner.find(id).ok_or_else(|| {
+            t(
+                "ese logo ya no está en el catálogo",
+                "that logo is no longer in the catalog",
+            )
+            .to_string()
+        })?;
         let dark = inner.dark.load(Ordering::SeqCst);
         let url = match action {
             LogoAction::CopyOther => logo.route.pick(!dark).to_string(),
             LogoAction::CopyWordmark => logo
                 .wordmark
                 .as_ref()
-                .ok_or("este logo no tiene versión con nombre")?
+                .ok_or_else(|| {
+                    t(
+                        "este logo no tiene versión con nombre",
+                        "this logo has no wordmark version",
+                    )
+                    .to_string()
+                })?
                 .pick(dark)
                 .to_string(),
             _ => logo.route.pick(dark).to_string(),
@@ -601,10 +645,18 @@ impl SvglControl {
                 let mut pinned = Inner::lock(&inner.pinned);
                 let message = if let Some(pos) = pinned.iter().position(|p| *p == id) {
                     pinned.remove(pos);
-                    format!("«{}» ya no está fijado", logo.title)
+                    if i18n::is_en() {
+                        format!("“{}” unpinned", logo.title)
+                    } else {
+                        format!("«{}» ya no está fijado", logo.title)
+                    }
                 } else {
                     pinned.insert(0, id);
-                    format!("«{}» fijado arriba", logo.title)
+                    if i18n::is_en() {
+                        format!("“{}” pinned to top", logo.title)
+                    } else {
+                        format!("«{}» fijado arriba", logo.title)
+                    }
                 };
                 inner.save_pinned(&pinned);
                 Ok(Done::Message(message))
@@ -613,11 +665,26 @@ impl SvglControl {
                 let svg = inner.svg_text(&url)?;
                 let downloads = std::env::var_os("USERPROFILE")
                     .map(|h| PathBuf::from(h).join("Downloads"))
-                    .ok_or("no se encontró la carpeta Descargas")?;
+                    .ok_or_else(|| {
+                        t(
+                            "no se encontró la carpeta Descargas",
+                            "Downloads folder not found",
+                        )
+                        .to_string()
+                    })?;
                 let name = file_name(&url);
-                std::fs::write(downloads.join(&name), &svg)
-                    .map_err(|e| format!("no se pudo guardar: {e}"))?;
-                Ok(Done::Message(format!("Guardado en Descargas: {name}")))
+                std::fs::write(downloads.join(&name), &svg).map_err(|e| {
+                    if i18n::is_en() {
+                        format!("could not save: {e}")
+                    } else {
+                        format!("no se pudo guardar: {e}")
+                    }
+                })?;
+                Ok(Done::Message(if i18n::is_en() {
+                    format!("Saved to Downloads: {name}")
+                } else {
+                    format!("Guardado en Descargas: {name}")
+                }))
             }
             LogoAction::CopySvg | LogoAction::CopyOther | LogoAction::CopyWordmark => {
                 let svg = inner.svg_text(&url)?;
@@ -651,14 +718,22 @@ fn download(agent: &ureq::Agent, url: &str) -> Result<String, String> {
     let text = agent
         .get(url)
         .call()
-        .map_err(|_| "sin conexión con svgl.app".to_string())?
+        .map_err(|_| {
+            t("sin conexión con svgl.app", "could not connect to svgl.app").to_string()
+        })?
         .body_mut()
         .read_to_string()
-        .map_err(|_| "svgl.app devolvió algo que no se puede leer".to_string())?;
+        .map_err(|_| {
+            t(
+                "svgl.app devolvió algo que no se puede leer",
+                "svgl.app returned an unreadable response",
+            )
+            .to_string()
+        })?;
     if looks_like_svg(&text) {
         Ok(text)
     } else {
-        Err("svgl.app no devolvió un SVG".into())
+        Err(t("svgl.app no devolvió un SVG", "svgl.app did not return an SVG").into())
     }
 }
 
@@ -698,7 +773,11 @@ fn work(inner: Arc<Inner>) {
                     None if *state == Catalog::Ready => {}
                     None => {
                         *state = Catalog::Failed(
-                            "No se pudo bajar el catálogo de svgl.app (¿sin internet?)".into(),
+                            t(
+                                "No se pudo bajar el catálogo de svgl.app (¿sin internet?)",
+                                "Could not download the svgl.app catalog (offline?)",
+                            )
+                            .into(),
                         )
                     }
                 }
@@ -755,14 +834,12 @@ impl SvglProvider {
 }
 
 fn open_item() -> ResultItem {
-    ResultItem::new(
-        "svgl:open",
-        "SVG Logos",
-        Action::Custom(OPEN_MODE),
-    )
-    .icon(Icon::Builtin("svgl"))
-    .kind("Comando")
-    .primary_label("Abrir")
+    ResultItem::new("svgl:open", "SVG Logos", Action::Custom(OPEN_MODE))
+        .alt_title("Logos SVG")
+        .icon(Icon::Builtin("svgl"))
+        .command()
+        .primary_label(t("Abrir", "Open"))
+        .primary_icon("app")
 }
 
 /// `svgl texto` o `logo texto` → `Some("texto")`.
@@ -780,12 +857,13 @@ impl Provider for SvglProvider {
             && filter_of(query.raw).is_none()
             && let Some(s) = query.fuzzy.best_score([
                 "SVG Logos",
-                "svgl buscar logo logos marca svg iconos brand",
+                "Logos SVG",
+                "svgl buscar logo logos marca svg iconos brand icons",
             ])
         {
             out.push(
                 open_item()
-                    .subtitle("Logos de marcas en SVG")
+                    .subtitle(t("Logos de marcas en SVG", "Brand logos in SVG"))
                     .score(score::FUZZY_BASE + s),
             );
         }
@@ -939,5 +1017,79 @@ mod tests {
         assert_eq!(filter_of("svgl github"), Some("github"));
         assert_eq!(filter_of("logo "), Some(""));
         assert_eq!(filter_of("logos"), None);
+    }
+
+    #[test]
+    fn textos_y_acciones_en_ingles() {
+        use vermar_core::{ActionStyle, Lang};
+
+        i18n::with_lang(Lang::En, || {
+            let c = control_with_sample();
+            let s = c.sections("", &LogoFilter::All, &[582]);
+            let titles: Vec<&str> = s.iter().map(|s| s.title.as_str()).collect();
+            assert_eq!(titles, ["Recently Used", "Design", "Software"]);
+
+            let s = c.sections("git", &LogoFilter::All, &[]);
+            assert_eq!(s[0].title, "Results");
+
+            let labels: Vec<String> = c.actions(582).into_iter().map(|(l, _)| l).collect();
+            assert_eq!(
+                labels,
+                [
+                    "Copy SVG",
+                    "Copy Light Background Version",
+                    "Copy Wordmark SVG",
+                    "Save to Downloads",
+                    "Copy SVG URL",
+                    "Open Brand Website",
+                    "Pin",
+                ]
+            );
+            c.set_dark(false);
+            assert_eq!(c.actions(582)[1].0, "Copy Dark Background Version");
+
+            assert_eq!(
+                c.run(582, LogoAction::TogglePin),
+                Ok(Done::Message("“GitHub” pinned to top".into()))
+            );
+            assert_eq!(c.sections("", &LogoFilter::Pinned, &[])[0].title, "Pinned");
+            assert_eq!(c.actions(582).last().unwrap().0, "Unpin");
+            assert_eq!(
+                c.run(582, LogoAction::TogglePin),
+                Ok(Done::Message("“GitHub” unpinned".into()))
+            );
+
+            let mut p = SvglProvider::new(None);
+            let mut fuzzy = Fuzzy::new();
+            fuzzy.set_query("svg logos");
+            let mut q = Query {
+                text: "svg logos",
+                raw: "svg logos",
+                fuzzy: &mut fuzzy,
+            };
+            let mut out = Vec::new();
+            p.query(&mut q, &mut out);
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].title, "SVG Logos");
+            assert_eq!(out[0].alt_title.as_deref(), Some("Logos SVG"));
+            assert_eq!(out[0].subtitle, "Brand logos in SVG");
+            assert!(out[0].is_command);
+            assert_eq!(out[0].kind, "Command");
+            assert_eq!(out[0].primary_label, Some("Open"));
+            assert_eq!(out[0].primary_style, ActionStyle::icon("app"));
+        });
+    }
+
+    #[test]
+    fn clear_failed_limpia_solo_fallos() {
+        let p = SvglProvider::new(None);
+        let c = p.control();
+        *p.inner.catalog.lock().unwrap() = Catalog::Failed("error".into());
+        c.clear_failed();
+        assert_eq!(*p.inner.catalog.lock().unwrap(), Catalog::Missing);
+
+        *p.inner.catalog.lock().unwrap() = Catalog::Ready;
+        c.clear_failed();
+        assert_eq!(*p.inner.catalog.lock().unwrap(), Catalog::Ready);
     }
 }

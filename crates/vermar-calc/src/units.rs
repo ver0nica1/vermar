@@ -15,17 +15,39 @@ pub enum Category {
 /// Una unidad: cuánto vale en la unidad base de su categoría.
 /// Ej.: para longitud la base es el metro, así que `km` tiene `factor` 1000.
 pub struct Unit {
-    pub symbol: &'static str,
+    symbol: &'static str,
+    symbol_en: &'static str,
     pub category: Category,
     factor: f64,
     aliases: &'static [&'static str],
+}
+
+impl Unit {
+    pub fn symbol(&self) -> &'static str {
+        vermar_core::t(self.symbol, self.symbol_en)
+    }
 }
 
 use Category::*;
 
 macro_rules! unit {
     ($sym:literal, $cat:expr, $factor:expr, [$($alias:literal),*]) => {
-        Unit { symbol: $sym, category: $cat, factor: $factor, aliases: &[$($alias),*] }
+        Unit {
+            symbol: $sym,
+            symbol_en: $sym,
+            category: $cat,
+            factor: $factor,
+            aliases: &[$($alias),*],
+        }
+    };
+    ($sym:literal / $sym_en:literal, $cat:expr, $factor:expr, [$($alias:literal),*]) => {
+        Unit {
+            symbol: $sym,
+            symbol_en: $sym_en,
+            category: $cat,
+            factor: $factor,
+            aliases: &[$($alias),*],
+        }
     };
 }
 
@@ -35,20 +57,41 @@ static UNITS: &[Unit] = &[
         "mm",
         Length,
         0.001,
-        ["milimetro", "milimetros", "milímetro", "milímetros"]
+        [
+            "milimetro",
+            "milimetros",
+            "milímetro",
+            "milímetros",
+            "millimeter",
+            "millimeters"
+        ]
     ),
     unit!(
         "cm",
         Length,
         0.01,
-        ["centimetro", "centimetros", "centímetro", "centímetros"]
+        [
+            "centimetro",
+            "centimetros",
+            "centímetro",
+            "centímetros",
+            "centimeter",
+            "centimeters"
+        ]
     ),
     unit!("m", Length, 1.0, ["metro", "metros", "meter", "meters"]),
     unit!(
         "km",
         Length,
         1000.0,
-        ["kilometro", "kilometros", "kilómetro", "kilómetros"]
+        [
+            "kilometro",
+            "kilometros",
+            "kilómetro",
+            "kilómetros",
+            "kilometer",
+            "kilometers"
+        ]
     ),
     unit!(
         "in",
@@ -60,15 +103,32 @@ static UNITS: &[Unit] = &[
     unit!("yd", Length, 0.9144, ["yard", "yards", "yarda", "yardas"]),
     unit!("mi", Length, 1609.344, ["mile", "miles", "milla", "millas"]),
     // Masa (base: kilogramo)
-    unit!("mg", Mass, 1e-6, ["miligramo", "miligramos"]),
-    unit!("g", Mass, 0.001, ["gramo", "gramos", "gr"]),
+    unit!(
+        "mg",
+        Mass,
+        1e-6,
+        ["miligramo", "miligramos", "milligram", "milligrams"]
+    ),
+    unit!("g", Mass, 0.001, ["gramo", "gramos", "gr", "gram", "grams"]),
     unit!(
         "kg",
         Mass,
         1.0,
-        ["kilo", "kilos", "kilogramo", "kilogramos"]
+        [
+            "kilo",
+            "kilos",
+            "kilogramo",
+            "kilogramos",
+            "kilogram",
+            "kilograms"
+        ]
     ),
-    unit!("t", Mass, 1000.0, ["tonelada", "toneladas", "ton"]),
+    unit!(
+        "t",
+        Mass,
+        1000.0,
+        ["tonelada", "toneladas", "ton", "tons", "tonne", "tonnes"]
+    ),
     unit!(
         "oz",
         Mass,
@@ -82,7 +142,12 @@ static UNITS: &[Unit] = &[
         ["lbs", "libra", "libras", "pound", "pounds"]
     ),
     // Volumen (base: litro)
-    unit!("ml", Volume, 0.001, ["mililitro", "mililitros"]),
+    unit!(
+        "ml",
+        Volume,
+        0.001,
+        ["mililitro", "mililitros", "milliliter", "milliliters"]
+    ),
     unit!("l", Volume, 1.0, ["litro", "litros", "liter", "liters"]),
     unit!(
         "gal",
@@ -91,9 +156,19 @@ static UNITS: &[Unit] = &[
         ["galon", "galones", "galón", "gallon", "gallons"]
     ),
     unit!("floz", Volume, 0.029_573_529_562_5, ["fl oz"]),
-    unit!("taza", Volume, 0.236_588_236_5, ["tazas", "cup", "cups"]),
+    unit!(
+        "taza" / "cup",
+        Volume,
+        0.236_588_236_5,
+        ["taza", "tazas", "cup", "cups"]
+    ),
     // Tiempo (base: segundo)
-    unit!("ms", Time, 0.001, ["milisegundo", "milisegundos"]),
+    unit!(
+        "ms",
+        Time,
+        0.001,
+        ["milisegundo", "milisegundos", "millisecond", "milliseconds"]
+    ),
     unit!(
         "s",
         Time,
@@ -114,12 +189,17 @@ static UNITS: &[Unit] = &[
         ["dia", "dias", "día", "días", "day", "days"]
     ),
     unit!(
-        "sem",
+        "sem" / "wk",
         Time,
         604_800.0,
-        ["semana", "semanas", "week", "weeks", "wk"]
+        ["sem", "semana", "semanas", "week", "weeks", "wk"]
     ),
-    unit!("año", Time, 31_557_600.0, ["años", "anio", "year", "years"]),
+    unit!(
+        "año" / "yr",
+        Time,
+        31_557_600.0,
+        ["año", "años", "anio", "year", "years", "yr"]
+    ),
     // Datos (base: byte; múltiplos de 1024 como en Windows)
     unit!("B", Data, 1.0, ["byte", "bytes"]),
     unit!("KB", Data, 1024.0, ["kib", "kilobyte", "kilobytes"]),
@@ -145,7 +225,12 @@ static UNITS: &[Unit] = &[
     unit!("m/s", Speed, 1.0, ["mps"]),
     unit!("km/h", Speed, 1.0 / 3.6, ["kmh", "kph"]),
     unit!("mph", Speed, 0.447_04, ["mi/h"]),
-    unit!("nudos", Speed, 0.514_444, ["kn", "knots", "nudo"]),
+    unit!(
+        "nudos" / "kn",
+        Speed,
+        0.514_444,
+        ["nudos", "nudo", "kn", "knot", "knots"]
+    ),
     // Área (base: m²)
     unit!("m²", Area, 1.0, ["m2"]),
     unit!("km²", Area, 1e6, ["km2"]),
@@ -154,7 +239,14 @@ static UNITS: &[Unit] = &[
         "ha",
         Area,
         10_000.0,
-        ["hectarea", "hectareas", "hectárea", "hectáreas"]
+        [
+            "hectarea",
+            "hectareas",
+            "hectárea",
+            "hectáreas",
+            "hectare",
+            "hectares"
+        ]
     ),
     unit!("acre", Area, 4_046.856_422_4, ["acres"]),
     // Temperatura: el factor no se usa (ver `convert`).
@@ -174,7 +266,9 @@ pub fn find(name: &str) -> Option<&'static Unit> {
     let lower = name.to_lowercase();
     let lower = lower.trim_start_matches('°');
     UNITS.iter().find(|u| {
-        u.symbol.to_lowercase().trim_start_matches('°') == lower || u.aliases.contains(&lower)
+        u.symbol.to_lowercase().trim_start_matches('°') == lower
+            || u.symbol_en.to_lowercase().trim_start_matches('°') == lower
+            || u.aliases.contains(&lower)
     })
 }
 
@@ -219,5 +313,52 @@ mod tests {
     #[test]
     fn categorias_distintas_no_convierten() {
         assert!(convert(1.0, find("km").unwrap(), find("kg").unwrap()).is_none());
+    }
+
+    #[test]
+    fn simbolos_y_alias_en_ingles() {
+        use vermar_core::{Lang, i18n};
+
+        i18n::with_lang(Lang::Es, || {
+            assert_eq!(find("cup").unwrap().symbol(), "taza");
+            assert_eq!(find("wk").unwrap().symbol(), "sem");
+            assert_eq!(find("yr").unwrap().symbol(), "año");
+            assert_eq!(find("knot").unwrap().symbol(), "nudos");
+        });
+        i18n::with_lang(Lang::En, || {
+            assert_eq!(find("taza").unwrap().symbol(), "cup");
+            assert_eq!(find("sem").unwrap().symbol(), "wk");
+            assert_eq!(find("año").unwrap().symbol(), "yr");
+            assert_eq!(find("nudos").unwrap().symbol(), "kn");
+        });
+
+        for (alias, expected) in [
+            ("millimeter", "mm"),
+            ("millimeters", "mm"),
+            ("centimeter", "cm"),
+            ("centimeters", "cm"),
+            ("kilometer", "km"),
+            ("kilometers", "km"),
+            ("milligram", "mg"),
+            ("milligrams", "mg"),
+            ("gram", "g"),
+            ("grams", "g"),
+            ("kilogram", "kg"),
+            ("kilograms", "kg"),
+            ("tons", "t"),
+            ("tonne", "t"),
+            ("tonnes", "t"),
+            ("milliliter", "ml"),
+            ("milliliters", "ml"),
+            ("millisecond", "ms"),
+            ("milliseconds", "ms"),
+            ("hectare", "ha"),
+            ("hectares", "ha"),
+            ("knot", "kn"),
+        ] {
+            i18n::with_lang(Lang::En, || {
+                assert_eq!(find(alias).unwrap().symbol(), expected, "alias: {alias}");
+            });
+        }
     }
 }

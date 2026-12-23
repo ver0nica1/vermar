@@ -6,7 +6,7 @@ import { Palette, ListView } from "std-widgets.slint";
 // Inter variable (rsms.me/inter, licencia OFL): la letra de Raycast. Va
 // dentro del .exe y vale para todas las ventanas.
 import "fonts/InterVariable.ttf";
-import { Theme, Keycap, Pill, GlyphTile, ActionIcon, ThemedScrollbar } from "common.slint";
+import { I18n, Theme, Keycap, Pill, GlyphTile, ActionIcon, ThemedScrollbar } from "common.slint";
 import { Toast } from "toast.slint";
 import { Settings } from "settings.slint";
 import { WelcomeWindow } from "welcome.slint";
@@ -16,7 +16,7 @@ import { TrayMenuWindow, TrayRow } from "traymenu.slint";
 // Las ventanas de ajustes y de notas se compilan junto con el launcher, pero
 // se crean solo cuando se abren (ver settings.rs y notes.rs). `Theme` se exporta para que Rust ponga
 // los colores del tema en las dos ventanas.
-export { Settings, WelcomeWindow, Theme, NotesWindow, NoteBlock, NoteRow, NoteAction, TrayMenuWindow, TrayRow }
+export { Settings, WelcomeWindow, I18n, Theme, NotesWindow, NoteBlock, NoteRow, NoteAction, TrayMenuWindow, TrayRow }
 
 // Un renglón de la lista. Rust lo arma cuando Slint lo pide (solo los visibles).
 export struct ResultRow {
@@ -42,8 +42,6 @@ export struct ResultRow {
     shortcut: string,
     // Texto gris a la derecha (la duración de una canción…).
     accessory: string,
-    // Ícono redondo (fotos de artistas, como en Raycast).
-    round: bool,
     // Texto atenuado (los renglones de la letra que ya pasaron).
     dim: bool,
     // Tienda: ícono de la categoría de la herramienta (como en Raycast), o vacío.
@@ -57,6 +55,8 @@ export struct ResultRow {
     // Si pide un dato antes de ejecutarse: el texto de ayuda de su casilla
     // («Volumen»), como los argumentos de Raycast. Vacío si no pide nada.
     argument: string,
+    // Si la casilla solo acepta porcentaje numérico (0–100, como Volumen).
+    arg-numeric: bool,
 }
 
 // Una acción del panel Ctrl+K (estilo Raycast). `index` es su posición
@@ -164,7 +164,6 @@ export struct MediaCard {
     album: string,
     art: image,
     has-art: bool,
-    has-song: bool,
     playing: bool,
     running: bool,
     can-next: bool,
@@ -174,7 +173,6 @@ export struct MediaCard {
     has-repeat: bool,
     repeat-active: bool,
     repeat-track: bool,
-    repeat-label: string,
     // 0..1
     progress: float,
     elapsed: string,
@@ -448,7 +446,7 @@ export component Launcher inherits Window {
     // Modo compacto sin escribir nada: la ventana es solo la barra de búsqueda.
     in property <bool> collapsed: false;
     // Texto de ayuda y nombre de la vista de Spotify abierta.
-    in property <string> view-placeholder: "Buscar en Spotify…";
+    in property <string> view-placeholder: I18n.en ? "Search Spotify…" : "Buscar en Spotify…";
     in property <string> view-title: "Spotify";
     // Ícono de la vista abierta (abajo a la izquierda).
     in property <string> view-glyph: "music";
@@ -496,7 +494,7 @@ export component Launcher inherits Window {
     in-out property <int> emoji-selected: 0;
     in property <string> emoji-selected-name: "";
     in property <[CategoryRow]> emoji-categories;
-    in property <string> emoji-category-label: "Todas las categorías";
+    in property <string> emoji-category-label: I18n.en ? "All Categories" : "Todas las categorías";
     in property <string> emoji-category-icon: "all";
     in-out property <int> emoji-category: 0;
     in-out property <bool> category-open: false;
@@ -509,7 +507,6 @@ export component Launcher inherits Window {
     in-out property <length> emoji-hover-y: 0px;
     // Panel de acciones (Ctrl+K)
     in property <[ActionRow]> actions;
-    in property <string> actions-title;
     // El submenú abierto en el panel, o vacío.
     in property <string> actions-submenu;
     in-out property <bool> actions-open: false;
@@ -591,6 +588,8 @@ export component Launcher inherits Window {
     property <bool> sel-in-list: root.selected >= root.offset && root.selected - root.offset < root.results.length;
     property <string> arg-hint: root.sel-in-list && !root.emoji-mode && !root.store-mode && !root.detail-open
         ? root.results[root.selected - root.offset].argument : "";
+    property <bool> arg-numeric: root.sel-in-list && !root.emoji-mode && !root.store-mode && !root.detail-open
+        && root.results[root.selected - root.offset].arg-numeric;
     property <image> arg-icon: root.sel-in-list ? root.results[root.selected - root.offset].icon : @image-url("");
     property <bool> arg-has-icon: root.sel-in-list && root.results[root.selected - root.offset].has-icon;
     property <string> arg-glyph: root.sel-in-list ? root.results[root.selected - root.offset].glyph : "";
@@ -626,7 +625,7 @@ export component Launcher inherits Window {
     property <length> grid-row-h: root.grid-cell-h + (root.colors || (root.logos && !root.fonts) ? 4px : 8px);
     property <length> grid-image: root.logos ? 50px : 40px;
     property <string> current-action: root.detail-open ? root.detail.action
-        : root.emoji-mode ? root.colors ? root.swatch-action : (root.emoji-count > 0 ? (root.fonts ? "Copiar <link>" : root.logos ? "Copiar SVG" : "Pegar") : "")
+        : root.emoji-mode ? root.colors ? root.swatch-action : (root.emoji-count > 0 ? (root.fonts ? (I18n.en ? "Copy <link>" : "Copiar <link>") : root.logos ? (I18n.en ? "Copy SVG" : "Copiar SVG") : (I18n.en ? "Paste" : "Pegar")) : "")
         : root.has-card && root.selected == 0 ? (root.card-kind == "media" ? root.media.action
             : root.card.action)
         : root.selected - root.offset < root.results.length ? root.results[root.selected - root.offset].action : "";
@@ -993,7 +992,7 @@ export component Launcher inherits Window {
             if (root.arg-hint != "" && !root.actions-open && !root.menu-open && !root.category-open) {
                 // El volumen: un número escrito en la búsqueda se pasa a su
                 // casilla («vol40» deja «vol» arriba y 40 en la casilla).
-                if (!arg-input.has-focus && root.arg-hint == "Volumen" && !event.modifiers.control
+                if (!arg-input.has-focus && root.arg-numeric && !event.modifiers.control
                         && !event.modifiers.alt && event.text.character-count == 1
                         && event.text >= "0" && event.text <= "9") {
                     arg-input.focus();
@@ -1005,7 +1004,7 @@ export component Launcher inherits Window {
                     return accept;
                 }
                 // El volumen: solo números, y hasta 100.
-                if (arg-input.has-focus && root.arg-hint == "Volumen" && !event.modifiers.control
+                if (arg-input.has-focus && root.arg-numeric && !event.modifiers.control
                         && event.text.character-count == 1 && event.text >= " " && event.text <= "~") {
                     if (!event.text.is-float() || event.text == "." || event.text == "-" || event.text == "+"
                             || root.arg-text.character-count >= 3
@@ -1487,9 +1486,9 @@ export component Launcher inherits Window {
                     vertical-alignment: center;
                     height: parent.height;
                     text: root.spotify-search ? root.view-placeholder
-                            : root.store-mode ? "Buscar en la Tienda…"
-                            : root.emoji-mode && root.grid-kind == "logos" ? "Buscar logos…"
-                            : "Buscar apps, comandos, archivos…";
+                            : root.store-mode ? (I18n.en ? "Search Store…" : "Buscar en la Tienda…")
+                            : root.emoji-mode && root.grid-kind == "logos" ? (I18n.en ? "Search logos…" : "Buscar logos…")
+                            : (I18n.en ? "Search apps, commands, files…" : "Buscar apps, comandos, archivos…");
                     font-size: 18px;
                     font-weight: 350;
                     color: Theme.faint;
@@ -1515,7 +1514,7 @@ export component Launcher inherits Window {
                     padding-right: 8px;
                     height: 24px;
                     Text {
-                        text: "Ahora suena";
+                        text: I18n.en ? "Now Playing" : "Ahora suena";
                         font-size: 12px;
                         font-weight: 500;
                         color: Theme.faint;
@@ -1550,7 +1549,7 @@ export component Launcher inherits Window {
                                 vertical-alignment: center;
                             }
                             Text {
-                                text: root.media.artist != "" ? "por " + root.media.artist : root.media.subtitle;
+                                text: root.media.artist != "" ? (I18n.en ? "by " : "por ") + root.media.artist : root.media.subtitle;
                                 font-size: 13.5px;
                                 color: Theme.dim;
                                 overflow: elide;
@@ -1617,36 +1616,36 @@ export component Launcher inherits Window {
                                     alignment: start;
                                     spacing: 10px;
                                     MediaFact {
-                                        label: "Canción";
+                                        label: I18n.en ? "Song" : "Canción";
                                         value: root.media.running ? root.media.title : "—";
                                     }
                                     MediaFact {
-                                        label: "Duración";
+                                        label: I18n.en ? "Duration" : "Duración";
                                         value: root.media.total != "" ? root.media.total : "—";
                                     }
                                     MediaFact {
-                                        label: "Artista";
+                                        label: I18n.en ? "Artist" : "Artista";
                                         value: root.media.artist != "" ? root.media.artist : "—";
                                     }
                                     MediaFact {
-                                        label: "Álbum";
+                                        label: I18n.en ? "Album" : "Álbum";
                                         value: root.media.album != "" ? root.media.album : "—";
                                     }
                                     if root.media.liked != "": MediaFact {
-                                        label: "Te gusta";
+                                        label: I18n.en ? "Liked" : "Te gusta";
                                         liked: root.media.liked;
-                                        value: root.media.liked == "yes" ? "Sí"
+                                        value: root.media.liked == "yes" ? (I18n.en ? "Yes" : "Sí")
                                             : root.media.liked == "no" ? "No"
-                                            : "Revisando…";
+                                            : (I18n.en ? "Checking…" : "Revisando…");
                                     }
                                     if root.media.playlists.length == 0 && root.media.playlists-note != "": MediaFact {
-                                        label: "En playlists";
+                                        label: I18n.en ? "In playlists" : "En playlists";
                                         value: root.media.playlists-note;
                                     }
                                     if root.media.playlists.length > 0: VerticalLayout {
                                         spacing: 4px;
                                         Text {
-                                            text: "En playlists";
+                                            text: I18n.en ? "In playlists" : "En playlists";
                                             font-size: 11px;
                                             color: Theme.faint;
                                         }
@@ -1821,7 +1820,7 @@ export component Launcher inherits Window {
                                     border-color: launch-area.has-hover ? Theme.dim : Theme.line;
                                     background: launch-area.has-hover ? Theme.selected : Theme.soft;
                                     launch-sp := Text {
-                                        text: "Abrir Spotify";
+                                        text: I18n.en ? "Open Spotify" : "Abrir Spotify";
                                         font-size: 12px;
                                         font-weight: 500;
                                         color: Theme.text;
@@ -1967,7 +1966,7 @@ export component Launcher inherits Window {
                 HorizontalLayout {
                     padding-left: 8px;
                     Text {
-                        text: "Calculadora";
+                        text: I18n.en ? "Calculator" : "Calculadora";
                         font-size: 12px;
                         font-weight: 500;
                         color: Theme.faint;
@@ -2208,9 +2207,9 @@ export component Launcher inherits Window {
                                         colorize: Theme.on-accent;
                                     }
                                     Text {
-                                        text: root.detail.busy ? "Instalando…"
-                                            : status-pill.on ? (pill-area.has-hover && !root.detail.core ? "Desinstalar" : "Instalada")
-                                            : "Instalar";
+                                        text: root.detail.busy ? (I18n.en ? "Installing…" : "Instalando…")
+                                            : status-pill.on ? (pill-area.has-hover && !root.detail.core ? (I18n.en ? "Uninstall" : "Desinstalar") : (I18n.en ? "Installed" : "Instalada"))
+                                            : (I18n.en ? "Install" : "Instalar");
                                         font-size: 12.5px;
                                         font-weight: 500;
                                         color: root.detail.busy ? Theme.dim
@@ -2267,7 +2266,7 @@ export component Launcher inherits Window {
                                 VerticalLayout {
                                     spacing: 6px;
                                     Text {
-                                        text: "Descripción";
+                                        text: I18n.en ? "Description" : "Descripción";
                                         font-size: 12px;
                                         color: Theme.faint;
                                     }
@@ -2283,7 +2282,8 @@ export component Launcher inherits Window {
                                     padding-top: 4px;
                                     Text {
                                         text: root.detail.commands.length > 1
-                                            ? "Comandos (" + root.detail.commands.length + ")" : "Comandos";
+                                            ? (I18n.en ? "Commands (" : "Comandos (") + root.detail.commands.length + ")"
+                                            : (I18n.en ? "Commands" : "Comandos");
                                         font-size: 12px;
                                         color: Theme.faint;
                                     }
@@ -2347,7 +2347,7 @@ export component Launcher inherits Window {
                                             alignment: start;
                                             spacing: 5px;
                                             Text {
-                                                text: "Abrir README";
+                                                text: I18n.en ? "Open README" : "Abrir README";
                                                 font-size: 13px;
                                                 color: readme-area.has-hover ? Theme.accent : Theme.text;
                                                 vertical-alignment: center;
@@ -2372,7 +2372,7 @@ export component Launcher inherits Window {
                                     spacing: 6px;
                                     alignment: start;
                                     Text {
-                                        text: "Categoría";
+                                        text: I18n.en ? "Category" : "Categoría";
                                         font-size: 12px;
                                         color: Theme.faint;
                                     }
@@ -2386,7 +2386,7 @@ export component Launcher inherits Window {
                                 if root.detail.repo-url != "": VerticalLayout {
                                     spacing: 5px;
                                     Text {
-                                        text: "Repositorio";
+                                        text: I18n.en ? "Repository" : "Repositorio";
                                         font-size: 12px;
                                         color: Theme.faint;
                                     }
@@ -2396,7 +2396,7 @@ export component Launcher inherits Window {
                                             alignment: start;
                                             spacing: 5px;
                                             Text {
-                                                text: "Ver en GitHub";
+                                                text: I18n.en ? "View on GitHub" : "Ver en GitHub";
                                                 font-size: 13px;
                                                 color: repo-area.has-hover ? Theme.accent : Theme.text;
                                                 vertical-alignment: center;
@@ -2420,7 +2420,7 @@ export component Launcher inherits Window {
                                 if root.detail.contributors.length > 0: VerticalLayout {
                                     spacing: 8px;
                                     Text {
-                                        text: "Colaboradores";
+                                        text: I18n.en ? "Contributors" : "Colaboradores";
                                         font-size: 12px;
                                         color: Theme.faint;
                                     }
@@ -2931,7 +2931,7 @@ export component Launcher inherits Window {
                                 padding-top: 9px;
                                 alignment: start;
                                 Text {
-                                    text: "Texto";
+                                    text: I18n.en ? "Text" : "Texto";
                                     horizontal-alignment: right;
                                     font-size: 13px;
                                     color: Theme.dim;
@@ -2961,7 +2961,7 @@ export component Launcher inherits Window {
                                 if root.form-text == "": Text {
                                     x: 10px;
                                     y: 9px;
-                                    text: "Escribe o pega el texto a traducir";
+                                    text: I18n.en ? "Type or paste text to translate" : "Escribe o pega el texto a traducir";
                                     font-size: 14px;
                                     color: Theme.faint;
                                 }
@@ -2975,8 +2975,8 @@ export component Launcher inherits Window {
                             }
                         }
                         for field[k] in [
-                            { label: "Desde", value: root.form-from, keys: "Ctrl+Shift+F" },
-                            { label: "A", value: root.form-to, keys: "Ctrl+Shift+T" },
+                            { label: I18n.en ? "From" : "Desde", value: root.form-from },
+                            { label: I18n.en ? "To" : "A", value: root.form-to },
                         ]: HorizontalLayout {
                             spacing: 14px;
                             Text {
@@ -3029,7 +3029,7 @@ export component Launcher inherits Window {
                                 padding-top: 9px;
                                 alignment: start;
                                 Text {
-                                    text: "Traducción";
+                                    text: I18n.en ? "Translation" : "Traducción";
                                     horizontal-alignment: right;
                                     font-size: 13px;
                                     color: Theme.dim;
@@ -3069,7 +3069,7 @@ export component Launcher inherits Window {
                             spacing: 14px;
                             Text {
                                 width: 104px;
-                                text: "Pronunciación";
+                                text: I18n.en ? "Pronunciation" : "Pronunciación";
                                 horizontal-alignment: right;
                                 font-size: 13px;
                                 color: Theme.dim;
@@ -3201,11 +3201,11 @@ export component Launcher inherits Window {
                         text: root.hint != "" ? root.hint
                             : root.detail-open ? root.detail.name
                             : root.colors ? root.view-title
-                            : root.emoji-mode && root.emoji-selected-name != "" ? (root.fonts ? "Google Fonts — " : root.logos ? "SVG Logos — " : "Buscar emoji — ") + root.emoji-selected-name
-                            : root.emoji-mode ? (root.fonts ? "Google Fonts" : root.logos ? "SVG Logos" : "Buscar emoji")
+                            : root.emoji-mode && root.emoji-selected-name != "" ? (root.fonts ? "Google Fonts — " : root.logos ? "SVG Logos — " : (I18n.en ? "Search Emoji — " : "Buscar emoji — ")) + root.emoji-selected-name
+                            : root.emoji-mode ? (root.fonts ? "Google Fonts" : root.logos ? "SVG Logos" : (I18n.en ? "Search Emoji" : "Buscar emoji"))
                             : root.spotify-search ? root.view-title
-                            : root.store-mode ? "Tienda"
-                            : root.has-card && root.card-kind == "media" ? "Ahora suena"
+                            : root.store-mode ? (I18n.en ? "Store" : "Tienda")
+                            : root.has-card && root.card-kind == "media" ? (I18n.en ? "Now Playing" : "Ahora suena")
                             : "Vermar";
                         vertical-alignment: center;
                         font-size: 12px;
@@ -3258,7 +3258,7 @@ export component Launcher inherits Window {
                                 padding-right: 4px;
                                 spacing: 5px;
                                 Text {
-                                    text: "Acciones";
+                                    text: I18n.en ? "Actions" : "Acciones";
                                     font-size: 12px;
                                     color: root.actions-open || act-btn-area.has-hover ? Theme.text : Theme.dim;
                                     vertical-alignment: center;
@@ -3360,7 +3360,7 @@ export component Launcher inherits Window {
                         x: 14px;
                         height: parent.height;
                         vertical-alignment: center;
-                        text: root.store-mode ? "Buscar categorías…" : "Buscar…";
+                        text: root.store-mode ? (I18n.en ? "Search categories…" : "Buscar categorías…") : (I18n.en ? "Search…" : "Buscar…");
                         font-size: 13.5px;
                         color: Theme.faint;
                     }
@@ -3374,7 +3374,7 @@ export component Launcher inherits Window {
                     Text {
                         x: 14px;
                         height: parent.height;
-                        text: "Sin resultados";
+                        text: I18n.en ? "No results" : "Sin resultados";
                         font-size: 12px;
                         color: Theme.faint;
                         vertical-alignment: center;
@@ -3495,7 +3495,7 @@ export component Launcher inherits Window {
                     x: 14px;
                     vertical-alignment: center;
                     height: parent.height;
-                    text: root.actions-submenu != "" ? root.actions-submenu + "…" : "Buscar acciones…";
+                    text: root.actions-submenu != "" ? root.actions-submenu + "…" : (I18n.en ? "Search actions…" : "Buscar acciones…");
                     font-size: 12.5px;
                     color: Theme.faint;
                 }
@@ -3602,7 +3602,7 @@ export component Launcher inherits Window {
                         height: 36px;
                         Text {
                             x: 10px;
-                            text: "Ninguna acción coincide";
+                            text: I18n.en ? "No matching actions" : "Ninguna acción coincide";
                             font-size: 12.5px;
                             color: Theme.faint;
                             vertical-alignment: center;
@@ -3658,7 +3658,7 @@ export component Launcher inherits Window {
                         x: 14px;
                         vertical-alignment: center;
                         height: parent.height;
-                        text: "Buscar acciones…";
+                        text: I18n.en ? "Search actions…" : "Buscar acciones…";
                         font-size: 12.5px;
                         color: Theme.faint;
                     }
@@ -3737,7 +3737,7 @@ export component Launcher inherits Window {
                         height: 36px;
                         Text {
                             x: 10px;
-                            text: "Ninguna acción coincide";
+                            text: I18n.en ? "No matching actions" : "Ninguna acción coincide";
                             font-size: 12.5px;
                             color: Theme.faint;
                             vertical-alignment: center;
@@ -3769,7 +3769,7 @@ export component Launcher inherits Window {
                             color: Theme.text;
                         }
                         Text {
-                            text: "Versión " + root.version;
+                            text: (I18n.en ? "Version " : "Versión ") + root.version;
                             font-size: 11px;
                             color: Theme.faint;
                         }
@@ -3882,7 +3882,7 @@ export component Launcher inherits Window {
                             }
                         }
                         Text {
-                            text: "Cancelar";
+                            text: I18n.en ? "Cancel" : "Cancelar";
                             font-size: 14px;
                             color: Theme.text;
                             horizontal-alignment: center;

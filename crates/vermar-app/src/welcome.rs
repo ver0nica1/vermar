@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use vermar_core::{i18n, t};
 
 use crate::config::{self, Theme};
 use crate::{APP, ToolNav, WelcomeWindow, live, settings, theme, tools, win};
@@ -58,6 +59,7 @@ pub fn open() {
     let Ok(window) = WelcomeWindow::new() else {
         return;
     };
+    crate::i18n::apply!(window);
     let Some(app) = APP.with(|a| a.borrow().clone()) else {
         return;
     };
@@ -198,6 +200,16 @@ fn play_intro() {
     });
 }
 
+/// Actualiza el idioma en la ventana de bienvenida si está abierta.
+pub fn set_lang() {
+    WINDOW.with(|w| {
+        if let Some(window) = &*w.borrow() {
+            crate::i18n::apply!(window);
+            refresh(window);
+        }
+    });
+}
+
 /// Modo claro/oscuro de la barra de título en la ventana (si está abierta).
 pub fn set_dark(dark: bool) {
     WINDOW.with(|w| {
@@ -245,13 +257,18 @@ fn refresh(window: &WelcomeWindow) {
     window.set_hotkey_keys(ModelRc::new(VecModel::from(keys)));
 
     let cfg = app.config.borrow().clone();
+    window.set_language(match cfg.language {
+        config::Language::System => 0,
+        config::Language::Es => 1,
+        config::Language::En => 2,
+    });
     // Las que vienen con Vermar (Aplicaciones) no se pueden apagar.
     let list: Vec<ToolNav> = tools::TOOLS
         .iter()
         .filter(|t| !t.core)
         .map(|t| ToolNav {
             id: t.id.into(),
-            name: t.name.into(),
+            name: t.title().into(),
             glyph: t.glyph.into(),
             installed: t.store.is_none() || tools::is_active(&cfg, t.id),
             active: tools::is_active(&cfg, t.id),
@@ -261,9 +278,26 @@ fn refresh(window: &WelcomeWindow) {
     set_account_tools(window, &cfg);
 
     let (spotify, spotify_done) = match app.spotify.auth_status() {
-        vermar_media::AuthStatus::Connected(name) => (format!("Conectada como {name}"), true),
-        vermar_media::AuthStatus::Connecting => ("Esperando al navegador…".into(), false),
-        vermar_media::AuthStatus::Disconnected => ("Controla tu música con «sp».".into(), false),
+        vermar_media::AuthStatus::Connected(name) => (
+            if i18n::is_en() {
+                format!("Connected as {name}")
+            } else {
+                format!("Conectada como {name}")
+            },
+            true,
+        ),
+        vermar_media::AuthStatus::Connecting => (
+            t("Esperando al navegador…", "Waiting for browser…").into(),
+            false,
+        ),
+        vermar_media::AuthStatus::Disconnected => (
+            t(
+                "Controla tu música con «sp».",
+                "Control your music with “sp”.",
+            )
+            .into(),
+            false,
+        ),
     };
     window.set_spotify_status(spotify.into());
     window.set_spotify_done(spotify_done);
@@ -277,6 +311,14 @@ fn set_account_tools(window: &WelcomeWindow, cfg: &config::Config) {
 }
 
 fn wire(window: &WelcomeWindow) {
+    window.on_set_language(|i| {
+        let lang = match i {
+            1 => config::Language::Es,
+            2 => config::Language::En,
+            _ => config::Language::System,
+        };
+        let _ = live::save(|doc| config::set(doc, None, "language", lang.as_str()));
+    });
     window.on_set_appearance(|mode| {
         let value = match mode {
             1 => "light",
@@ -291,7 +333,10 @@ fn wire(window: &WelcomeWindow) {
         if let Some(i) = tools::TOOLS.iter().position(|t| t.id == id.as_str())
             && let Err(e) = tools::set_active(i, on)
         {
-            settings::show_status(&format!("No se pudo guardar: {e}"), true);
+            settings::show_status(
+                &format!("{}: {e}", t("No se pudo guardar", "Could not save")),
+                true,
+            );
         }
         // Al momento (sin esperar al refresco de cada segundo), para que el
         // paso de Cuentas ya muestre solo lo elegido.

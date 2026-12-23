@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+use vermar_core::i18n;
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
@@ -42,7 +43,13 @@ pub fn protect(data: &[u8]) -> Result<Vec<u8>, String> {
             CRYPTPROTECT_UI_FORBIDDEN,
             &mut output,
         )
-        .map_err(|e| format!("no se pudo cifrar la clave: {e}"))?;
+        .map_err(|e| {
+            if i18n::is_en() {
+                format!("could not encrypt secret: {e}")
+            } else {
+                format!("no se pudo cifrar la clave: {e}")
+            }
+        })?;
         Ok(take(output))
     }
 }
@@ -76,8 +83,15 @@ pub fn write(path: &Path, text: &str) -> Result<(), String> {
         let _ = std::fs::create_dir_all(dir);
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, encrypted).map_err(|e| format!("no se pudo guardar: {e}"))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("no se pudo guardar: {e}"))
+    let save_err = |e| {
+        if i18n::is_en() {
+            format!("could not save: {e}")
+        } else {
+            format!("no se pudo guardar: {e}")
+        }
+    };
+    std::fs::write(&tmp, encrypted).map_err(save_err)?;
+    std::fs::rename(&tmp, path).map_err(save_err)
 }
 
 /// Lee y descifra `path`. `None` si no existe o no se puede descifrar.
@@ -97,5 +111,26 @@ mod tests {
         assert_ne!(&encrypted[..], &secret[..]);
         assert_eq!(unprotect(&encrypted).unwrap(), secret);
         assert!(unprotect(b"basura").is_none());
+    }
+
+    #[test]
+    fn errores_de_guardado_en_ambos_idiomas() {
+        let dir = std::env::temp_dir().join(format!("vermar-secret-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocker = dir.join("archivo");
+        std::fs::write(&blocker, b"x").unwrap();
+        let bad = blocker.join("secreto");
+
+        i18n::with_lang(vermar_core::Lang::Es, || {
+            let err = write(&bad, "hola").unwrap_err();
+            assert!(err.starts_with("no se pudo guardar: "), "{err}");
+        });
+        i18n::with_lang(vermar_core::Lang::En, || {
+            let err = write(&bad, "hello").unwrap_err();
+            assert!(err.starts_with("could not save: "), "{err}");
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

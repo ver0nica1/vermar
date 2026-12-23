@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use vermar_core::Outcome;
+use vermar_core::{Outcome, i18n, t};
 
 use crate::{
     Api, ApiError, Command, Entry, Inner, NowPlaying, SKIP, SpotifyControl, View, api, copy_to_clipboard,
@@ -35,15 +35,15 @@ pub enum Row {
 impl Row {
     /// El nombre de su ícono, o vacío si no lleva.
     pub fn icon(&self) -> &'static str {
-        let (id, text) = match self {
-            Row::Item(id, text, _) => (*id, text.as_str()),
+        let id = match self {
+            Row::Item(id, _, _) => *id,
             Row::Sub(Part::Playlists, _) => return "playlists",
             Row::Sub(..) => return "devices",
             Row::Note(_) | Row::Separator => return "",
         };
         match id {
-            PLAY_PAUSE if text == PAUSE => "pause",
-            PLAY_PAUSE => "play",
+            PAUSE => "pause",
+            PLAY => "play",
             LIKE => "heart",
             UNLIKE => "heart-off",
             NEXT => "next",
@@ -76,8 +76,8 @@ pub struct Data {
     devices: Option<Vec<Entry>>,
 }
 
-const PAUSE: &str = "Pausar";
-const PLAY_PAUSE: u32 = 1;
+const PLAY: u32 = 1;
+const PAUSE: u32 = 17;
 const LIKE: u32 = 2;
 const UNLIKE: u32 = 3;
 const NEXT: u32 = 4;
@@ -186,7 +186,11 @@ impl SpotifyControl {
     /// Ejecuta la opción `id`. Un `SetQuery` abre el launcher en esa vista.
     pub fn menu_run(&self, id: u32) -> Result<Outcome, String> {
         let (now, song, playlist, device) = {
-            let data = self.inner.menu.lock().map_err(|_| "Error interno")?;
+            let data = self
+                .inner
+                .menu
+                .lock()
+                .map_err(|_| t("Error interno", "Internal error"))?;
             let pick = |list: &Option<Vec<Entry>>, first: u32| {
                 list.as_ref()?.get(id.checked_sub(first)? as usize).cloned()
             };
@@ -195,13 +199,24 @@ impl SpotifyControl {
         };
         let view = |view: View| Ok(Outcome::SetQuery(format!("{} ", view.prefix())));
         if let Some(device) = device {
+            let en = i18n::is_en();
             self.menu_do(move |api| {
                 api.transfer(&device.uri)?;
-                Ok(format!("Ahora suena en «{}»", device.title))
+                Ok(if en {
+                    format!("Now playing on “{}”", device.title)
+                } else {
+                    format!("Ahora suena en «{}»", device.title)
+                })
             });
             return Ok(Outcome::Hide);
         }
-        let song = song.ok_or_else(|| "No se encontró en tu cuenta lo que suena".to_string());
+        let song = song.ok_or_else(|| {
+            t(
+                "No se encontró en tu cuenta lo que suena",
+                "Couldn't find the currently playing track in your account",
+            )
+            .to_string()
+        });
         if let Some(playlist) = playlist {
             let song = song?;
             let control = self.clone();
@@ -214,7 +229,7 @@ impl SpotifyControl {
             return Ok(Outcome::Hide);
         }
         match id {
-            PLAY_PAUSE => self.send(Command::PlayPause),
+            PLAY | PAUSE => self.send(Command::PlayPause),
             NEXT => self.send(Command::Next),
             PREVIOUS => self.send(Command::Previous),
             FORWARD => self.send(Command::SeekTo((now.position_now() + SKIP).min(now.duration))),
@@ -234,7 +249,8 @@ impl SpotifyControl {
             SEARCH => return view(View::Search),
             COPY_URL => copy_to_clipboard(&song?.url)?,
             COPY_EMBED => {
-                let code = api::embed_code(&song?.url).ok_or("No se pudo copiar el código")?;
+                let code = api::embed_code(&song?.url)
+                    .ok_or(t("No se pudo copiar el código", "Couldn't copy embed code"))?;
                 copy_to_clipboard(&code)?;
             }
             OPEN_SONG => match song {
@@ -263,43 +279,85 @@ fn main_rows(data: &Data, connected: bool) -> Vec<Row> {
     let np = &data.now;
     let mut rows = Vec::new();
     if !np.running || np.title.is_empty() {
-        let note = if np.running { "No suena nada" } else { "Spotify no está abierto" };
+        let note = if np.running {
+            t("No suena nada", "Nothing playing")
+        } else {
+            t("Spotify no está abierto", "Spotify isn't open")
+        };
         rows.extend([Row::Note(note.into()), Row::Separator]);
         if connected {
-            rows.extend([item(LIBRARY, "Tu biblioteca"), item(SEARCH, "Buscar"), Row::Separator]);
+            rows.extend([
+                item(LIBRARY, t("Tu biblioteca", "Your Library")),
+                item(SEARCH, t("Buscar", "Search")),
+                Row::Separator,
+            ]);
         }
-        rows.extend([item(OPEN_APP, "Abrir Spotify"), Row::Separator, item(SETTINGS, "Configurar…")]);
+        rows.extend([
+            item(OPEN_APP, t("Abrir Spotify", "Open Spotify")),
+            Row::Separator,
+            item(SETTINGS, t("Configurar…", "Settings…")),
+        ]);
         return rows;
     }
     // Si la cuenta dice otra cosa (suena en el celular), no se mezclan.
     let song = data.song.as_ref().and_then(|s| s.as_ref()).filter(|s| s.title == np.title);
     let title = if np.artist.is_empty() { np.title.clone() } else { format!("{} · {}", np.title, np.artist) };
     rows.extend([Row::Note(shorten(&title)), Row::Separator]);
-    rows.push(item(PLAY_PAUSE, if np.playing { PAUSE } else { "Reproducir" }));
+    rows.push(if np.playing {
+        item(PAUSE, t("Pausar", "Pause"))
+    } else {
+        item(PLAY, t("Reproducir", "Play"))
+    });
     if song.is_some_and(|s| s.kind == "episode") {
-        rows.extend([item(FORWARD, "Adelantar 15 segundos"), item(BACK, "Atrasar 15 segundos")]);
+        rows.extend([
+            item(FORWARD, t("Adelantar 15 segundos", "Skip Forward 15 Seconds")),
+            item(BACK, t("Atrasar 15 segundos", "Skip Back 15 Seconds")),
+        ]);
     } else {
         match (song, data.liked) {
-            (Some(_), Some(true)) => rows.push(item(UNLIKE, "Ya no me gusta")),
-            (Some(_), _) => rows.push(item(LIKE, "Me gusta")),
+            (Some(_), Some(true)) => rows.push(item(UNLIKE, t("Ya no me gusta", "Dislike"))),
+            (Some(_), _) => rows.push(item(LIKE, t("Me gusta", "Like"))),
             _ => {}
         }
-        rows.extend([item(NEXT, "Siguiente"), item(PREVIOUS, "Anterior")]);
+        rows.extend([
+            item(NEXT, t("Siguiente", "Next")),
+            item(PREVIOUS, t("Anterior", "Previous")),
+        ]);
         if song.is_some() {
-            rows.push(item(RADIO, "Iniciar radio"));
+            rows.push(item(RADIO, t("Iniciar radio", "Start Radio")));
         }
     }
     if song.is_some() {
-        rows.push(Row::Sub(Part::Playlists, "Agregar a una playlist"));
+        rows.push(Row::Sub(
+            Part::Playlists,
+            t("Agregar a una playlist", "Add to Playlist"),
+        ));
     }
     if connected {
-        rows.push(Row::Sub(Part::Devices, "Elegir dispositivo"));
+        rows.push(Row::Sub(
+            Part::Devices,
+            t("Elegir dispositivo", "Choose Device"),
+        ));
     }
-    rows.extend([Row::Separator, item(NOW, "Ahora suena"), Row::Separator]);
+    rows.extend([
+        Row::Separator,
+        item(NOW, t("Ahora suena", "Now Playing")),
+        Row::Separator,
+    ]);
     if song.is_some() {
-        rows.extend([item(COPY_URL, "Copiar enlace"), item(COPY_EMBED, "Copiar código para insertar")]);
+        rows.extend([
+            item(COPY_URL, t("Copiar enlace", "Copy Link")),
+            item(
+                COPY_EMBED,
+                t("Copiar código para insertar", "Copy Embed Code"),
+            ),
+        ]);
     }
-    rows.extend([item(OPEN_SONG, "Abrir en Spotify"), Row::Separator, item(SETTINGS, "Configurar…")]);
+    rows.extend([
+        item(OPEN_SONG, t("Abrir en Spotify", "Open in Spotify")),
+        Row::Separator,
+        item(SETTINGS, t("Configurar…", "Settings…")),
+    ]);
     rows
 }
 
@@ -313,20 +371,38 @@ fn playlist_rows(data: &Data, inner: &Inner) -> Vec<Row> {
     };
     let list = data.playlists.iter().flatten().take((FIRST_DEVICE - FIRST_PLAYLIST) as usize);
     let rows = (FIRST_PLAYLIST..).zip(list).map(|(id, e)| Row::Item(id, shorten(&e.title), has(e))).collect();
-    or_note(rows, "No tienes playlists que puedas editar", data.playlists.is_some())
+    or_note(
+        rows,
+        t(
+            "No tienes playlists que puedas editar",
+            "You have no editable playlists",
+        ),
+        data.playlists.is_some(),
+    )
 }
 
 fn device_rows(data: &Data) -> Vec<Row> {
     let list = data.devices.iter().flatten();
     let rows = (FIRST_DEVICE..).zip(list).map(|(id, e)| Row::Item(id, shorten(&e.title), e.flag)).collect();
-    or_note(rows, "No hay dispositivos", data.devices.is_some())
+    or_note(
+        rows,
+        t("No hay dispositivos", "No devices available"),
+        data.devices.is_some(),
+    )
 }
 
 fn or_note(rows: Vec<Row>, empty: &str, loaded: bool) -> Vec<Row> {
     if !rows.is_empty() {
         return rows;
     }
-    vec![Row::Note(if loaded { empty } else { "Spotify no respondió" }.into())]
+    vec![Row::Note(
+        if loaded {
+            empty
+        } else {
+            t("Spotify no respondió", "Spotify didn't respond")
+        }
+        .into(),
+    )]
 }
 
 /// Los textos muy largos harían el menú enorme.
@@ -355,21 +431,33 @@ mod tests {
 
     #[test]
     fn filas_del_menu() {
-        let closed = main_rows(&Data::default(), true);
-        assert_eq!(
-            labels(&closed),
-            ["Spotify no está abierto", "-", "Tu biblioteca", "Buscar", "-", "Abrir Spotify", "-", "Configurar…"]
-        );
-        let now = NowPlaying { running: true, playing: true, title: "Luna".into(), ..NowPlaying::default() };
-        let song = Entry { kind: "track".into(), title: "Luna".into(), ..Entry::default() };
-        let data = Data { now: now.clone(), song: Some(Some(song)), liked: Some(true), ..Data::default() };
-        let rows = main_rows(&data, true);
-        let seen = labels(&rows);
-        assert!(seen.contains(&"Pausar") && seen.contains(&"Ya no me gusta") && !seen.contains(&"Me gusta"));
-        // Sin cuenta, solo lo que se puede hacer con Windows.
-        let rows = main_rows(&Data { now, ..Data::default() }, false);
-        let plain = labels(&rows);
-        assert!(plain.contains(&"Siguiente") && !plain.contains(&"Agregar a una playlist"));
+        i18n::with_lang(vermar_core::Lang::Es, || {
+            let closed = main_rows(&Data::default(), true);
+            assert_eq!(
+                labels(&closed),
+                ["Spotify no está abierto", "-", "Tu biblioteca", "Buscar", "-", "Abrir Spotify", "-", "Configurar…"]
+            );
+            let now = NowPlaying { running: true, playing: true, title: "Luna".into(), ..NowPlaying::default() };
+            let song = Entry { kind: "track".into(), title: "Luna".into(), ..Entry::default() };
+            let data = Data { now: now.clone(), song: Some(Some(song)), liked: Some(true), ..Data::default() };
+            let rows = main_rows(&data, true);
+            let seen = labels(&rows);
+            assert!(seen.contains(&"Pausar") && seen.contains(&"Ya no me gusta") && !seen.contains(&"Me gusta"));
+            assert!(rows.iter().any(|r| matches!(r, Row::Item(PAUSE, _, _)) && r.icon() == "pause"));
+            // Sin cuenta, solo lo que se puede hacer con Windows.
+            let rows = main_rows(&Data { now, ..Data::default() }, false);
+            let plain = labels(&rows);
+            assert!(plain.contains(&"Siguiente") && !plain.contains(&"Agregar a una playlist"));
+        });
+        i18n::with_lang(vermar_core::Lang::En, || {
+            let now = NowPlaying { running: true, playing: true, title: "Luna".into(), ..NowPlaying::default() };
+            let song = Entry { kind: "track".into(), title: "Luna".into(), ..Entry::default() };
+            let data = Data { now, song: Some(Some(song)), liked: Some(true), ..Data::default() };
+            let rows = main_rows(&data, true);
+            let seen = labels(&rows);
+            assert!(seen.contains(&"Pause") && seen.contains(&"Dislike") && seen.contains(&"Add to Playlist"));
+            assert!(rows.iter().any(|r| matches!(r, Row::Item(PAUSE, _, _)) && r.icon() == "pause"));
+        });
     }
 
     #[test]

@@ -810,7 +810,7 @@ pub fn insert_link(
     let b = floor_char(text, anchor.max(cursor));
     let selected = &text[a..b];
     let label = if selected.is_empty() {
-        "texto"
+        vermar_core::t("texto", "text")
     } else {
         selected
     };
@@ -966,5 +966,17 @@ mod tests {
             insert_link("ver sitio", 4, 9, Some("https://a.b")),
             ("ver [sitio](https://a.b)".into(), 5, 10)
         );
+        vermar_core::i18n::with_lang(vermar_core::Lang::Es, || {
+            assert_eq!(
+                insert_link("", 0, 0, Some("https://a.b")),
+                ("[texto](https://a.b)".into(), 1, 6)
+            );
+        });
+        vermar_core::i18n::with_lang(vermar_core::Lang::En, || {
+            assert_eq!(
+                insert_link("", 0, 0, Some("https://a.b")),
+                ("[text](https://a.b)".into(), 1, 5)
+            );
+        });
     }
 }

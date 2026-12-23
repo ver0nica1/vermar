@@ -27,7 +27,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use vermar_core::{Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, score};
+use vermar_core::{Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, i18n, score, t};
 
 pub const PREFIX: &str = "gf";
 /// Otras formas de entrar al modo: `fuentes ` y `fonts `.
@@ -125,13 +125,21 @@ pub struct Font {
     pub designers: Vec<String>,
 }
 
-/// Nombre en español de una categoría de Google Fonts.
-pub fn category_label(category: &str) -> &str {
+fn category_label_es(category: &str) -> &str {
     match category {
         "Sans Serif" => "Sans serif",
         "Handwriting" => "Manuscritas",
         "Monospace" => "Monoespaciadas",
         other => other,
+    }
+}
+
+/// Nombre localizado de una categoría de Google Fonts.
+pub fn category_label(category: &str) -> &str {
+    if i18n::is_en() {
+        category
+    } else {
+        category_label_es(category)
     }
 }
 
@@ -250,11 +258,11 @@ impl Font {
     pub fn summary(&self) -> String {
         let n = self.styles.len().max(1);
         let styles = if self.wght().is_some() {
-            "variable".to_string()
+            t("variable", "variable").to_string()
         } else if n == 1 {
-            "1 estilo".to_string()
+            t("1 estilo", "1 style").to_string()
         } else {
-            format!("{n} estilos")
+            format!("{n} {}", t("estilos", "styles"))
         };
         format!("{} · {}", category_label(&self.category), styles)
     }
@@ -722,6 +730,15 @@ impl FontsControl {
         self.inner.dark.store(dark, Ordering::SeqCst);
     }
 
+    /// Limpia un fallo guardado del catálogo para reintentar (y no dejar
+    /// mensajes en el idioma anterior al cambiar de idioma en vivo).
+    pub fn clear_failed(&self) {
+        let mut state = Inner::lock(&self.inner.catalog);
+        if matches!(*state, Catalog::Failed(_)) {
+            *state = Catalog::Missing;
+        }
+    }
+
     /// Carga el catálogo de la caché la primera vez, y lo pide a internet si
     /// no hay o tiene más de 7 días. Devuelve en qué estado quedó.
     pub fn ensure_catalog(&self) -> Catalog {
@@ -785,7 +802,7 @@ impl FontsControl {
             }
             let name = fuzzy.score(&f.family).map(|s| s * 2);
             let designer = fuzzy.best_score(f.designers.iter().map(String::as_str));
-            let category = fuzzy.best_score([f.category.as_str(), category_label(&f.category)]);
+            let category = fuzzy.best_score([f.category.as_str(), category_label_es(&f.category)]);
             name.max(designer).max(category)
         };
         let section = |title: &str, list: Vec<&Font>| FontSection {
@@ -800,7 +817,7 @@ impl FontsControl {
                     .filter_map(by_name)
                     .filter(|f| score_of(f).is_some())
                     .collect();
-                out.push(section("Fijadas", list));
+                out.push(section(t("Fijadas", "Pinned"), list));
             }
             FontFilter::Recent => {
                 let list = recent
@@ -808,7 +825,7 @@ impl FontsControl {
                     .filter_map(by_name)
                     .filter(|f| score_of(f).is_some())
                     .collect();
-                out.push(section("Usadas recientemente", list));
+                out.push(section(t("Usadas recientemente", "Recently Used"), list));
             }
             FontFilter::Category(cat) => {
                 let mut list: Vec<(u32, &Font)> = fonts
@@ -829,14 +846,17 @@ impl FontsControl {
                     .collect();
                 sort_found(&mut list);
                 out.push(section(
-                    "Resultados",
+                    t("Resultados", "Results"),
                     list.into_iter().map(|(_, f)| f).collect(),
                 ));
             }
             FontFilter::All => {
-                out.push(section("Fijadas", pinned.iter().filter_map(by_name).collect()));
                 out.push(section(
-                    "Usadas recientemente",
+                    t("Fijadas", "Pinned"),
+                    pinned.iter().filter_map(by_name).collect(),
+                ));
+                out.push(section(
+                    t("Usadas recientemente", "Recently Used"),
                     recent.iter().filter_map(by_name).collect(),
                 ));
                 for (cat, _) in count_categories(&fonts) {
@@ -874,15 +894,41 @@ impl FontsControl {
         }
         let pinned = Inner::lock(&self.inner.pinned).iter().any(|f| f == family);
         vec![
-            ("Copiar HTML: <link>".into(), FontAction::CopyLink),
-            ("Copiar HTML: @import".into(), FontAction::CopyImport),
-            ("Copiar CSS: font-family".into(), FontAction::CopyFamilyCss),
-            ("Copiar nombre de la fuente".into(), FontAction::CopyName),
-            ("Copiar dirección del CSS".into(), FontAction::CopyCssUrl),
-            ("Guardar en Descargas (.ttf)".into(), FontAction::Download),
-            ("Ver en Google Fonts".into(), FontAction::OpenSpecimen),
             (
-                if pinned { "Quitar de fijadas" } else { "Fijar" }.into(),
+                t("Copiar HTML: <link>", "Copy HTML: <link>").into(),
+                FontAction::CopyLink,
+            ),
+            (
+                t("Copiar HTML: @import", "Copy HTML: @import").into(),
+                FontAction::CopyImport,
+            ),
+            (
+                t("Copiar CSS: font-family", "Copy CSS: font-family").into(),
+                FontAction::CopyFamilyCss,
+            ),
+            (
+                t("Copiar nombre de la fuente", "Copy Font Name").into(),
+                FontAction::CopyName,
+            ),
+            (
+                t("Copiar dirección del CSS", "Copy CSS URL").into(),
+                FontAction::CopyCssUrl,
+            ),
+            (
+                t("Guardar en Descargas (.ttf)", "Save to Downloads (.ttf)").into(),
+                FontAction::Download,
+            ),
+            (
+                t("Ver en Google Fonts", "View on Google Fonts").into(),
+                FontAction::OpenSpecimen,
+            ),
+            (
+                if pinned {
+                    t("Quitar de fijadas", "Unpin")
+                } else {
+                    t("Fijar", "Pin")
+                }
+                .into(),
                 FontAction::TogglePin,
             ),
         ]
@@ -891,9 +937,13 @@ impl FontsControl {
     /// Hace la acción con la familia `family`.
     pub fn run(&self, family: &str, action: FontAction) -> Result<Done, String> {
         let inner = &self.inner;
-        let font = inner
-            .find(family)
-            .ok_or("esa fuente ya no está en el catálogo")?;
+        let font = inner.find(family).ok_or_else(|| {
+            t(
+                "esa fuente ya no está en el catálogo",
+                "that font is no longer in the catalog",
+            )
+            .to_string()
+        })?;
         let copy = |text: String| -> Result<Done, String> {
             vermar_clipboard::set_text(&text)?;
             Ok(Done::Copied)
@@ -906,7 +956,11 @@ impl FontsControl {
             FontAction::CopyCssUrl => copy(font.css_url()),
             FontAction::OpenSpecimen => Ok(Done::Open(font.specimen_url())),
             FontAction::Download => {
-                let message = format!("Bajando «{}» a Descargas…", font.family);
+                let message = if i18n::is_en() {
+                    format!("Downloading “{}” to Downloads…", font.family)
+                } else {
+                    format!("Bajando «{}» a Descargas…", font.family)
+                };
                 inner.send(Job::Download(font));
                 Ok(Done::Message(message))
             }
@@ -915,10 +969,18 @@ impl FontsControl {
                 let mut pinned = Inner::lock(&inner.pinned);
                 let message = if let Some(pos) = pinned.iter().position(|f| f == family) {
                     pinned.remove(pos);
-                    format!("«{family}» ya no está fijada")
+                    if i18n::is_en() {
+                        format!("“{family}” unpinned")
+                    } else {
+                        format!("«{family}» ya no está fijada")
+                    }
                 } else {
                     pinned.insert(0, family.to_string());
-                    format!("«{family}» fijada arriba")
+                    if i18n::is_en() {
+                        format!("“{family}” pinned to top")
+                    } else {
+                        format!("«{family}» fijada arriba")
+                    }
                 };
                 inner.save_pinned(&pinned);
                 Ok(Done::Message(message))
@@ -958,24 +1020,48 @@ fn get_text(url: &str) -> Result<String, String> {
     agent()
         .get(url)
         .call()
-        .map_err(|_| "sin conexión con Google Fonts".to_string())?
+        .map_err(|_| {
+            t(
+                "sin conexión con Google Fonts",
+                "could not connect to Google Fonts",
+            )
+            .to_string()
+        })?
         .body_mut()
         .with_config()
         .limit(16 * 1024 * 1024)
         .read_to_string()
-        .map_err(|_| "Google Fonts devolvió algo que no se puede leer".to_string())
+        .map_err(|_| {
+            t(
+                "Google Fonts devolvió algo que no se puede leer",
+                "Google Fonts returned an unreadable response",
+            )
+            .to_string()
+        })
 }
 
 fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
     agent()
         .get(url)
         .call()
-        .map_err(|_| "sin conexión con Google Fonts".to_string())?
+        .map_err(|_| {
+            t(
+                "sin conexión con Google Fonts",
+                "could not connect to Google Fonts",
+            )
+            .to_string()
+        })?
         .body_mut()
         .with_config()
         .limit(32 * 1024 * 1024)
         .read_to_vec()
-        .map_err(|_| "Google Fonts devolvió algo que no se puede leer".to_string())
+        .map_err(|_| {
+            t(
+                "Google Fonts devolvió algo que no se puede leer",
+                "Google Fonts returned an unreadable response",
+            )
+            .to_string()
+        })
 }
 
 /// Escribe sin dejar archivos a medias (se ven como imágenes rotas).
@@ -1010,7 +1096,13 @@ fn fetch_preview(font: &Font) -> Result<Option<String>, String> {
 fn download_family(font: &Font) -> Result<PathBuf, String> {
     let downloads = std::env::var_os("USERPROFILE")
         .map(|h| PathBuf::from(h).join("Downloads"))
-        .ok_or("no se encontró la carpeta Descargas")?;
+        .ok_or_else(|| {
+            t(
+                "no se encontró la carpeta Descargas",
+                "Downloads folder not found",
+            )
+            .to_string()
+        })?;
     let folder: String = font
         .family
         .chars()
@@ -1022,16 +1114,30 @@ fn download_family(font: &Font) -> Result<PathBuf, String> {
     sources.sort();
     sources.dedup_by(|a, b| a.0 == b.0);
     if sources.is_empty() {
-        return Err("Google Fonts no dio archivos para esta fuente".into());
+        return Err(t(
+            "Google Fonts no dio archivos para esta fuente",
+            "Google Fonts returned no files for this font",
+        )
+        .into());
     }
-    std::fs::create_dir_all(&dir).map_err(|e| format!("no se pudo crear la carpeta: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        if i18n::is_en() {
+            format!("could not create folder: {e}")
+        } else {
+            format!("no se pudo crear la carpeta: {e}")
+        }
+    })?;
     let base = font.family.replace(' ', "");
     for (style, url) in sources {
         let data = get_bytes(&url)?;
         let ext = if data.starts_with(b"OTTO") { "otf" } else { "ttf" };
         let name = format!("{base}-{}.{ext}", style.file_suffix());
         if !save(&dir.join(&name), &data) {
-            return Err(format!("no se pudo guardar {name}"));
+            return Err(if i18n::is_en() {
+                format!("could not save {name}")
+            } else {
+                format!("no se pudo guardar {name}")
+            });
         }
     }
     Ok(dir)
@@ -1064,7 +1170,11 @@ fn work(rx: Arc<Mutex<Receiver<Job>>>, inner: Arc<Inner>) {
                     None if *state == Catalog::Ready => {}
                     None => {
                         *state = Catalog::Failed(
-                            "No se pudo bajar el catálogo de Google Fonts (¿sin internet?)".into(),
+                            t(
+                                "No se pudo bajar el catálogo de Google Fonts (¿sin internet?)",
+                                "Could not download the Google Fonts catalog (offline?)",
+                            )
+                            .into(),
                         )
                     }
                 }
@@ -1098,9 +1208,17 @@ fn work(rx: Arc<Mutex<Receiver<Job>>>, inner: Arc<Inner>) {
                 let notice = match download_family(&font) {
                     Ok(dir) => {
                         let _ = std::process::Command::new("explorer").arg(&dir).spawn();
-                        Ok(format!("«{}» quedó en Descargas", font.family))
+                        Ok(if i18n::is_en() {
+                            format!("Saved “{}” to Downloads", font.family)
+                        } else {
+                            format!("«{}» quedó en Descargas", font.family)
+                        })
                     }
-                    Err(e) => Err(format!("No se pudo bajar «{}»: {e}", font.family)),
+                    Err(e) => Err(if i18n::is_en() {
+                        format!("Could not download “{}”: {e}", font.family)
+                    } else {
+                        format!("No se pudo bajar «{}»: {e}", font.family)
+                    }),
                 };
                 *Inner::lock(&inner.notice) = Some(notice);
             }
@@ -1149,10 +1267,16 @@ impl FontsProvider {
 const OPEN_KEY: &str = "gfonts:open";
 
 fn open_item() -> ResultItem {
-    ResultItem::new(OPEN_KEY, "Buscar fuentes", Action::Custom(OPEN_MODE))
-        .icon(Icon::Builtin("fonts"))
-        .kind("Comando")
-        .primary_label("Abrir")
+    ResultItem::new(
+        OPEN_KEY,
+        t("Buscar fuentes", "Search Fonts"),
+        Action::Custom(OPEN_MODE),
+    )
+    .alt_title(t("Search Fonts", "Buscar fuentes"))
+    .icon(Icon::Builtin("fonts"))
+    .command()
+    .primary_label(t("Abrir", "Open"))
+    .primary_icon("app")
 }
 
 /// `gf texto`, `fuentes texto` o `fonts texto` → `Some("texto")`.
@@ -1174,8 +1298,9 @@ impl Provider for FontsProvider {
             && filter_of(query.raw).is_none()
             && let Some(s) = query.fuzzy.best_score([
                 "Buscar fuentes",
+                "Search Fonts",
                 "Google Fonts",
-                "fuentes tipografias tipografía letras fonts google css link",
+                "fuentes tipografias tipografía letras fonts google css link search fonts",
             ])
         {
             out.push(
@@ -1342,6 +1467,109 @@ mod tests {
         assert!(svg.starts_with("<svg") && svg.contains("fill=\"{FILL}\""));
         assert!(svg.contains(" d=\"M"));
         assert!(preview_svg(&data, "\u{10FFFD}").is_none(), "sin letras no hay vista previa");
+    }
+
+    #[test]
+    fn textos_y_busqueda_bilingue_en_ingles() {
+        use vermar_core::{ActionStyle, Lang};
+
+        i18n::with_lang(Lang::En, || {
+            let c = control_with_sample();
+            assert_eq!(category_label("Sans Serif"), "Sans Serif");
+            assert_eq!(category_label("Serif"), "Serif");
+            assert_eq!(category_label("Display"), "Display");
+            assert_eq!(category_label("Handwriting"), "Handwriting");
+            assert_eq!(category_label("Monospace"), "Monospace");
+
+            let s = c.sections("", &FontFilter::All, &["Lobster".into()]);
+            let titles: Vec<&str> = s.iter().map(|s| s.title.as_str()).collect();
+            assert_eq!(
+                titles,
+                [
+                    "Recently Used",
+                    "Sans Serif",
+                    "Display",
+                    "Handwriting",
+                    "Monospace",
+                ]
+            );
+
+            // Buscar por nombre de categoría en español funciona también en inglés.
+            let s = c.sections("manuscritas", &FontFilter::All, &[]);
+            assert_eq!(s[0].title, "Results");
+            assert_eq!(s[0].cells[0].family, "Molle");
+
+            let s = c.sections("monoespaciadas", &FontFilter::All, &[]);
+            assert_eq!(s[0].cells[0].family, "Fira Code");
+
+            let labels: Vec<String> = c.actions("Lato").into_iter().map(|(l, _)| l).collect();
+            assert_eq!(
+                labels,
+                [
+                    "Copy HTML: <link>",
+                    "Copy HTML: @import",
+                    "Copy CSS: font-family",
+                    "Copy Font Name",
+                    "Copy CSS URL",
+                    "Save to Downloads (.ttf)",
+                    "View on Google Fonts",
+                    "Pin",
+                ]
+            );
+            assert_eq!(
+                c.run("Lato", FontAction::TogglePin),
+                Ok(Done::Message("“Lato” pinned to top".into()))
+            );
+            assert_eq!(c.sections("", &FontFilter::Pinned, &[])[0].title, "Pinned");
+            assert_eq!(c.actions("Lato").last().unwrap().0, "Unpin");
+            assert_eq!(
+                c.run("Lato", FontAction::TogglePin),
+                Ok(Done::Message("“Lato” unpinned".into()))
+            );
+            assert_eq!(
+                c.describe("Roboto").unwrap(),
+                "Roboto · Sans Serif · variable"
+            );
+            assert_eq!(
+                c.describe("Lato").unwrap(),
+                "Lato · Sans Serif · 3 styles"
+            );
+            assert_eq!(
+                c.describe("Lobster").unwrap(),
+                "Lobster · Display · 1 style"
+            );
+
+            let mut p = FontsProvider::new(None);
+            let mut fuzzy = Fuzzy::new();
+            fuzzy.set_query("search fonts");
+            let mut q = Query {
+                text: "search fonts",
+                raw: "search fonts",
+                fuzzy: &mut fuzzy,
+            };
+            let mut out = Vec::new();
+            p.query(&mut q, &mut out);
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].title, "Search Fonts");
+            assert_eq!(out[0].alt_title.as_deref(), Some("Buscar fuentes"));
+            assert!(out[0].is_command);
+            assert_eq!(out[0].kind, "Command");
+            assert_eq!(out[0].primary_label, Some("Open"));
+            assert_eq!(out[0].primary_style, ActionStyle::icon("app"));
+        });
+    }
+
+    #[test]
+    fn clear_failed_limpia_solo_fallos() {
+        let p = FontsProvider::new(None);
+        let c = p.control();
+        *p.inner.catalog.lock().unwrap() = Catalog::Failed("error".into());
+        c.clear_failed();
+        assert_eq!(*p.inner.catalog.lock().unwrap(), Catalog::Missing);
+
+        *p.inner.catalog.lock().unwrap() = Catalog::Ready;
+        c.clear_failed();
+        assert_eq!(*p.inner.catalog.lock().unwrap(), Catalog::Ready);
     }
 
     /// Contra Google Fonts de verdad: `cargo test -p vermar-fonts -- --ignored`.

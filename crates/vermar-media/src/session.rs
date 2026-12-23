@@ -34,10 +34,11 @@ impl Repeat {
     }
 
     pub fn label(self) -> &'static str {
+        use vermar_core::t;
         match self {
-            Repeat::Off => "no",
-            Repeat::List => "la lista",
-            Repeat::Track => "la canción",
+            Repeat::Off => t("no", "off"),
+            Repeat::List => t("la lista", "playlist"),
+            Repeat::Track => t("la canción", "track"),
         }
     }
 }
@@ -254,7 +255,10 @@ fn prune(dir: &Path, keep: usize) {
 
 /// Le da la orden a Spotify. `Err` con un mensaje para mostrar.
 pub fn send(command: Command) -> Result<(), String> {
-    let session = spotify().ok_or("Spotify no está abierto")?;
+    let session = spotify().ok_or(vermar_core::t(
+        "Spotify no está abierto",
+        "Spotify isn't open",
+    ))?;
     let op = match command {
         Command::PlayPause => session.TryTogglePlayPauseAsync(),
         Command::Next => session.TrySkipNextAsync(),
@@ -272,7 +276,11 @@ pub fn send(command: Command) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err("Spotify no aceptó la orden".into())
+        Err(vermar_core::t(
+            "Spotify no aceptó la orden",
+            "Spotify didn't accept the command",
+        )
+        .into())
     }
 }
 

@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use vermar_core::{Action, Icon};
+use vermar_core::{Action, ActionStyle, Icon, t};
 
 use crate::images;
 
@@ -97,7 +97,7 @@ pub fn actions(panel: Option<&Node>) -> Vec<Item<'_>> {
             match child.ty.as_str() {
                 "ActionPanel.Section" => walk(child, submenu, out),
                 "ActionPanel.Submenu" => {
-                    let title = child.str("title").unwrap_or("Más").to_string();
+                    let title = child.str("title").unwrap_or_else(|| t("Más", "More")).to_string();
                     walk(child, Some(&title), out);
                 }
                 t if t.starts_with("Action") => out.push(Item {
@@ -122,20 +122,24 @@ pub fn action_of(node: &Node, index: usize) -> (String, Action) {
     let named = |default: &str| title.clone().unwrap_or_else(|| default.to_string());
     match node.ty.as_str() {
         "Action.CopyToClipboard" => (
-            named("Copiar al portapapeles"),
+            named(t("Copiar al portapapeles", "Copy to Clipboard")),
             Action::Copy(node.text("content").unwrap_or_default()),
         ),
         "Action.Paste" => (
-            named("Pegar en la app activa"),
+            named(t("Pegar en la app activa", "Paste in Active App")),
             Action::Paste(node.text("content").unwrap_or_default()),
         ),
         "Action.OpenInBrowser" => (
-            named("Abrir en el navegador"),
+            named(t("Abrir en el navegador", "Open in Browser")),
             Action::Open(node.text("url").unwrap_or_default()),
         ),
         "Action.Open" | "Action.OpenWith" => (
-            named("Abrir"),
-            Action::Open(node.text("target").or_else(|| node.text("path")).unwrap_or_default()),
+            named(t("Abrir", "Open")),
+            Action::Open(
+                node.text("target")
+                    .or_else(|| node.text("path"))
+                    .unwrap_or_default(),
+            ),
         ),
         "Action.ShowInFinder" => {
             let path = node.text("path").unwrap_or_default();
@@ -143,9 +147,31 @@ pub fn action_of(node: &Node, index: usize) -> (String, Action) {
                 .parent()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or(path);
-            (named("Mostrar en el Explorador"), Action::Open(folder))
+            (
+                named(t("Mostrar en el Explorador", "Show in Explorer")),
+                Action::Open(folder),
+            )
         }
-        _ => (named("Acción"), Action::Custom(index as u32)),
+        _ => (named(t("Acción", "Action")), Action::Custom(index as u32)),
+    }
+}
+
+/// Estilo visual (ícono, grupo y tono destructivo) de una acción del árbol.
+pub fn action_style(node: &Node, primary: bool) -> ActionStyle {
+    let destructive = node
+        .str("style")
+        .is_some_and(|s| s.eq_ignore_ascii_case("destructive"));
+    let (icon, extra_group) = match node.ty.as_str() {
+        "Action.CopyToClipboard" | "Action.Paste" => ("clipboard", 1),
+        "Action.OpenInBrowser" => ("web", 2),
+        "Action.Open" | "Action.OpenWith" => ("app", 1),
+        "Action.ShowInFinder" => ("folder", 2),
+        _ => ("run", 1),
+    };
+    if destructive {
+        ActionStyle::danger(icon, 3)
+    } else {
+        ActionStyle::new(icon, if primary { 0 } else { extra_group })
     }
 }
 
@@ -562,5 +588,51 @@ mod tests {
         assert_eq!(action_of(list[1].node, 1), ("Copy Code".into(), Action::Copy("404".into())));
         assert_eq!(list[2].submenu.as_deref(), Some("Más"));
         assert_eq!(action_of(list[2].node, 2).1, Action::Custom(2));
+    }
+
+    #[test]
+    fn acciones_por_defecto_y_estilos() {
+        let panel: Node = serde_json::from_value(json!({
+            "id": 1, "type": "ActionPanel", "children": [
+                {"id": 2, "type": "Action.OpenInBrowser", "props": {"url": "https://a.b"}},
+                {"id": 3, "type": "Action.CopyToClipboard", "props": {"content": "ok"}},
+                {"id": 4, "type": "Action.Paste", "props": {"content": "ok"}},
+                {"id": 5, "type": "Action.Open", "props": {"target": "notepad"}},
+                {"id": 6, "type": "Action.ShowInFinder", "props": {"path": "C:\\a\\b.txt"}},
+                {"id": 7, "type": "ActionPanel.Submenu", "children": [
+                    {"id": 8, "type": "Action", "props": {"style": "destructive"}, "on": ["onAction"]}
+                ]}
+            ]
+        }))
+        .unwrap();
+
+        vermar_core::i18n::with_lang(vermar_core::Lang::Es, || {
+            let list = actions(Some(&panel));
+            assert_eq!(action_of(list[0].node, 0).0, "Abrir en el navegador");
+            assert_eq!(action_of(list[1].node, 1).0, "Copiar al portapapeles");
+            assert_eq!(action_of(list[2].node, 2).0, "Pegar en la app activa");
+            assert_eq!(action_of(list[3].node, 3).0, "Abrir");
+            assert_eq!(action_of(list[4].node, 4).0, "Mostrar en el Explorador");
+            assert_eq!(list[5].submenu.as_deref(), Some("Más"));
+            assert_eq!(action_of(list[5].node, 5).0, "Acción");
+        });
+
+        vermar_core::i18n::with_lang(vermar_core::Lang::En, || {
+            let list = actions(Some(&panel));
+            assert_eq!(action_of(list[0].node, 0).0, "Open in Browser");
+            assert_eq!(action_of(list[1].node, 1).0, "Copy to Clipboard");
+            assert_eq!(action_of(list[2].node, 2).0, "Paste in Active App");
+            assert_eq!(action_of(list[3].node, 3).0, "Open");
+            assert_eq!(action_of(list[4].node, 4).0, "Show in Explorer");
+            assert_eq!(list[5].submenu.as_deref(), Some("More"));
+            assert_eq!(action_of(list[5].node, 5).0, "Action");
+
+            assert_eq!(action_style(list[0].node, true), ActionStyle::new("web", 0));
+            assert_eq!(action_style(list[0].node, false), ActionStyle::new("web", 2));
+            assert_eq!(action_style(list[1].node, false), ActionStyle::new("clipboard", 1));
+            assert_eq!(action_style(list[3].node, false), ActionStyle::new("app", 1));
+            assert_eq!(action_style(list[4].node, false), ActionStyle::new("folder", 2));
+            assert_eq!(action_style(list[5].node, false), ActionStyle::danger("run", 3));
+        });
     }
 }

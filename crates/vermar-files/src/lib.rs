@@ -19,7 +19,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use vermar_core::{Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix};
+use vermar_core::{
+    Action, ActionStyle, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, i18n, score,
+    strip_prefix, t,
+};
 
 use index::{Index, display_parent, split_name};
 
@@ -247,16 +250,29 @@ impl FilesProvider {
                 path: clean.clone(),
                 folder: is_dir,
             })
-            .kind(if is_dir { "Carpeta" } else { "Archivo" })
-            .extra("Mostrar en la carpeta", Action::Custom(REVEAL))
-            .extra("Copiar ruta", Action::Copy(clean))
+            .kind(if is_dir {
+                t("Carpeta", "Folder")
+            } else {
+                t("Archivo", "File")
+            })
+            .primary_icon("app")
+            .extra_styled(
+                t("Mostrar en la carpeta", "Show in Folder"),
+                Action::Custom(REVEAL),
+                ActionStyle::new("folder", 2),
+            )
+            .extra_styled(
+                t("Copiar ruta", "Copy Path"),
+                Action::Copy(clean),
+                ActionStyle::new("clipboard", 1),
+            )
     }
 
     fn info(title: String, subtitle: &str) -> ResultItem {
         ResultItem::new("files:info", title, Action::Custom(NOTHING))
             .subtitle(subtitle)
             .icon(Icon::Builtin("info"))
-            .kind("Archivos")
+            .kind(t("Archivos", "Files"))
             .no_usage()
             .score(score::TOP)
     }
@@ -274,7 +290,7 @@ impl FilesProvider {
         let words: Vec<Vec<char>> = query
             .text
             .split_whitespace()
-            .map(|w| w.chars().map(fold).collect())
+            .map(|w| w.chars().map(i18n::fold_char).collect())
             .collect();
         let mut name_buf = Vec::new();
         let mut best: Vec<(u32, usize)> = Vec::new();
@@ -299,25 +315,11 @@ impl FilesProvider {
     }
 }
 
-/// Minúscula y sin tilde, para comparar "Presentación" con "presentacion".
-fn fold(c: char) -> char {
-    match c {
-        'á' | 'à' | 'ä' | 'â' | 'Á' | 'À' | 'Ä' | 'Â' => 'a',
-        'é' | 'è' | 'ë' | 'ê' | 'É' | 'È' | 'Ë' | 'Ê' => 'e',
-        'í' | 'ì' | 'ï' | 'î' | 'Í' | 'Ì' | 'Ï' | 'Î' => 'i',
-        'ó' | 'ò' | 'ö' | 'ô' | 'Ó' | 'Ò' | 'Ö' | 'Ô' => 'o',
-        'ú' | 'ù' | 'ü' | 'û' | 'Ú' | 'Ù' | 'Ü' | 'Û' => 'u',
-        'ñ' | 'Ñ' => 'n',
-        c if c.is_ascii() => c.to_ascii_lowercase(),
-        c => c.to_lowercase().next().unwrap_or(c),
-    }
-}
-
-/// ¿`name` contiene cada una de las `words` (ya pasadas por `fold`)?
+/// ¿`name` contiene cada una de las `words` (ya pasadas por [`i18n::fold_char`])?
 /// `buf` se reutiliza entre llamadas para no pedir memoria por cada archivo.
 fn contains_all(name: &str, words: &[Vec<char>], buf: &mut Vec<char>) -> bool {
     buf.clear();
-    buf.extend(name.chars().map(fold));
+    buf.extend(name.chars().map(i18n::fold_char));
     !words.is_empty()
         && words
             .iter()
@@ -356,13 +358,15 @@ impl Provider for FilesProvider {
         }
         let Some(filter) = strip_prefix(query.raw, PREFIX) else {
             if !query.text.is_empty()
-                && let Some(s) = query
-                    .fuzzy
-                    .best_score(["Buscar archivos", "files carpetas documentos"])
+                && let Some(s) = query.fuzzy.best_score([
+                    "Buscar archivos",
+                    "Search Files",
+                    "search files folders documents carpetas documentos file search",
+                ])
             {
                 out.push(
                     open_item()
-                        .subtitle("Busca archivos y carpetas")
+                        .subtitle(t("Busca archivos y carpetas", "Search files and folders"))
                         .score(score::FUZZY_BASE + s),
                 );
             }
@@ -384,17 +388,33 @@ impl Provider for FilesProvider {
         }
         if index.is_empty() {
             let title = if building {
-                "Indexando archivos…".to_string()
+                t("Indexando archivos…", "Indexing files…").to_string()
             } else {
-                "No hay archivos indexados".to_string()
+                t("No hay archivos indexados", "No indexed files").to_string()
             };
-            out.push(Self::info(title, "Vuelve a escribir en unos segundos"));
+            out.push(Self::info(
+                title,
+                t(
+                    "Vuelve a escribir en unos segundos",
+                    "Try typing again in a few seconds",
+                ),
+            ));
             return;
         }
         if filter.is_empty() {
+            let count = i18n::format_int(index.len() as u64);
+            let subtitle = if i18n::is_en() {
+                format!("{count} indexed items")
+            } else {
+                format!("{count} elementos indexados")
+            };
             out.push(Self::info(
-                "Escribe el nombre de un archivo o carpeta".to_string(),
-                &format!("{} elementos indexados", group_thousands(index.len())),
+                t(
+                    "Escribe el nombre de un archivo o carpeta",
+                    "Type a file or folder name",
+                )
+                .to_string(),
+                &subtitle,
             ));
             return;
         }
@@ -424,7 +444,7 @@ impl Provider for FilesProvider {
 
     fn commands(&mut self, out: &mut Vec<ResultItem>) {
         if self.enabled() {
-            out.push(open_item().subtitle("Archivos"));
+            out.push(open_item().subtitle(t("Archivos", "Files")));
         }
     }
 
@@ -432,7 +452,7 @@ impl Provider for FilesProvider {
     /// disco desde el hilo de la interfaz.
     fn resolve(&mut self, key: &str) -> Option<ResultItem> {
         if key == "files:open" {
-            return Some(open_item().subtitle("Archivos"));
+            return Some(open_item().subtitle(t("Archivos", "Files")));
         }
         let path = key.strip_prefix("file:")?;
         let (index, built) = {
@@ -479,10 +499,16 @@ impl Provider for FilesProvider {
 
 /// El comando "Buscar archivos" (escribe `f ` en la barra).
 fn open_item() -> ResultItem {
-    ResultItem::new("files:open", "Buscar archivos", Action::Custom(OPEN_MODE))
-        .icon(Icon::Builtin("search"))
-        .kind("Comando")
-        .primary_label("Abrir")
+    ResultItem::new(
+        "files:open",
+        t("Buscar archivos", "Search Files"),
+        Action::Custom(OPEN_MODE),
+    )
+    .alt_title(t("Search Files", "Buscar archivos"))
+    .icon(Icon::Builtin("search"))
+    .command()
+    .primary_label(t("Abrir", "Open"))
+    .primary_icon("app")
 }
 
 /// Deja los `MAX_RESULTS` mejores: más puntaje primero y, con empate, la ruta
@@ -490,19 +516,6 @@ fn open_item() -> ResultItem {
 fn keep_best(best: &mut Vec<(u32, usize)>, index: &Index) {
     best.sort_by_key(|&(s, i)| (std::cmp::Reverse(s), index.get(i).len()));
     best.truncate(MAX_RESULTS);
-}
-
-/// 123456 → "123.456".
-fn group_thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push('.');
-        }
-        out.push(c);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -523,7 +536,7 @@ mod tests {
     fn busca_por_palabras_sin_tildes_ni_mayusculas() {
         let words = |q: &str| -> Vec<Vec<char>> {
             q.split_whitespace()
-                .map(|w| w.chars().map(fold).collect())
+                .map(|w| w.chars().map(i18n::fold_char).collect())
                 .collect()
         };
         let mut buf = Vec::new();
@@ -618,9 +631,73 @@ mod tests {
 
     #[test]
     fn miles() {
-        assert_eq!(group_thousands(5), "5");
-        assert_eq!(group_thousands(123456), "123.456");
-        assert_eq!(group_thousands(1000000), "1.000.000");
+        use vermar_core::Lang;
+
+        i18n::with_lang(Lang::Es, || {
+            assert_eq!(i18n::format_int(5), "5");
+            assert_eq!(i18n::format_int(123_456), "123.456");
+            assert_eq!(i18n::format_int(1_000_000), "1.000.000");
+        });
+        i18n::with_lang(Lang::En, || {
+            assert_eq!(i18n::format_int(5), "5");
+            assert_eq!(i18n::format_int(123_456), "123,456");
+            assert_eq!(i18n::format_int(1_000_000), "1,000,000");
+        });
+    }
+
+    #[test]
+    fn etiquetas_y_estilos_en_ambos_idiomas() {
+        use vermar_core::Lang;
+
+        let provider = FilesProvider::start(FilesSettings {
+            enabled: true,
+            extra: Vec::new(),
+            ignore: Vec::new(),
+            max_files: 100,
+        });
+
+        i18n::with_lang(Lang::Es, || {
+            let cmd = open_item();
+            assert_eq!(cmd.title, "Buscar archivos");
+            assert_eq!(cmd.alt_title.as_deref(), Some("Search Files"));
+            assert!(cmd.is_command);
+            assert_eq!(cmd.kind, "Comando");
+            assert_eq!(cmd.primary_style, ActionStyle::icon("app"));
+
+            let file = provider.file_item(r"C:\Docs\notas.txt");
+            assert_eq!(file.kind, "Archivo");
+            assert_eq!(file.primary_style, ActionStyle::icon("app"));
+            assert_eq!(file.extra_actions[0].label, "Mostrar en la carpeta");
+            assert_eq!(file.extra_actions[0].style, ActionStyle::new("folder", 2));
+            assert_eq!(file.extra_actions[1].label, "Copiar ruta");
+            assert_eq!(
+                file.extra_actions[1].style,
+                ActionStyle::new("clipboard", 1)
+            );
+            assert_eq!(provider.file_item(r"C:\Docs\").kind, "Carpeta");
+        });
+
+        i18n::with_lang(Lang::En, || {
+            let cmd = open_item();
+            assert_eq!(cmd.title, "Search Files");
+            assert_eq!(cmd.alt_title.as_deref(), Some("Buscar archivos"));
+            assert!(cmd.is_command);
+            assert_eq!(cmd.kind, "Command");
+            assert_eq!(cmd.primary_label, Some("Open"));
+            assert_eq!(cmd.primary_style, ActionStyle::icon("app"));
+
+            let file = provider.file_item(r"C:\Docs\notes.txt");
+            assert_eq!(file.kind, "File");
+            assert_eq!(file.primary_style, ActionStyle::icon("app"));
+            assert_eq!(file.extra_actions[0].label, "Show in Folder");
+            assert_eq!(file.extra_actions[0].style, ActionStyle::new("folder", 2));
+            assert_eq!(file.extra_actions[1].label, "Copy Path");
+            assert_eq!(
+                file.extra_actions[1].style,
+                ActionStyle::new("clipboard", 1)
+            );
+            assert_eq!(provider.file_item(r"C:\Docs\").kind, "Folder");
+        });
     }
 
     #[test]

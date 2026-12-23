@@ -26,10 +26,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use vermar_core::{Action, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix};
+use vermar_core::{
+    Action, ActionStyle, Icon, Outcome, Provider, Query, ResultItem, i18n, score, strip_prefix, t,
+};
 
 pub const PREFIX: &str = "tr";
 const LONG_PREFIX: &str = "traducir";
+const EN_PREFIX: &str = "translate";
 /// Prefijo (por dentro) de la Traducción rápida.
 pub const QUICK_PREFIX: &str = "trrapida";
 /// Prefijo (por dentro) del Formulario de traducción.
@@ -86,8 +89,8 @@ pub mod app {
 
 // --- Idiomas ---
 
-/// Los idiomas de Google Translate: (código, nombre en español).
-const LANGUAGES: &[(&str, &str)] = &[
+/// Los idiomas de Google Translate: (código, nombre en español), ordenados.
+const LANGUAGES_ES: &[(&str, &str)] = &[
     ("af", "Afrikáans"),
     ("sq", "Albanés"),
     ("de", "Alemán"),
@@ -199,45 +202,152 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("zu", "Zulú"),
 ];
 
+/// Los idiomas de Google Translate: (código, nombre en inglés), ordenados.
+const LANGUAGES_EN: &[(&str, &str)] = &[
+    ("af", "Afrikaans"),
+    ("sq", "Albanian"),
+    ("am", "Amharic"),
+    ("ar", "Arabic"),
+    ("hy", "Armenian"),
+    ("az", "Azerbaijani"),
+    ("eu", "Basque"),
+    ("be", "Belarusian"),
+    ("bn", "Bengali"),
+    ("bs", "Bosnian"),
+    ("bg", "Bulgarian"),
+    ("my", "Burmese"),
+    ("ca", "Catalan"),
+    ("ceb", "Cebuano"),
+    ("ny", "Chichewa"),
+    ("zh-CN", "Chinese"),
+    ("zh-TW", "Chinese (Traditional)"),
+    ("co", "Corsican"),
+    ("hr", "Croatian"),
+    ("cs", "Czech"),
+    ("da", "Danish"),
+    ("nl", "Dutch"),
+    ("en", "English"),
+    ("eo", "Esperanto"),
+    ("et", "Estonian"),
+    ("fi", "Finnish"),
+    ("fr", "French"),
+    ("fy", "Frisian"),
+    ("gl", "Galician"),
+    ("ka", "Georgian"),
+    ("de", "German"),
+    ("el", "Greek"),
+    ("gu", "Gujarati"),
+    ("ht", "Haitian Creole"),
+    ("ha", "Hausa"),
+    ("haw", "Hawaiian"),
+    ("he", "Hebrew"),
+    ("hi", "Hindi"),
+    ("hmn", "Hmong"),
+    ("hu", "Hungarian"),
+    ("is", "Icelandic"),
+    ("ig", "Igbo"),
+    ("id", "Indonesian"),
+    ("ga", "Irish"),
+    ("it", "Italian"),
+    ("ja", "Japanese"),
+    ("jv", "Javanese"),
+    ("kn", "Kannada"),
+    ("kk", "Kazakh"),
+    ("km", "Khmer"),
+    ("rw", "Kinyarwanda"),
+    ("ko", "Korean"),
+    ("ku", "Kurdish"),
+    ("ky", "Kyrgyz"),
+    ("lo", "Lao"),
+    ("la", "Latin"),
+    ("lv", "Latvian"),
+    ("lt", "Lithuanian"),
+    ("lb", "Luxembourgish"),
+    ("mk", "Macedonian"),
+    ("mg", "Malagasy"),
+    ("ms", "Malay"),
+    ("ml", "Malayalam"),
+    ("mt", "Maltese"),
+    ("mi", "Maori"),
+    ("mr", "Marathi"),
+    ("mn", "Mongolian"),
+    ("ne", "Nepali"),
+    ("no", "Norwegian"),
+    ("or", "Odia"),
+    ("ps", "Pashto"),
+    ("fa", "Persian"),
+    ("pl", "Polish"),
+    ("pt", "Portuguese"),
+    ("pa", "Punjabi"),
+    ("ro", "Romanian"),
+    ("ru", "Russian"),
+    ("sm", "Samoan"),
+    ("gd", "Scots Gaelic"),
+    ("sr", "Serbian"),
+    ("st", "Sesotho"),
+    ("sn", "Shona"),
+    ("sd", "Sindhi"),
+    ("si", "Sinhala"),
+    ("sk", "Slovak"),
+    ("sl", "Slovenian"),
+    ("so", "Somali"),
+    ("es", "Spanish"),
+    ("su", "Sundanese"),
+    ("sw", "Swahili"),
+    ("sv", "Swedish"),
+    ("tl", "Tagalog"),
+    ("tg", "Tajik"),
+    ("ta", "Tamil"),
+    ("tt", "Tatar"),
+    ("te", "Telugu"),
+    ("th", "Thai"),
+    ("tr", "Turkish"),
+    ("tk", "Turkmen"),
+    ("uk", "Ukrainian"),
+    ("ur", "Urdu"),
+    ("ug", "Uyghur"),
+    ("uz", "Uzbek"),
+    ("vi", "Vietnamese"),
+    ("cy", "Welsh"),
+    ("xh", "Xhosa"),
+    ("yi", "Yiddish"),
+    ("yo", "Yoruba"),
+    ("zu", "Zulu"),
+];
+
 /// Otros nombres con que se escribe un idioma (sin tildes) → código.
 const ALIASES: &[(&str, &str)] = &[
     ("castellano", "es"),
     ("holandes", "nl"),
     ("chino simplificado", "zh-CN"),
+    ("chinese simplified", "zh-CN"),
+    ("chinese traditional", "zh-TW"),
     ("jemer", "km"),
+    ("cambodian", "km"),
     ("filipino", "tl"),
     ("vasco", "eu"),
-    ("english", "en"),
-    ("spanish", "es"),
+    ("oriya", "or"),
+    ("farsi", "fa"),
+    ("myanmar", "my"),
 ];
 
-/// Los idiomas en orden alfabético: (código, nombre).
+/// Los idiomas en orden alfabético en el idioma activo: (código, nombre).
 pub fn languages() -> &'static [(&'static str, &'static str)] {
-    LANGUAGES
+    if i18n::is_en() {
+        LANGUAGES_EN
+    } else {
+        LANGUAGES_ES
+    }
 }
 
-/// Minúsculas y sin tildes, para comparar nombres.
-fn fold(word: &str) -> String {
-    word.trim()
-        .chars()
-        .map(|c| match c {
-            'á' | 'Á' => 'a',
-            'é' | 'É' => 'e',
-            'í' | 'Í' => 'i',
-            'ó' | 'Ó' => 'o',
-            'ú' | 'Ú' | 'ü' | 'Ü' => 'u',
-            'ñ' | 'Ñ' => 'n',
-            c => c.to_ascii_lowercase(),
-        })
-        .collect()
-}
-
-/// "fr", "FR", "francés" → "fr"; `None` si no es un idioma conocido.
+/// "fr", "FR", "francés", "french" → "fr"; `None` si no es un idioma conocido.
 pub fn resolve_language(word: &str) -> Option<&'static str> {
-    let plain = fold(word);
-    LANGUAGES
+    let trimmed = word.trim();
+    let plain = i18n::fold(trimmed);
+    LANGUAGES_ES
         .iter()
-        .find(|(code, name)| fold(name) == plain || code.eq_ignore_ascii_case(word.trim()))
+        .chain(LANGUAGES_EN)
+        .find(|(code, name)| i18n::fold(name) == plain || code.eq_ignore_ascii_case(trimmed))
         .map(|(code, _)| *code)
         .or_else(|| ALIASES.iter().find(|(n, _)| *n == plain).map(|(_, c)| *c))
         .or(match plain.as_str() {
@@ -248,12 +358,12 @@ pub fn resolve_language(word: &str) -> Option<&'static str> {
         })
 }
 
-/// Nombre del idioma para mostrar ("en" → "Inglés", "auto" → "Detectar idioma").
+/// Nombre del idioma para mostrar ("en" → "Inglés" / "English", "auto" → "Detectar idioma" / "Detect language").
 pub fn language_name(code: &str) -> String {
     if code == AUTO {
-        return "Detectar idioma".into();
+        return t("Detectar idioma", "Detect language").into();
     }
-    match resolve_language(code).and_then(|c| LANGUAGES.iter().find(|(k, _)| *k == c)) {
+    match resolve_language(code).and_then(|c| languages().iter().find(|(k, _)| *k == c)) {
         Some((_, name)) => (*name).to_string(),
         None => code.to_uppercase(),
     }
@@ -468,18 +578,35 @@ fn fetch_google(agent: &ureq::Agent, key: &Key) -> Result<Translation, String> {
         .header("User-Agent", "Mozilla/5.0")
         .call()
         .map_err(|e| match e {
-            ureq::Error::StatusCode(429) => {
-                "Google limitó las traducciones por ahora; prueba en unos minutos".to_string()
+            ureq::Error::StatusCode(429) => t(
+                "Google limitó las traducciones por ahora; prueba en unos minutos",
+                "Google rate-limited translations for now; try again in a few minutes",
+            )
+            .to_string(),
+            ureq::Error::StatusCode(code) if i18n::is_en() => {
+                format!("Google returned an error ({code})")
             }
             ureq::Error::StatusCode(code) => format!("Google respondió con un error ({code})"),
-            _ => "Sin conexión a internet (o Google no respondió)".to_string(),
+            _ => t(
+                "Sin conexión a internet (o Google no respondió)",
+                "No internet connection (or Google did not respond)",
+            )
+            .to_string(),
         })?;
-    let json: serde_json::Value = response
-        .body_mut()
-        .read_json()
-        .map_err(|_| "Google devolvió una respuesta que no se entiende".to_string())?;
-    let (text, detected, pronunciation) =
-        parse_response(&json).ok_or_else(|| "Google no devolvió ninguna traducción".to_string())?;
+    let json: serde_json::Value = response.body_mut().read_json().map_err(|_| {
+        t(
+            "Google devolvió una respuesta que no se entiende",
+            "Google returned an unreadable response",
+        )
+        .to_string()
+    })?;
+    let (text, detected, pronunciation) = parse_response(&json).ok_or_else(|| {
+        t(
+            "Google no devolvió ninguna traducción",
+            "Google did not return a translation",
+        )
+        .to_string()
+    })?;
     Ok(Translation {
         pronunciation: pronunciation.filter(|p| *p != text && *p != key.text),
         original: key.text.clone(),
@@ -557,6 +684,11 @@ impl TranslateControl {
     /// ¿Llegó algo desde la última vez que se preguntó?
     pub fn take_changed(&self) -> bool {
         self.shared.changed.swap(false, Ordering::SeqCst)
+    }
+
+    /// Borra errores cacheados (p. ej. al cambiar el idioma de la interfaz).
+    pub fn clear_failed(&self) {
+        lock(&self.shared.answers).retain(|_, a| matches!(a, Answer::Done(_)));
     }
 
     pub fn options(&self) -> Options {
@@ -639,7 +771,7 @@ impl TranslateControl {
         match resolved {
             Smart::Done(t) => Ok(t),
             Smart::Failed(e) => Err(e),
-            Smart::Waiting(_) => Err("No se pudo traducir".into()),
+            Smart::Waiting(_) => Err(t("No se pudo traducir", "Could not translate").into()),
         }
     }
 
@@ -710,10 +842,14 @@ pub struct Form {
 }
 
 impl Form {
-    /// "Inglés (detectado)", o el nombre del idioma elegido.
+    /// "Inglés (detectado)" / "English (detected)", o el nombre del idioma elegido.
     pub fn from_label(&self) -> String {
         match &self.detected {
-            Some(code) => format!("{} (detectado)", language_name(code)),
+            Some(code) => format!(
+                "{} ({})",
+                language_name(code),
+                t("detectado", "detected")
+            ),
             None => language_name(&self.from),
         }
     }
@@ -752,7 +888,7 @@ pub fn smart(
     mut get: impl FnMut(Key) -> Option<Result<Translation, String>>,
 ) -> Smart {
     let Some(first) = targets.first() else {
-        return Smart::Failed("No hay idioma de destino".into());
+        return Smart::Failed(t("No hay idioma de destino", "No target language").into());
     };
     let second = targets.get(1);
     let mut target = first;
@@ -860,16 +996,16 @@ impl View {
 
     pub fn title(self) -> &'static str {
         match self {
-            View::Translate => "Traducir",
-            View::Quick => "Traducción rápida",
-            View::Form => "Traducir en formulario",
+            View::Translate => t("Traducir", "Translate"),
+            View::Quick => t("Traducción rápida", "Quick Translate"),
+            View::Form => t("Traducir en formulario", "Translate Form"),
         }
     }
 
     pub fn placeholder(self) -> &'static str {
         match self {
             View::Form => "",
-            _ => "Escribe el texto a traducir…",
+            _ => t("Escribe el texto a traducir…", "Enter text to translate…"),
         }
     }
 }
@@ -883,6 +1019,7 @@ pub fn view_of(raw: &str) -> Option<(View, &str)> {
         return Some((View::Form, rest));
     }
     strip_prefix(raw, LONG_PREFIX)
+        .or_else(|| strip_prefix(raw, EN_PREFIX))
         .or_else(|| strip_prefix(raw, PREFIX))
         .map(|rest| (View::Translate, rest))
 }
@@ -918,13 +1055,13 @@ impl TranslateControl {
             View::Quick => {
                 let to: Vec<String> = options.quick_to.iter().map(|c| language_name(c)).collect();
                 let mut out = vec![(
-                    format!("Traducir a → {}", to.join(", ")),
+                    format!("{} → {}", t("Traducir a", "Translate to"), to.join(", ")),
                     "pencil",
                     Pick::Manage,
                 )];
                 out.push((language_name(AUTO), "language", Pick::QuickFrom(AUTO.into())));
                 out.extend(
-                    LANGUAGES
+                    languages()
                         .iter()
                         .map(|(c, n)| ((*n).to_string(), "language", Pick::QuickFrom((*c).into()))),
                 );
@@ -995,25 +1132,84 @@ impl TranslateProvider {
     }
 }
 
-/// Los comandos: (clave, título, qué hace, ícono, palabras para buscarlo).
-const COMMANDS: &[(&str, &str, u32, &str, &str)] = &[
-    (app::TRANSLATE, "Traducir", OPEN_TRANSLATE, "translate", "translate traductor idioma ingles español google"),
-    (app::FORM, "Traducir en formulario", OPEN_FORM, "translate", "translate form formulario traducir texto largo"),
-    (app::QUICK, "Traducción rápida", OPEN_QUICK, "translate", "quick translate rapida varios idiomas seleccionado"),
-    (app::INSTANT_COPY, "Traducir y copiar", INSTANT_COPY, "translate", "instant translate copy instantanea copiar seleccionado"),
-    (app::INSTANT_PASTE, "Traducir y pegar", INSTANT_PASTE, "translate", "instant translate paste instantanea pegar reemplazar seleccionado"),
-    (app::INSTANT_VIEW, "Traducir y ver", INSTANT_VIEW, "translate", "instant translate view instantanea ver aviso seleccionado"),
+/// Los comandos de Traducir.
+struct TranslateCommand {
+    key: &'static str,
+    title_es: &'static str,
+    title_en: &'static str,
+    id: u32,
+    glyph: &'static str,
+    words: &'static str,
+}
+
+const COMMANDS: &[TranslateCommand] = &[
+    TranslateCommand {
+        key: app::TRANSLATE,
+        title_es: "Traducir",
+        title_en: "Translate",
+        id: OPEN_TRANSLATE,
+        glyph: "translate",
+        words: "translate traductor idioma ingles español google",
+    },
+    TranslateCommand {
+        key: app::FORM,
+        title_es: "Traducir en formulario",
+        title_en: "Translate Form",
+        id: OPEN_FORM,
+        glyph: "translate",
+        words: "translate form formulario traducir texto largo",
+    },
+    TranslateCommand {
+        key: app::QUICK,
+        title_es: "Traducción rápida",
+        title_en: "Quick Translate",
+        id: OPEN_QUICK,
+        glyph: "translate",
+        words: "quick translate rapida varios idiomas seleccionado",
+    },
+    TranslateCommand {
+        key: app::INSTANT_COPY,
+        title_es: "Traducir y copiar",
+        title_en: "Translate & Copy",
+        id: INSTANT_COPY,
+        glyph: "translate",
+        words: "instant translate copy instantanea copiar seleccionado",
+    },
+    TranslateCommand {
+        key: app::INSTANT_PASTE,
+        title_es: "Traducir y pegar",
+        title_en: "Translate & Paste",
+        id: INSTANT_PASTE,
+        glyph: "translate",
+        words: "instant translate paste instantanea pegar reemplazar seleccionado",
+    },
+    TranslateCommand {
+        key: app::INSTANT_VIEW,
+        title_es: "Traducir y ver",
+        title_en: "Translate & View",
+        id: INSTANT_VIEW,
+        glyph: "translate",
+        words: "instant translate view instantanea ver aviso seleccionado",
+    },
 ];
 
-fn command(key: &str) -> Option<(ResultItem, &'static str)> {
-    let &(key, title, id, glyph, words) = COMMANDS.iter().find(|c| c.0 == key)?;
+fn command(key: &str) -> Option<(ResultItem, &'static TranslateCommand)> {
+    let c = COMMANDS.iter().find(|c| c.key == key)?;
+    let instant = c.id >= INSTANT_COPY;
     Some((
-        ResultItem::new(key, title, Action::Custom(id))
-            .icon(Icon::Builtin(glyph))
-            .kind("Comando")
-            .subtitle("Traducir")
-            .primary_label(if id >= INSTANT_COPY { "Traducir" } else { "Abrir" }),
-        words,
+        ResultItem::new(c.key, t(c.title_es, c.title_en), Action::Custom(c.id))
+            .alt_title(t(c.title_en, c.title_es))
+            .icon(Icon::Builtin(c.glyph))
+            .kind(t("Comando", "Command"))
+            .command()
+            .subtitle(t("Traducir", "Translate"))
+            .primary_label(if instant {
+                t("Traducir", "Translate")
+            } else {
+                t("Abrir", "Open")
+            })
+            .primary_style(ActionStyle::new(if instant { "run" } else { "app" }, 0)),
+        c,
     ))
 }
 
@@ -1074,33 +1270,52 @@ pub fn parse(input: &str) -> (String, Option<&'static str>) {
 fn row(
     n: usize,
     title: &str,
-    t: &Translation,
+    tr: &Translation,
     original: &str,
     paste_first: bool,
     accessory: String,
 ) -> ResultItem {
     let (copy, paste) = (Action::Copy(title.to_string()), Action::Paste(title.to_string()));
-    let (main, other, other_label) = if paste_first {
-        (paste, copy, "Copiar traducción")
+    let copy_label = t("Copiar traducción", "Copy Translation");
+    let paste_label = t("Pegar traducción", "Paste Translation");
+    let (main, main_label, other, other_label) = if paste_first {
+        (paste, paste_label, copy, copy_label)
     } else {
-        (copy, paste, "Pegar traducción")
+        (copy, copy_label, paste, paste_label)
     };
+    let clip = ActionStyle::new("clipboard", 1);
     ResultItem::new(format!("translate:row:{n}"), title, main)
-        .primary_label(if paste_first { "Pegar traducción" } else { "Copiar traducción" })
+        .primary_label(main_label)
+        .primary_style(clip)
         .icon(Icon::Builtin("none"))
         .kind("")
         .accessory(accessory)
         .no_usage()
         .score(score::TOP - n as u32)
-        .extra(other_label, other)
-        .extra_key("Ver texto completo", Action::Custom(FULL + n as u32), "Ctrl+F")
-        .extra_key("Escuchar", Action::Custom(SPEAK + n as u32), "Ctrl+T")
-        .extra_key(
-            "Abrir en Google Traductor",
-            Action::Open(google_url(original, &t.from, &t.to)),
-            "Alt+Enter",
+        .extra_styled(other_label, other, clip)
+        .extra_key_styled(
+            t("Ver texto completo", "View Full Text"),
+            Action::Custom(FULL + n as u32),
+            "Ctrl+F",
+            ActionStyle::new("info", 1),
         )
-        .extra("Copiar el original", Action::Copy(original.to_string()))
+        .extra_key_styled(
+            t("Escuchar", "Listen"),
+            Action::Custom(SPEAK + n as u32),
+            "Ctrl+T",
+            ActionStyle::new("volume", 1),
+        )
+        .extra_key_styled(
+            t("Abrir en Google Traductor", "Open in Google Translate"),
+            Action::Open(google_url(original, &tr.from, &tr.to)),
+            "Alt+Enter",
+            ActionStyle::new("web", 2),
+        )
+        .extra_styled(
+            t("Copiar el original", "Copy Original"),
+            Action::Copy(original.to_string()),
+            clip,
+        )
 }
 
 impl TranslateProvider {
@@ -1157,9 +1372,15 @@ impl TranslateProvider {
         control.want(&text, need);
         self.show_rows(rows, options.paste_first, true, out);
         if let Some(e) = failed {
-            out.push(info(e, "Revisa la conexión y vuelve a escribir"));
+            out.push(info(
+                e,
+                t(
+                    "Revisa la conexión y vuelve a escribir",
+                    "Check your connection and try typing again",
+                ),
+            ));
         } else if waiting && out.is_empty() {
-            out.push(info("Traduciendo…", text));
+            out.push(info(t("Traduciendo…", "Translating…"), text));
         }
     }
 
@@ -1189,9 +1410,15 @@ impl TranslateProvider {
         control.want(&text, need);
         self.show_rows(rows, options.paste_first, false, out);
         if let Some(e) = failed {
-            out.push(info(e, "Revisa la conexión y vuelve a escribir"));
+            out.push(info(
+                e,
+                t(
+                    "Revisa la conexión y vuelve a escribir",
+                    "Check your connection and try typing again",
+                ),
+            ));
         } else if waiting && out.is_empty() {
-            out.push(info("Traduciendo…", text));
+            out.push(info(t("Traduciendo…", "Translating…"), text));
         }
     }
 
@@ -1206,17 +1433,20 @@ impl TranslateProvider {
     ) {
         self.shown.clear();
         self.originals.clear();
-        for (title, t, original) in rows {
-            let accessory = if pair { t.languages() } else { language_name(&t.to) };
+        for (title, tr, original) in rows {
+            let accessory = if pair { tr.languages() } else { language_name(&tr.to) };
             let n = self.shown.len();
-            self.shown.push((title.clone(), t.to.clone()));
+            self.shown.push((title.clone(), tr.to.clone()));
             self.originals.push(original.clone());
-            out.push(row(n, &title, &t, &original, paste_first, accessory.clone()));
-            if let Some(p) = &t.pronunciation {
+            out.push(row(n, &title, &tr, &original, paste_first, accessory.clone()));
+            if let Some(p) = &tr.pronunciation {
                 let n = self.shown.len();
-                self.shown.push((p.clone(), t.to.clone()));
+                self.shown.push((p.clone(), tr.to.clone()));
                 self.originals.push(original.clone());
-                out.push(row(n, p, &t, &original, paste_first, accessory).subtitle("Pronunciación"));
+                out.push(
+                    row(n, p, &tr, &original, paste_first, accessory)
+                        .subtitle(t("Pronunciación", "Pronunciation")),
+                );
             }
         }
         // Cambiar de conjunto, como en Raycast (Ctrl+Shift+↑/↓).
@@ -1224,8 +1454,18 @@ impl TranslateProvider {
             for item in out.iter_mut().filter(|i| i.key.starts_with("translate:row:")) {
                 let taken = std::mem::replace(item, ResultItem::new("", "", Action::Custom(NOTHING)));
                 *item = taken
-                    .extra_key("Conjunto de idiomas anterior", Action::Custom(PREV_SET), "Ctrl+Shift+Up")
-                    .extra_key("Conjunto de idiomas siguiente", Action::Custom(NEXT_SET), "Ctrl+Shift+Down");
+                    .extra_key_styled(
+                        t("Conjunto de idiomas anterior", "Previous Language Set"),
+                        Action::Custom(PREV_SET),
+                        "Ctrl+Shift+Up",
+                        ActionStyle::new("previous", 12),
+                    )
+                    .extra_key_styled(
+                        t("Conjunto de idiomas siguiente", "Next Language Set"),
+                        Action::Custom(NEXT_SET),
+                        "Ctrl+Shift+Down",
+                        ActionStyle::new("next", 12),
+                    );
             }
         }
     }
@@ -1248,40 +1488,88 @@ impl TranslateProvider {
             _ => None,
         };
         let title = done.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+        let clip = ActionStyle::new("clipboard", 1);
         let mut item = match &done {
-            Some(t) => {
-                self.shown.push((t.text.clone(), t.to.clone()));
-                let (copy, paste) = (Action::Copy(t.text.clone()), Action::Paste(t.text.clone()));
+            Some(tr) => {
+                self.shown.push((tr.text.clone(), tr.to.clone()));
+                let (copy, paste) = (
+                    Action::Copy(tr.text.clone()),
+                    Action::Paste(tr.text.clone()),
+                );
+                let copy_label = t("Copiar traducción", "Copy Translation");
+                let paste_label = t("Pegar traducción", "Paste Translation");
                 let (main, label, other, other_label) = match options.paste_first {
-                    true => (paste, "Pegar traducción", copy, "Copiar traducción"),
-                    false => (copy, "Copiar traducción", paste, "Pegar traducción"),
+                    true => (paste, paste_label, copy, copy_label),
+                    false => (copy, copy_label, paste, paste_label),
                 };
                 let mut item = ResultItem::new("translate:form", title.clone(), main)
                     .primary_label(label)
-                    .extra(other_label, other)
-                    .extra_key("Copiar el texto", Action::Copy(text.clone()), "Ctrl+Shift+C");
-                if let Some(p) = &t.pronunciation {
-                    item = item.extra_key("Copiar la pronunciación", Action::Copy(p.clone()), "Ctrl+Shift+P");
+                    .primary_style(clip)
+                    .extra_styled(other_label, other, clip)
+                    .extra_key_styled(
+                        t("Copiar el texto", "Copy Text"),
+                        Action::Copy(text.clone()),
+                        "Ctrl+Shift+C",
+                        clip,
+                    );
+                if let Some(p) = &tr.pronunciation {
+                    item = item.extra_key_styled(
+                        t("Copiar la pronunciación", "Copy Pronunciation"),
+                        Action::Copy(p.clone()),
+                        "Ctrl+Shift+P",
+                        clip,
+                    );
                 }
-                item.extra_key("Escuchar", Action::Custom(SPEAK), "Ctrl+T")
+                item.extra_key_styled(
+                    t("Escuchar", "Listen"),
+                    Action::Custom(SPEAK),
+                    "Ctrl+T",
+                    ActionStyle::new("volume", 1),
+                )
             }
             None => ResultItem::new("translate:form", "", Action::Custom(NOTHING))
-                .primary_label(if text.is_empty() { "Escribe el texto" } else { "Traduciendo…" })
-                .extra_key("Copiar el texto", Action::Copy(text.clone()), "Ctrl+Shift+C"),
+                .primary_label(if text.is_empty() {
+                    t("Escribe el texto", "Enter text")
+                } else {
+                    t("Traduciendo…", "Translating…")
+                })
+                .extra_key_styled(
+                    t("Copiar el texto", "Copy Text"),
+                    Action::Copy(text.clone()),
+                    "Ctrl+Shift+C",
+                    clip,
+                ),
         };
-        let swap = format!("{} ⇄ {}", form.from_label().replace(" (detectado)", ""), form.to_label());
+        let swap_from = language_name(form.detected.as_deref().unwrap_or(&form.from));
+        let swap = format!("{swap_from} ⇄ {}", form.to_label());
         item = item
-            .extra_key(
-                "Abrir en Google Traductor",
+            .extra_key_styled(
+                t("Abrir en Google Traductor", "Open in Google Translate"),
                 Action::Open(google_url(&text, &form.from, &form.to)),
                 "Alt+Enter",
+                ActionStyle::new("web", 2),
             )
-            .extra_key(swap, Action::Custom(SWAP), "Ctrl+Shift+S")
-            .extra_key("Cambiar el idioma de origen", Action::Custom(PICK_FROM), "Ctrl+Shift+F")
-            .extra_key("Cambiar el idioma de destino", Action::Custom(PICK_TO), "Ctrl+Shift+T");
+            .extra_key_styled(
+                swap,
+                Action::Custom(SWAP),
+                "Ctrl+Shift+S",
+                ActionStyle::new("switch", 1),
+            )
+            .extra_key_styled(
+                t("Cambiar el idioma de origen", "Change Source Language"),
+                Action::Custom(PICK_FROM),
+                "Ctrl+Shift+F",
+                ActionStyle::new("switch", 1),
+            )
+            .extra_key_styled(
+                t("Cambiar el idioma de destino", "Change Target Language"),
+                Action::Custom(PICK_TO),
+                "Ctrl+Shift+T",
+                ActionStyle::new("switch", 1),
+            );
         out.push(
             item.icon(Icon::Builtin("translate"))
-                .kind("Traducción")
+                .kind(t("Traducción", "Translation"))
                 .no_usage()
                 .score(score::TOP),
         );
@@ -1300,9 +1588,10 @@ impl Provider for TranslateProvider {
     fn query(&mut self, query: &mut Query, out: &mut Vec<ResultItem>) {
         let Some((view, input)) = view_of(query.raw) else {
             if !query.text.is_empty() {
-                for &(key, ..) in COMMANDS {
-                    if let Some((item, words)) = command(key)
-                        && let Some(s) = query.fuzzy.best_score([item.title.as_str(), words])
+                for c in COMMANDS {
+                    if let Some((item, cmd)) = command(c.key)
+                        && let Some(s) =
+                            query.fuzzy.best_score([cmd.title_es, cmd.title_en, cmd.words])
                     {
                         out.push(item.score(score::FUZZY_BASE + s));
                     }
@@ -1320,8 +1609,8 @@ impl Provider for TranslateProvider {
     }
 
     fn commands(&mut self, out: &mut Vec<ResultItem>) {
-        for &(key, ..) in COMMANDS {
-            if let Some((item, _)) = command(key) {
+        for c in COMMANDS {
+            if let Some((item, _)) = command(c.key) {
                 out.push(item);
             }
         }
@@ -1425,29 +1714,55 @@ mod tests {
 
     #[test]
     fn idiomas_por_codigo_o_nombre() {
+        use vermar_core::Lang;
         assert_eq!(resolve_language("FR"), Some("fr"));
         assert_eq!(resolve_language("francés"), Some("fr"));
+        assert_eq!(resolve_language("French"), Some("fr"));
+        assert_eq!(resolve_language("German"), Some("de"));
         assert_eq!(resolve_language("Castellano"), Some("es"));
         assert_eq!(resolve_language("zh"), Some("zh-CN"));
         assert_eq!(resolve_language("klingon"), None);
-        assert_eq!(language_name("en"), "Inglés");
-        assert_eq!(language_name(AUTO), "Detectar idioma");
         assert!(same_language("pt", "pt-BR"));
         assert!(!same_language("pt", "es"));
-        // Todos tienen nombre y están en orden alfabético.
-        let names: Vec<String> = LANGUAGES.iter().map(|(_, n)| fold(n)).collect();
-        let mut sorted = names.clone();
-        sorted.sort();
-        assert_eq!(names, sorted);
+
+        i18n::with_lang(Lang::Es, || {
+            assert_eq!(language_name("en"), "Inglés");
+            assert_eq!(language_name(AUTO), "Detectar idioma");
+        });
+        i18n::with_lang(Lang::En, || {
+            assert_eq!(language_name("en"), "English");
+            assert_eq!(language_name("es"), "Spanish");
+            assert_eq!(language_name(AUTO), "Detect language");
+        });
+
+        // Ambas tablas tienen exactamente los mismos códigos y están ordenadas alfabéticamente.
+        let mut codes_es: Vec<&str> = LANGUAGES_ES.iter().map(|(c, _)| *c).collect();
+        let mut codes_en: Vec<&str> = LANGUAGES_EN.iter().map(|(c, _)| *c).collect();
+        codes_es.sort();
+        codes_en.sort();
+        assert_eq!(codes_es, codes_en);
+        for table in [LANGUAGES_ES, LANGUAGES_EN] {
+            let names: Vec<String> = table.iter().map(|(_, n)| i18n::fold(n)).collect();
+            let mut sorted = names.clone();
+            sorted.sort();
+            assert_eq!(names, sorted);
+        }
     }
 
     #[test]
     fn conjuntos_en_la_configuracion() {
+        use vermar_core::Lang;
         let set = LangSet::from_config("auto>en,es").unwrap();
         assert_eq!(set.to, ["en", "es"]);
         assert_eq!(set.to_config(), "auto>en,es");
-        assert_eq!(set.label(), "Detectar idioma → Inglés, Español");
+        i18n::with_lang(Lang::Es, || {
+            assert_eq!(set.label(), "Detectar idioma → Inglés, Español");
+        });
+        i18n::with_lang(Lang::En, || {
+            assert_eq!(set.label(), "Detect language → English, Spanish");
+        });
         assert_eq!(LangSet::from_config("es>francés").unwrap().to, ["fr"]);
+        assert_eq!(LangSet::from_config("es>French").unwrap().to, ["fr"]);
         assert_eq!(LangSet::from_config("es>xx"), None);
         assert_eq!(LangSet::from_config("es>"), None);
         let options = Options::default();
@@ -1490,11 +1805,13 @@ mod tests {
     fn vistas_y_prefijos() {
         assert_eq!(view_of("tr hola"), Some((View::Translate, "hola")));
         assert_eq!(view_of("traducir hola"), Some((View::Translate, "hola")));
+        assert_eq!(view_of("translate hello"), Some((View::Translate, "hello")));
         assert_eq!(view_of("trrapida hola"), Some((View::Quick, "hola")));
         assert_eq!(view_of("trform "), Some((View::Form, "")));
         assert_eq!(view_of("tren"), None);
         let p = TranslateProvider::new();
         assert!(p.claims("tr hola"));
+        assert!(p.claims("translate hello"));
         assert!(!p.claims("tr"));
         assert!(google_url("¿qué?", AUTO, "en").contains("text=%C2%BFqu%C3%A9%3F"));
     }

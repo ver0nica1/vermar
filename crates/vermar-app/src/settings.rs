@@ -14,7 +14,7 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString,
     VecModel,
 };
-use vermar_core::Icon;
+use vermar_core::{Icon, i18n, t};
 
 use crate::config::{self, DEFAULT_HOTKEY, Theme, UiSize};
 use crate::icons::{IconCache, shell_key};
@@ -161,136 +161,222 @@ pub fn icon_ready(key: &str) {
 fn page_of_key(key: &str) -> (i32, String) {
     match key {
         "general" => (0, "General".into()),
-        "shortcuts" => (1, "Atajos y comandos".into()),
-        "about" => (ABOUT_PAGE, "Acerca de".into()),
+        "shortcuts" => (1, t("Atajos y comandos", "Shortcuts & Commands").into()),
+        "about" => (ABOUT_PAGE, t("Acerca de", "About").into()),
         id => (
             crate::tools::page_of(id),
             crate::tools::TOOLS
                 .iter()
                 .find(|t| t.id == id)
-                .map_or("", |t| t.name)
+                .map_or("", crate::tools::Tool::title)
                 .to_string(),
         ),
     }
 }
 
-/// Lo que encuentra el buscador: (título, palabras clave, página: "general",
-/// "shortcuts", "about" o el id de una herramienta).
-const ENTRIES: &[(&str, &str, &str)] = &[
+/// Lo que encuentra el buscador: (título ES, título EN, palabras clave ES/EN,
+/// página: "general", "shortcuts", "about" o el id de una herramienta).
+const ENTRIES: &[(&str, &str, &str, &str)] = &[
     (
         "Abrir al iniciar sesión",
-        "inicio arranque windows login startup automatico",
+        "Launch at login",
+        "inicio arranque windows login startup automatico autostart boot",
         "general",
     ),
     (
         "Mostrar ícono en la bandeja",
-        "tray bandeja icono reloj notificaciones",
+        "Show tray icon",
+        "tray bandeja icono reloj notificaciones notification taskbar",
+        "general",
+    ),
+    (
+        "Idioma",
+        "Language",
+        "idioma language español english spanish sistema system locale",
         "general",
     ),
     (
         "Atajo global",
-        "hotkey teclas combinacion abrir alt espacio",
+        "Global hotkey",
+        "atajo vermar hotkey shortcut teclas combinacion abrir alt espacio space win windows",
         "general",
     ),
     (
-        "Seguir el tema del sistema",
-        "tema apariencia sistema windows",
+        "Seguir apariencia del sistema",
+        "Follow system appearance",
+        "tema apariencia sistema windows theme appearance follow system auto",
         "general",
     ),
     (
         "Tema claro u oscuro",
-        "tema oscuro claro dark light apariencia",
+        "Light or dark theme",
+        "tema oscuro claro dark light modo mode apariencia appearance",
         "general",
     ),
     (
         "Tamaño de la interfaz",
-        "tamaño grande pequeño mediano zoom escala letra",
+        "Interface size",
+        "tamaño grande pequeño mediano zoom escala letra ui size font scale small medium large",
+        "general",
+    ),
+    (
+        "Modo de ventana",
+        "Window mode",
+        "ventana compacto expandido barra buscador window mode compact expanded launcher",
         "general",
     ),
     (
         "Ocultar aplicaciones",
-        "apps ocultar esconder quitar",
+        "Hide applications",
+        "apps ocultar esconder quitar hide applications",
         "apps",
     ),
     (
         "Alias de aplicaciones",
-        "alias apodo nombre corto apps",
+        "Application aliases",
+        "alias apodo nombre corto apps applications nickname",
         "apps",
     ),
-    ("Atajo por aplicación", "atajo hotkey apps teclas", "apps"),
+    (
+        "Atajo por aplicación",
+        "Per-app hotkey",
+        "atajo hotkey shortcut apps teclas applications",
+        "apps",
+    ),
     (
         "Carpetas de apps portables",
-        "portable exe carpetas apps",
+        "Portable app folders",
+        "portable exe carpetas apps folders",
         "apps",
     ),
     (
         "Reescanear aplicaciones",
-        "reescanear actualizar apps nuevas",
+        "Rescan applications",
+        "reescanear actualizar apps nuevas rescan refresh scan",
         "apps",
     ),
     (
         "Carpetas indexadas",
-        "archivos carpetas indice buscar",
+        "Indexed folders",
+        "archivos carpetas indice buscar files folders index search",
         "files",
     ),
     (
         "Patrones a ignorar",
-        "ignorar node_modules target excluir",
+        "Ignored folders",
+        "ignorar node_modules target excluir patrones ignore exclude folders",
         "files",
     ),
     (
         "Reconstruir el índice",
-        "indice reconstruir archivos estado",
+        "Rebuild index",
+        "indice reconstruir archivos estado rebuild index files status",
         "files",
     ),
     (
+        "Espacio entre ventanas",
+        "Gap between windows",
+        "ventanas espacio gap tile snap layout windows",
+        "windows",
+    ),
+    (
+        "Margen de la pantalla",
+        "Screen margin",
+        "ventanas margen borde pantalla screen margin gap windows",
+        "windows",
+    ),
+    (
+        "Cambiar al repetir",
+        "Cycle on repeat",
+        "ventanas repetir mitad tercio cycle repeat half third windows",
+        "windows",
+    ),
+    (
+        "Formato de color al copiar",
+        "Color copy format",
+        "colores formato hex rgb hsl oklch lch p3 copiar picker color copy format",
+        "colors",
+    ),
+    (
+        "Acción principal de colores",
+        "Colors primary action",
+        "colores copiar pegar enter organizar extraer color copy paste primary action",
+        "colors",
+    ),
+    (
+        "Decir el nombre del color al elegir",
+        "Show color name when picking",
+        "colores nombre elegir gotero aviso color name pick picker toast",
+        "colors",
+    ),
+    (
+        "Nombres de colores por grupo",
+        "Color names per group",
+        "colores nombres grupo lista color names per group",
+        "colors",
+    ),
+    (
         "Activar o desactivar comandos",
-        "comandos desactivar sistema",
+        "Enable or disable commands",
+        "comandos desactivar sistema commands enable disable toggle",
         "shortcuts",
     ),
     (
         "Alias y atajos de comandos",
-        "alias atajo comandos scripts",
+        "Command aliases and hotkeys",
+        "alias atajo comandos scripts shortcuts hotkeys commands",
         "shortcuts",
     ),
     (
         "Carpeta de scripts",
-        "scripts carpeta ps1 bat python",
+        "Scripts folder",
+        "scripts carpeta ps1 bat python folder",
         "scripts",
     ),
     (
         "Idiomas para traducir",
-        "traducir idioma principal secundario copiar pegar",
+        "Translation languages",
+        "traducir idioma principal secundario copiar pegar translate primary secondary language copy paste",
         "translate",
     ),
     (
         "Traducción rápida",
-        "traducir rapida idiomas lista",
+        "Quick Translate",
+        "traducir rapida idiomas lista quick translate languages list",
         "translate",
     ),
     (
         "Elementos del historial",
-        "portapapeles historial cantidad",
+        "Clipboard history limit",
+        "portapapeles historial cantidad limite clipboard history items limit max",
         "clipboard",
     ),
     (
         "Apps a ignorar en el portapapeles",
-        "contraseñas keepass bitwarden ignorar",
+        "Ignored clipboard apps",
+        "contraseñas keepass bitwarden ignorar portapapeles passwords ignore clipboard apps",
         "clipboard",
     ),
     (
         "Snippets",
-        "snippets textos plantillas crear editar",
+        "Snippets",
+        "snippets textos plantillas crear editar text templates expand",
         "snippets",
     ),
     (
         "Conectar Spotify",
-        "spotify playlist api client id oauth conectar cuenta musica",
+        "Connect Spotify",
+        "spotify playlist api client id oauth conectar cuenta musica connect account music",
         "spotify",
     ),
-    ("Versión", "version acerca", "about"),
-    ("Uso de memoria", "ram memoria", "about"),
-    ("Carpeta de configuración", "config toml carpeta", "about"),
+    ("Versión", "Version", "version acerca about", "about"),
+    ("Uso de memoria", "Memory usage", "ram memoria memory usage", "about"),
+    (
+        "Carpeta de configuración",
+        "Configuration folder",
+        "config toml carpeta configuration folder settings",
+        "about",
+    ),
 ];
 
 /// Cuántos comandos muestra como mucho el buscador.
@@ -302,14 +388,14 @@ struct Words(Vec<String>);
 
 impl Words {
     fn new(text: &str) -> Self {
-        Self(vermar_apps::sort_key(text).split_whitespace().map(str::to_string).collect())
+        Self(i18n::fold(text).split_whitespace().map(str::to_string).collect())
     }
 
     /// `None`: no coincide. Si no, menos es mejor: primero lo que empieza así,
     /// luego las palabras que empiezan así y al final lo que está en medio.
     fn rank(&self, title: &str, more: &str) -> Option<u8> {
-        let title = vermar_apps::sort_key(title);
-        let more = vermar_apps::sort_key(more);
+        let title = i18n::fold(title);
+        let more = i18n::fold(more);
         if !self.0.iter().all(|w| title.contains(w.as_str()) || more.contains(w.as_str())) {
             return None;
         }
@@ -336,28 +422,35 @@ fn search_hits(app: &crate::App, text: &str) -> Vec<SearchHit> {
     let shown = |t: &crate::tools::Tool| t.store.is_none() || crate::tools::is_active(&cfg, t.id);
     let mut pages: Vec<(u8, SearchHit)> = Vec::new();
     for tool in crate::tools::TOOLS.iter().filter(|t| shown(t)) {
-        if let Some(rank) = words.rank(tool.name, tool.store.as_ref().map_or("", |s| s.keywords)) {
+        let kw = tool.store.as_ref().map_or("", |s| s.keywords);
+        let more = format!("{} {} {} {kw}", tool.id, tool.name, tool.name_en);
+        if let Some(rank) = words.rank(tool.title(), &more) {
             pages.push((
                 rank,
                 SearchHit {
-                    title: tool.name.into(),
-                    section: "Herramienta".into(),
+                    title: tool.title().into(),
+                    section: t("Herramienta", "Tool").into(),
                     page: crate::tools::page_of(tool.id),
                     command: SharedString::new(),
                 },
             ));
         }
     }
-    for (title, more, key) in ENTRIES {
+    for (title_es, title_en, more, key) in ENTRIES {
         if crate::tools::TOOLS.iter().any(|t| t.id == *key && !shown(t)) {
             continue;
         }
-        if let Some(rank) = words.rank(title, more) {
+        let (title, other) = if i18n::is_en() {
+            (*title_en, *title_es)
+        } else {
+            (*title_es, *title_en)
+        };
+        if let Some(rank) = words.rank(title, &format!("{other} {more}")) {
             let (page, section) = page_of_key(key);
             pages.push((
                 rank,
                 SearchHit {
-                    title: (*title).into(),
+                    title: title.into(),
                     section: section.into(),
                     page,
                     command: SharedString::new(),
@@ -395,9 +488,21 @@ fn section_of(provider: &str, item: &vermar_core::ResultItem) -> String {
 /// El nombre de un resultado para un aviso: «Subir volumen» (Sistema).
 fn label_of(app: &crate::App, key: &str) -> String {
     match app.engine.borrow_mut().owner_of(key) {
-        Some((item, Some(tool))) => format!("«{}» ({tool})", item.title),
-        Some((item, None)) => format!("«{}»", item.title),
-        None => "un comando que ya no está".into(),
+        Some((item, Some(tool))) => {
+            if i18n::is_en() {
+                format!("“{}” ({tool})", item.title)
+            } else {
+                format!("«{}» ({tool})", item.title)
+            }
+        }
+        Some((item, None)) => {
+            if i18n::is_en() {
+                format!("“{}”", item.title)
+            } else {
+                format!("«{}»", item.title)
+            }
+        }
+        None => t("un comando que ya no está", "a removed command").into(),
     }
 }
 
@@ -428,7 +533,10 @@ fn show_refusal(window: &Settings, combo: &str, refusal: Refusal) {
     window.set_hotkey_modal_bounce(refusal == Refusal::Invalid);
     let (kind, text) = match refusal {
         Refusal::Invalid => (0, String::new()),
-        Refusal::Main => (2, "Este atajo ya lo usa".to_string()),
+        Refusal::Main => (
+            2,
+            t("Este atajo ya lo usa", "This hotkey is already used by").to_string(),
+        ),
         Refusal::Other(text) => (0, text),
         Refusal::Item(key) => {
             let app = APP.with(|a| a.borrow().clone());
@@ -446,11 +554,14 @@ fn show_refusal(window: &Settings, combo: &str, refusal: Refusal) {
                 })
             });
             window.set_hotkey_modal_owner(owner.unwrap_or_else(|| ItemSetting {
-                name: "Un comando que ya no está".into(),
+                name: t("Un comando que ya no está", "A removed command").into(),
                 glyph: "app".into(),
                 ..Default::default()
             }));
-            (1, "Este atajo ya lo usa".to_string())
+            (
+                1,
+                t("Este atajo ya lo usa", "This hotkey is already used by").to_string(),
+            )
         }
     };
     window.set_hotkey_modal_owner_kind(kind);
@@ -482,7 +593,17 @@ fn replace_hotkey(window: &Settings, key: &str, combo: &str) -> bool {
     // Los de Vermar están sueltos mientras se graba: si no está libre, es que
     // también lo tiene otra aplicación.
     if !hotkey::is_available(&h) {
-        show_refusal(window, combo, Refusal::Other("Este atajo también lo usa otra aplicación".into()));
+        show_refusal(
+            window,
+            combo,
+            Refusal::Other(
+                t(
+                    "Este atajo también lo usa otra aplicación",
+                    "This hotkey is also used by another application",
+                )
+                .into(),
+            ),
+        );
         return false;
     }
     let owners: Vec<String> = {
@@ -509,12 +630,20 @@ fn replace_hotkey(window: &Settings, key: &str, combo: &str) -> bool {
             window.set_hotkey_modal_keys(keys_model(combo));
             clear_refusal(window);
             if let Some(name) = name {
-                show_status(&format!("Atajo cambiado: {name} se quedó sin atajo"), false);
+                let msg = if i18n::is_en() {
+                    format!("Hotkey updated: {name} no longer has a hotkey")
+                } else {
+                    format!("Atajo cambiado: {name} se quedó sin atajo")
+                };
+                show_status(&msg, false);
             }
             true
         }
         Err(e) => {
-            show_status(&format!("No se pudo guardar: {e}"), true);
+            show_status(
+                &format!("{}: {e}", t("No se pudo guardar", "Could not save")),
+                true,
+            );
             false
         }
     }
@@ -662,6 +791,7 @@ pub fn open() {
     let Ok(window) = Settings::new() else {
         return;
     };
+    crate::i18n::apply!(window);
     if let Some(app) = APP.with(|a| a.borrow().clone()) {
         let model = Rc::new(ItemsModel::new(app.icons.clone()));
         window.set_apps(ModelRc::from(model.clone()));
@@ -676,7 +806,6 @@ pub fn open() {
         COMMANDS_FILTER.with(|f| f.borrow_mut().clear());
     }
     window.set_version(env!("CARGO_PKG_VERSION").into());
-    window.set_default_hotkey_label(DEFAULT_HOTKEY.replace('+', " + ").into());
     // Los colores que se ven ahora en el launcher (el tema activo).
     if let Some(app) = APP.with(|a| a.borrow().clone()) {
         theme::set_colors!(window, app.colors.get());
@@ -774,6 +903,22 @@ fn theme_tiles(themes: &[theme::ThemeDef], dark: bool, current: &str) -> ModelRc
     ModelRc::new(VecModel::from(tiles))
 }
 
+/// Actualiza el idioma en la ventana de ajustes si está abierta.
+pub fn set_lang() {
+    let Some(window) = WINDOW.with(|w| w.borrow().as_ref().map(|s| s.clone_strong())) else {
+        return;
+    };
+    crate::i18n::apply!(window);
+    refresh();
+    let search = window.get_search();
+    if !search.is_empty()
+        && let Some(app) = APP.with(|a| a.borrow().clone())
+    {
+        let hits = search_hits(&app, &search);
+        window.set_hits(ModelRc::new(VecModel::from(hits)));
+    }
+}
+
 /// Vuelve a llenar la ventana con la configuración actual (si está abierta).
 pub fn refresh() {
     let Some(window) = WINDOW.with(|w| w.borrow().as_ref().map(|s| s.clone_strong())) else {
@@ -788,11 +933,20 @@ pub fn refresh() {
             .unwrap_or_else(crate::autostart::cached_enabled),
     );
     window.set_tray_icon(cfg.tray_icon);
+    window.set_language(match cfg.language {
+        config::Language::System => 0,
+        config::Language::Es => 1,
+        config::Language::En => 2,
+    });
     // El atajo que de verdad está activo (no solo lo que dice el archivo).
     let active = app.main_hotkey.borrow().clone();
     window.set_hotkey_keys(keys_model(&active));
     window.set_hotkey_error(if active != cfg.hotkey {
-        "Atajo de prueba activo (VERMAR_HOTKEY); elegir otro lo reemplaza.".into()
+        t(
+            "Atajo de prueba activo (VERMAR_HOTKEY); elegir otro lo reemplaza.",
+            "Test hotkey active (VERMAR_HOTKEY); choosing another replaces it.",
+        )
+        .into()
     } else {
         SharedString::new()
     });
@@ -815,7 +969,7 @@ pub fn refresh() {
     window.set_themes_error(
         errors
             .first()
-            .map(|e| format!("No se pudo leer un tema: {e}"))
+            .map(|e| format!("{}: {e}", t("No se pudo leer un tema", "Could not read a theme")))
             .unwrap_or_default()
             .into(),
     );
@@ -852,7 +1006,6 @@ pub fn refresh() {
     refresh_tools(&window, &cfg);
     refresh_files(&window, &cfg);
     refresh_clipboard(&window, &cfg);
-    window.set_spotify_redirect_uri(vermar_media::REDIRECT_URI.into());
     if window.get_spotify_client_id().trim() != cfg.spotify.client_id.as_str() {
         window.set_spotify_client_id(cfg.spotify.client_id.as_str().into());
     }
@@ -886,11 +1039,8 @@ fn refresh_live(window: &Settings) {
         }
     }
     if let Some(bytes) = win::private_memory() {
-        window.set_memory(
-            format!("{:.1} MB", bytes as f64 / 1_048_576.0)
-                .replace('.', ",")
-                .into(),
-        );
+        let mb = i18n::format_decimal(bytes as f64 / 1_048_576.0, 1);
+        window.set_memory(format!("{mb} MB").into());
     }
     let Some(app) = APP.with(|a| a.borrow().clone()) else {
         return;
@@ -899,29 +1049,52 @@ fn refresh_live(window: &Settings) {
     window.set_files_building(status.building);
     window.set_files_summary(
         if status.building {
-            format!("Indexando… ({} elementos hasta ahora)", group(status.count))
+            let n = i18n::format_int(status.count as u64);
+            if i18n::is_en() {
+                format!("Indexing… ({n} items so far)")
+            } else {
+                format!("Indexando… ({n} elementos hasta ahora)")
+            }
         } else if !app.config.borrow().files.enabled {
-            "Desactivada".to_string()
+            t("Desactivada", "Disabled").to_string()
         } else {
-            let age = status
-                .age
-                .map(|d| match d.as_secs() / 60 {
-                    0 => "hace un momento".to_string(),
-                    m => format!("hace {m} min"),
-                })
-                .unwrap_or_else(|| "nunca".into());
-            format!(
-                "{} elementos indexados · actualizado {age}",
-                group(status.count)
-            )
+            let n = i18n::format_int(status.count as u64);
+            if i18n::is_en() {
+                let age = status
+                    .age
+                    .map(|d| match d.as_secs() / 60 {
+                        0 => "just now".to_string(),
+                        m => format!("{m} min ago"),
+                    })
+                    .unwrap_or_else(|| "never".into());
+                format!("{n} indexed items · updated {age}")
+            } else {
+                let age = status
+                    .age
+                    .map(|d| match d.as_secs() / 60 {
+                        0 => "hace un momento".to_string(),
+                        m => format!("hace {m} min"),
+                    })
+                    .unwrap_or_else(|| "nunca".into());
+                format!("{n} elementos indexados · actualizado {age}")
+            }
         }
         .into(),
     );
+    let clip_count = app.clipboard.count();
+    let clip_n = i18n::format_int(clip_count as u64);
     window.set_clip_summary(
-        format!(
-            "Escribe «cb» en el launcher. Hay {} elementos guardados.",
-            app.clipboard.count()
-        )
+        if i18n::is_en() {
+            if clip_count == 1 {
+                format!("Type “cb” in the launcher. {clip_n} saved item.")
+            } else {
+                format!("Type “cb” in the launcher. {clip_n} saved items.")
+            }
+        } else if clip_count == 1 {
+            format!("Escribe «cb» en el launcher. Hay {clip_n} elemento guardado.")
+        } else {
+            format!("Escribe «cb» en el launcher. Hay {clip_n} elementos guardados.")
+        }
         .into(),
     );
     refresh_spotify(window, &app);
@@ -945,19 +1118,6 @@ fn refresh_spotify(window: &Settings, app: &crate::App) {
             window.set_spotify_account(SharedString::new());
         }
     }
-}
-
-/// 27257 → "27.257".
-fn group(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push('.');
-        }
-        out.push(c);
-    }
-    out
 }
 
 fn strings(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
@@ -1018,7 +1178,7 @@ fn command_order(provider: &str, section: &str, title: &str) -> (String, String)
 fn title_order(title: &str) -> String {
     let mut out = String::new();
     let mut digits = String::new();
-    for c in vermar_apps::sort_key(title).chars().chain(['\0']) {
+    for c in i18n::fold(title).chars().chain(['\0']) {
         if c.is_ascii_digit() {
             digits.push(c);
             continue;
@@ -1107,15 +1267,27 @@ fn save_snippet(window: &Settings) {
     let text = window.get_snippet_text().to_string();
     let original = SNIPPET_ORIGINAL.with(|o| o.borrow().clone());
     let error = if key.is_empty() {
-        Some("Escribe la palabra que lo activa.")
+        Some(t(
+            "Escribe la palabra que lo activa.",
+            "Enter the keyword that triggers it.",
+        ))
     } else if key.contains(char::is_whitespace) {
-        Some("La palabra no puede tener espacios.")
+        Some(t(
+            "La palabra no puede tener espacios.",
+            "The keyword cannot contain spaces.",
+        ))
     } else if text.trim().is_empty() {
-        Some("Escribe el texto del snippet.")
+        Some(t(
+            "Escribe el texto del snippet.",
+            "Enter the snippet text.",
+        ))
     } else if key != original
         && current_config().is_some_and(|c| c.snippets.iter().any(|(k, _)| *k == key))
     {
-        Some("Ya hay un snippet con esa palabra.")
+        Some(t(
+            "Ya hay un snippet con esa palabra.",
+            "A snippet with that keyword already exists.",
+        ))
     } else {
         None
     };
@@ -1182,7 +1354,17 @@ fn refresh_apps(window: &Settings) {
     window.set_apps_loading(loading);
     window.set_apps_summary(
         if loading && total == 0 {
-            "Buscando apps…".to_string()
+            t("Buscando apps…", "Scanning apps…").to_string()
+        } else if i18n::is_en() {
+            let age = app
+                .apps
+                .age()
+                .map(|d| match d.as_secs() / 60 {
+                    0 => "just now".to_string(),
+                    m => format!("{m} min ago"),
+                })
+                .unwrap_or_default();
+            format!("{total} apps found ({hidden} hidden) · last scan {age}")
         } else {
             let age = app
                 .apps
@@ -1302,7 +1484,10 @@ fn keys_model(hotkey: &str) -> ModelRc<SharedString> {
 fn save(edit: impl FnOnce(&mut toml_edit::DocumentMut)) {
     match live::save(edit) {
         Ok(()) => show_status("", false),
-        Err(e) => show_status(&format!("No se pudo guardar: {e}"), true),
+        Err(e) => show_status(
+            &format!("{}: {e}", t("No se pudo guardar", "Could not save")),
+            true,
+        ),
     }
 }
 
@@ -1393,7 +1578,13 @@ fn check_main_hotkey(text: &str) -> Result<(), Refusal> {
     // El atajo actual cuenta como ocupado (lo tiene Vermar): está bien.
     let current = hotkey::Hotkey::parse(&app.main_hotkey.borrow()).ok();
     if current != Some(h) && !hotkey::is_available(&h) {
-        return Err(Refusal::Other("Este atajo ya lo usa otra aplicación".into()));
+        return Err(Refusal::Other(
+            t(
+                "Este atajo ya lo usa otra aplicación",
+                "This hotkey is already used by another application",
+            )
+            .into(),
+        ));
     }
     Ok(())
 }
@@ -1408,15 +1599,23 @@ fn set_hotkey(window: &Settings, text: String) -> bool {
         Err(e) => {
             let why = match e {
                 Refusal::Other(text) => text,
-                Refusal::Invalid => "Ese atajo no sirve".into(),
-                Refusal::Main => "Este atajo ya es el de Vermar".into(),
+                Refusal::Invalid => t("Ese atajo no sirve", "That hotkey isn't valid").into(),
+                Refusal::Main => t(
+                    "Este atajo ya es el de Vermar",
+                    "This hotkey is already used by Vermar",
+                )
+                .into(),
                 Refusal::Item(key) => {
                     let app = APP.with(|a| a.borrow().clone());
                     let name = app.map(|app| label_of(&app, &key)).unwrap_or_default();
-                    format!("{text} ya lo usa {name}")
+                    if i18n::is_en() {
+                        format!("{text} is already used by {name}")
+                    } else {
+                        format!("{text} ya lo usa {name}")
+                    }
                 }
             };
-            window.set_hotkey_error(format!("No se guardó. {why}.").into());
+            window.set_hotkey_error(format!("{}. {why}.", t("No se guardó", "Not saved")).into());
             false
         }
     }
@@ -1464,7 +1663,13 @@ fn check_item_hotkey(key: &str, text: &str) -> Result<(), Refusal> {
     // Mientras se graba, los atajos de Vermar están sueltos: si no está
     // libre, lo tiene otra aplicación.
     if !hotkey::is_available(&h) {
-        return Err(Refusal::Other("Este atajo ya lo usa otra aplicación".into()));
+        return Err(Refusal::Other(
+            t(
+                "Este atajo ya lo usa otra aplicación",
+                "This hotkey is already used by another application",
+            )
+            .into(),
+        ));
     }
     Ok(())
 }
@@ -1478,7 +1683,12 @@ fn check_alias(key: &str, alias: &str) -> Result<(), String> {
     let wanted = alias.to_lowercase();
     for (other, item) in &cfg.items {
         if other != key && item.alias.trim().to_lowercase() == wanted {
-            return Err(format!("El alias «{alias}» ya lo usa {}", label_of(&app, other)));
+            let owner = label_of(&app, other);
+            return Err(if i18n::is_en() {
+                format!("The alias “{alias}” is already used by {owner}")
+            } else {
+                format!("El alias «{alias}» ya lo usa {owner}")
+            });
         }
     }
     Ok(())
@@ -1660,7 +1870,10 @@ fn wire(window: &Settings) {
         let name = text.trim().trim_matches(['\\', '/']).to_string();
         if name.is_empty() || name.contains(['\\', '/', '*', '?']) {
             show_status(
-                "Escribe solo el nombre de la carpeta, sin rutas ni comodines.",
+                t(
+                    "Escribe solo el nombre de la carpeta, sin rutas ni comodines.",
+                    "Enter only the folder name, without paths or wildcards.",
+                ),
                 true,
             );
             return;
@@ -1716,7 +1929,10 @@ fn wire(window: &Settings) {
         if let Some(i) = CURRENT_TOOL.with(|c| c.get())
             && let Err(e) = crate::tools::set_active(i, on)
         {
-            show_status(&format!("No se pudo guardar: {e}"), true);
+            show_status(
+                &format!("{}: {e}", t("No se pudo guardar", "Could not save")),
+                true,
+            );
         }
     });
     let weak = window.as_weak();
@@ -1730,13 +1946,18 @@ fn wire(window: &Settings) {
             window.invoke_go(0);
         }
         if let Some(tool) = crate::tools::TOOLS.get(i) {
-            show_status(
-                &format!(
+            let msg = if i18n::is_en() {
+                format!(
+                    "{} was uninstalled. You can reinstall it from the Store.",
+                    tool.title()
+                )
+            } else {
+                format!(
                     "{} se desinstaló. Puedes volver a instalarla desde la Tienda.",
-                    tool.name
-                ),
-                false,
-            );
+                    tool.title()
+                )
+            };
+            show_status(&msg, false);
         }
     });
     window.on_tool_open_store(|| {
@@ -1761,7 +1982,13 @@ fn wire(window: &Settings) {
         let mut list = translate_options().quick_to;
         let code = language_code(i).to_string();
         if list.contains(&code) {
-            return show_status("Ese idioma ya está en la lista", false);
+            return show_status(
+                t(
+                    "Ese idioma ya está en la lista",
+                    "That language is already in the list",
+                ),
+                false,
+            );
         }
         list.push(code);
         save_quick(&list);
@@ -1782,7 +2009,10 @@ fn wire(window: &Settings) {
         let exe = text.trim().to_string();
         if exe.is_empty() || exe.contains(['\\', '/']) {
             show_status(
-                "Escribe solo el nombre del ejecutable, p. ej. KeePassXC.exe.",
+                t(
+                    "Escribe solo el nombre del ejecutable, p. ej. KeePassXC.exe.",
+                    "Enter only the executable name, e.g. KeePassXC.exe.",
+                ),
                 true,
             );
             return;
@@ -1992,6 +2222,14 @@ fn wire(window: &Settings) {
         let theme = if i == 1 { Theme::Dark } else { Theme::Light };
         save(|doc| config::set(doc, None, "theme", theme.as_str()));
     });
+    window.on_set_language(|i| {
+        let lang = match i {
+            1 => config::Language::Es,
+            2 => config::Language::En,
+            _ => config::Language::System,
+        };
+        save(|doc| config::set(doc, None, "language", lang.as_str()));
+    });
     window.on_pick_theme(|id, dark| {
         let key = if dark { "theme_dark" } else { "theme_light" };
         let follow = current_config().is_some_and(|c| c.theme == Theme::System);
@@ -2004,14 +2242,6 @@ fn wire(window: &Settings) {
                 config::set(doc, None, "theme", mode.as_str());
             }
         });
-    });
-    window.on_open_themes_folder(|| {
-        if let Some(dir) = config::config_dir().map(|d| d.join("themes")) {
-            let _ = std::fs::create_dir_all(&dir);
-            if let Err(e) = actions::open(&dir.to_string_lossy()) {
-                show_status(&e, true);
-            }
-        }
     });
     window.on_wm_set_gap(|i| {
         let px = WM_GAPS.get(i as usize).copied().unwrap_or(0) as i64;
@@ -2090,8 +2320,17 @@ fn wire(window: &Settings) {
     });
     window.on_spotify_copy_redirect(|| {
         match vermar_clipboard::set_text(vermar_media::REDIRECT_URI) {
-            Ok(()) => show_status("Dirección copiada: pégala en «Redirect URIs»", false),
-            Err(e) => show_status(&format!("No se pudo copiar: {e}"), true),
+            Ok(()) => show_status(
+                t(
+                    "Dirección copiada: pégala en «Redirect URIs»",
+                    "URI copied: paste it in “Redirect URIs”",
+                ),
+                false,
+            ),
+            Err(e) => show_status(
+                &format!("{}: {e}", t("No se pudo copiar", "Could not copy")),
+                true,
+            ),
         }
     });
     let weak = window.as_weak();
@@ -2102,7 +2341,13 @@ fn wire(window: &Settings) {
             show_status(&e, true);
             return;
         }
-        show_status("Dirección copiada. Crea la app y copia su Client ID", false);
+        show_status(
+            t(
+                "Dirección copiada. Crea la app y copia su Client ID",
+                "URI copied. Create the app and copy its Client ID",
+            ),
+            false,
+        );
         watch_spotify_client_id(weak.clone());
     });
     let weak = window.as_weak();
@@ -2122,7 +2367,12 @@ fn wire(window: &Settings) {
                 refresh();
                 match result {
                     Ok(account) => {
-                        show_status(&format!("Spotify conectado como {account}"), false);
+                        let msg = if i18n::is_en() {
+                            format!("Connected to Spotify as {account}")
+                        } else {
+                            format!("Spotify conectado como {account}")
+                        };
+                        show_status(&msg, false);
                     }
                     Err(e) => show_status(&e, true),
                 }
@@ -2131,10 +2381,19 @@ fn wire(window: &Settings) {
             Ok(auth_url) => {
                 refresh_spotify(&window, &app);
                 if let Err(e) = actions::open(&auth_url) {
-                    show_status(&format!("No se pudo abrir el navegador: {e}"), true);
+                    show_status(
+                        &format!(
+                            "{}: {e}",
+                            t("No se pudo abrir el navegador", "Could not open browser")
+                        ),
+                        true,
+                    );
                 } else {
                     show_status(
-                        "Autoriza Vermar en tu navegador para completar la conexión",
+                        t(
+                            "Autoriza Vermar en tu navegador para completar la conexión",
+                            "Authorize Vermar in your browser to finish connecting",
+                        ),
                         false,
                     );
                 }
@@ -2151,7 +2410,7 @@ fn wire(window: &Settings) {
         if let Some(window) = weak.upgrade() {
             refresh_spotify(&window, &app);
         }
-        show_status("Spotify desconectado", false);
+        show_status(t("Spotify desconectado", "Spotify disconnected"), false);
     });
 }
 
@@ -2209,7 +2468,7 @@ fn refresh_tools(window: &Settings, cfg: &config::Config) {
         .iter()
         .map(|t| crate::ToolNav {
             id: t.id.into(),
-            name: t.name.into(),
+            name: t.title().into(),
             glyph: t.glyph.into(),
             installed: t.store.is_none() || is_active(cfg, t.id),
             active: is_active(cfg, t.id),
@@ -2220,8 +2479,8 @@ fn refresh_tools(window: &Settings, cfg: &config::Config) {
         return;
     };
     window.set_tool(crate::ToolPage {
-        name: tool.name.into(),
-        description: tool.description.into(),
+        name: tool.title().into(),
+        description: tool.desc().into(),
         glyph: tool.glyph.into(),
         active: is_active(cfg, tool.id),
         core: tool.core,
@@ -2355,6 +2614,32 @@ mod tests {
         assert_eq!(keys("Alt+|"), ["Alt", "|"]);
         assert_eq!(keys("Ctrl++"), ["Ctrl", "+"]);
         assert!(keys("").is_empty());
+    }
+
+    #[test]
+    fn traduce_secciones_y_busca_entradas_en_ambos_idiomas() {
+        i18n::with_lang(vermar_core::Lang::Es, || {
+            assert_eq!(page_of_key("shortcuts").1, "Atajos y comandos");
+            assert_eq!(page_of_key("about").1, "Acerca de");
+        });
+        i18n::with_lang(vermar_core::Lang::En, || {
+            assert_eq!(page_of_key("shortcuts").1, "Shortcuts & Commands");
+            assert_eq!(page_of_key("about").1, "About");
+        });
+        let matches = |query: &str, page: &str| {
+            let words = Words::new(query);
+            ENTRIES.iter().any(|(es, en, more, key)| {
+                *key == page && words.rank(es, &format!("{en} {more}")).is_some()
+            })
+        };
+        assert!(matches("idioma", "general"));
+        assert!(matches("language", "general"));
+        assert!(matches("window mode", "general"));
+        assert!(matches("modo de ventana", "general"));
+        assert!(matches("gap", "windows"));
+        assert!(matches("margen", "windows"));
+        assert!(matches("copy format", "colors"));
+        assert!(matches("formato al copiar", "colors"));
     }
 }
 

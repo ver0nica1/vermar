@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use vermar_core::{Action, Icon, Outcome, Provider, Query, ResultItem, score};
+use vermar_core::{Action, Icon, Outcome, Provider, Query, ResultItem, i18n, score, t};
 
 use layout::{Gaps, Rect, Region};
 use window::{Screen, Window};
@@ -490,11 +490,18 @@ impl WindowsProvider {
     }
 
     fn item(&self, i: usize) -> ResultItem {
-        let (id, title, english, _) = COMMANDS[i];
+        let (id, title_es, title_en, _) = COMMANDS[i];
+        let (title, alt) = if i18n::is_en() {
+            (title_en, title_es)
+        } else {
+            (title_es, title_en)
+        };
         ResultItem::new(format!("wm:{id}"), title, Action::Custom(i as u32))
-            .subtitle(english)
-            .kind("Ventana")
-            .primary_label("Acomodar")
+            .alt_title(alt)
+            .subtitle(alt)
+            .kind(t("Ventana", "Window"))
+            .primary_label(t("Acomodar", "Arrange"))
+            .primary_icon("layout")
             .icon(Icon::Image(format!("wm:{id}")))
     }
 }
@@ -517,7 +524,8 @@ impl Provider for WindowsProvider {
     }
 
     fn commands(&mut self, out: &mut Vec<ResultItem>) {
-        out.extend((0..COMMANDS.len()).map(|i| self.item(i)));
+        let subtitle = t("Ventanas", "Window Management");
+        out.extend((0..COMMANDS.len()).map(|i| self.item(i).subtitle(subtitle)));
     }
 
     fn resolve(&mut self, key: &str) -> Option<ResultItem> {
@@ -544,12 +552,19 @@ impl Provider for WindowsProvider {
         let target = Window::foreground()
             .or(self.target)
             .filter(|w| w.is_movable())
-            .ok_or("no hay ninguna ventana para acomodar")?;
+            .ok_or_else(|| {
+                t(
+                    "no hay ninguna ventana para acomodar",
+                    "there is no window to arrange",
+                )
+                .to_string()
+            })?;
         if !target.allows_changes() {
-            return Err(
-                "esa ventana es de una app abierta como administrador; Windows no deja moverla"
-                    .into(),
-            );
+            return Err(t(
+                "esa ventana es de una app abierta como administrador; Windows no deja moverla",
+                "that window belongs to an app running as administrator; Windows does not allow moving it",
+            )
+            .into());
         }
         std::thread::Builder::new()
             .name("ventanas".into())
@@ -605,5 +620,56 @@ mod tests {
         let mut p = WindowsProvider::new(None);
         assert!(p.resolve("wm:left-half").is_some());
         assert!(p.resolve("app:algo").is_none());
+    }
+
+    #[test]
+    fn items_y_comandos_bilingues() {
+        use vermar_core::{ActionStyle, Fuzzy, Lang};
+
+        let mut p = WindowsProvider::new(None);
+
+        i18n::with_lang(Lang::Es, || {
+            let item = p.item(0);
+            assert_eq!(item.title, "Mitad izquierda");
+            assert_eq!(item.alt_title.as_deref(), Some("Left Half"));
+            assert_eq!(item.subtitle, "Left Half");
+            assert_eq!(item.kind, "Ventana");
+            assert_eq!(item.primary_label, Some("Acomodar"));
+            assert_eq!(item.primary_style, ActionStyle::icon("layout"));
+
+            let mut cmds = Vec::new();
+            p.commands(&mut cmds);
+            assert_eq!(cmds[0].title, "Mitad izquierda");
+            assert_eq!(cmds[0].subtitle, "Ventanas");
+        });
+
+        i18n::with_lang(Lang::En, || {
+            let item = p.item(0);
+            assert_eq!(item.title, "Left Half");
+            assert_eq!(item.alt_title.as_deref(), Some("Mitad izquierda"));
+            assert_eq!(item.subtitle, "Mitad izquierda");
+            assert_eq!(item.kind, "Window");
+            assert_eq!(item.primary_label, Some("Arrange"));
+            assert_eq!(item.primary_style, ActionStyle::icon("layout"));
+
+            let mut cmds = Vec::new();
+            p.commands(&mut cmds);
+            assert_eq!(cmds[0].title, "Left Half");
+            assert_eq!(cmds[0].subtitle, "Window Management");
+
+            let mut fuzzy = Fuzzy::new();
+            fuzzy.set_query("mitad izquierda");
+            let mut q = Query {
+                text: "mitad izquierda",
+                raw: "mitad izquierda",
+                fuzzy: &mut fuzzy,
+            };
+            let mut out = Vec::new();
+            p.query(&mut q, &mut out);
+            assert!(
+                out.iter()
+                    .any(|r| r.title == "Left Half" && r.subtitle == "Mitad izquierda")
+            );
+        });
     }
 }

@@ -20,7 +20,9 @@ use std::collections::{HashMap, HashSet};
 use std::os::windows::process::CommandExt;
 use std::time::{Duration, Instant};
 
-use vermar_core::{Action, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix};
+use vermar_core::{
+    Action, ActionStyle, Icon, Outcome, Provider, Query, ResultItem, i18n, score, strip_prefix, t,
+};
 
 pub use sample::Proc;
 
@@ -187,15 +189,15 @@ fn stem(exe: &str) -> String {
         .to_string()
 }
 
-/// 1 288 490 188 → "1,2 GB"; 52 428 800 → "50 MB".
+/// 1 288 490 188 → "1,2 GB" (ES) / "1.2 GB" (EN); 52 428 800 → "50 MB".
 pub fn format_memory(bytes: u64) -> String {
     let mb = bytes as f64 / 1_048_576.0;
     if mb >= 1024.0 {
-        format!("{:.1} GB", mb / 1024.0).replace('.', ",")
+        format!("{} GB", i18n::format_decimal(mb / 1024.0, 1))
     } else if mb >= 10.0 {
         format!("{mb:.0} MB")
     } else {
-        format!("{mb:.1} MB").replace('.', ",")
+        format!("{} MB", i18n::format_decimal(mb, 1))
     }
 }
 
@@ -259,14 +261,30 @@ impl ProcessesProvider {
     fn item(g: &Group) -> ResultItem {
         let mut detail = Vec::new();
         if g.background {
-            detail.push("En segundo plano".to_string());
-        }
-        detail.push(format_memory(g.memory));
-        if let Some(cpu) = g.cpu {
-            detail.push(format!("{} % CPU", format_cpu(cpu)));
+            detail.push(t("En segundo plano", "Background").to_string());
         }
         if g.pids.len() > 1 {
-            detail.push(format!("{} procesos", g.pids.len()));
+            if i18n::is_en() {
+                detail.push(format!("{} processes", g.pids.len()));
+            } else {
+                detail.push(format!("{} procesos", g.pids.len()));
+            }
+        }
+        let mem = format_memory(g.memory);
+        let mut high = mem.ends_with("GB");
+        let mut metrics = vec![mem];
+        if let Some(cpu) = g.cpu {
+            if cpu >= 20.0 {
+                high = true;
+            }
+            let formatted = format_cpu(cpu);
+            if formatted != "0" {
+                metrics.push(if i18n::is_en() {
+                    format!("{formatted}%")
+                } else {
+                    format!("{formatted} %")
+                });
+            }
         }
         let pids = g
             .pids
@@ -280,8 +298,10 @@ impl ProcessesProvider {
             Action::Custom(CLOSE),
         )
         .subtitle(detail.join(" · "))
-        .kind("Proceso")
-        .primary_label("Cerrar")
+        .badge(metrics.join(" · "), if high { "warn" } else { "" })
+        .kind(t("Proceso", "Process"))
+        .primary_label(t("Cerrar", "Close"))
+        .primary_style(ActionStyle::danger("close", 0))
         .no_usage()
         .icon(match &g.path {
             Some(path) => Icon::File {
@@ -290,13 +310,29 @@ impl ProcessesProvider {
             },
             None => Icon::Builtin("app"),
         })
-        .extra("Forzar cierre", Action::Custom(FORCE));
+        .extra_styled(
+            t("Forzar cierre", "Force Quit"),
+            Action::Custom(FORCE),
+            ActionStyle::danger("trash", 3),
+        );
         if let Some(path) = &g.path {
             item = item
-                .extra("Mostrar en la carpeta", Action::Custom(REVEAL))
-                .extra("Copiar ruta", Action::Copy(path.clone()));
+                .extra_styled(
+                    t("Mostrar en la carpeta", "Show in Folder"),
+                    Action::Custom(REVEAL),
+                    ActionStyle::new("folder", 2),
+                )
+                .extra_styled(
+                    t("Copiar ruta", "Copy Path"),
+                    Action::Copy(path.clone()),
+                    ActionStyle::new("clipboard", 1),
+                );
         }
-        item.extra("Copiar PID", Action::Copy(pids))
+        item.extra_styled(
+            t("Copiar PID", "Copy PID"),
+            Action::Copy(pids),
+            ActionStyle::new("clipboard", 1),
+        )
     }
 
     /// ¿Ya se pidió cerrar esta app hace poco (y falta confirmar o forzar)?
@@ -310,15 +346,35 @@ impl ProcessesProvider {
         let (done, denied) = sample::terminate(&g.pids);
         self.sample.taken = None;
         match (done, denied) {
-            (_, 0) => Ok(Outcome::Refresh(format!("«{}» se cerró", g.name))),
-            (0, _) => Err(format!(
-                "no se pudo cerrar «{}»: necesita permisos de administrador",
-                g.name
-            )),
-            (d, n) => Err(format!(
-                "se cerraron {d} procesos de «{}», pero {n} necesitan permisos de administrador",
-                g.name
-            )),
+            (_, 0) => Ok(Outcome::Refresh(if i18n::is_en() {
+                format!("\"{}\" closed", g.name)
+            } else {
+                format!("«{}» se cerró", g.name)
+            })),
+            (0, _) => Err(if i18n::is_en() {
+                format!(
+                    "couldn't close \"{}\": requires administrator privileges",
+                    g.name
+                )
+            } else {
+                format!(
+                    "no se pudo cerrar «{}»: necesita permisos de administrador",
+                    g.name
+                )
+            }),
+            (d, n) => Err(if i18n::is_en() {
+                format!(
+                    "closed {d} {} of \"{}\", but {n} {} administrator privileges",
+                    if d == 1 { "process" } else { "processes" },
+                    g.name,
+                    if n == 1 { "requires" } else { "require" },
+                )
+            } else {
+                format!(
+                    "se cerraron {d} procesos de «{}», pero {n} necesitan permisos de administrador",
+                    g.name
+                )
+            }),
         }
     }
 
@@ -331,7 +387,7 @@ impl ProcessesProvider {
         ResultItem::new("processes:info", title, Action::Custom(NOTHING))
             .subtitle(subtitle)
             .icon(Icon::Builtin("info"))
-            .kind("Procesos")
+            .kind(t("Procesos", "Processes"))
             .no_usage()
             .score(score::TOP)
     }
@@ -350,12 +406,12 @@ fn is_system(path: Option<&str>) -> bool {
         .is_some_and(|rest| rest.starts_with('\\'))
 }
 
-/// 0,04 → "0"; 3,26 → "3,3"; 12,6 → "13".
+/// 0,04 → "0"; 3,26 → "3,3" (ES) / "3.3" (EN); 12,6 → "13".
 fn format_cpu(cpu: f32) -> String {
     if cpu < 0.05 {
         "0".into()
     } else if cpu < 10.0 {
-        format!("{cpu:.1}").replace('.', ",")
+        i18n::format_decimal(cpu as f64, 1)
     } else {
         format!("{cpu:.0}")
     }
@@ -365,12 +421,14 @@ fn format_cpu(cpu: f32) -> String {
 fn open_item() -> ResultItem {
     ResultItem::new(
         "processes:open",
-        "Cerrar procesos",
+        t("Cerrar procesos", "Kill Process"),
         Action::Custom(OPEN_MODE),
     )
+    .alt_title(t("Kill Process", "Cerrar procesos"))
     .icon(Icon::Builtin("process"))
-    .kind("Comando")
-    .primary_label("Abrir")
+    .command()
+    .primary_label(t("Abrir", "Open"))
+    .primary_icon("app")
 }
 
 fn filter_of(raw: &str) -> Option<&str> {
@@ -391,12 +449,13 @@ impl Provider for ProcessesProvider {
             if !query.text.is_empty()
                 && let Some(s) = query.fuzzy.best_score([
                     "Cerrar procesos",
-                    "kill process matar tarea administrador de tareas forzar cierre",
+                    "Kill Process",
+                    "kill process close processes task manager force quit matar tarea administrador de tareas forzar cierre",
                 ])
             {
                 out.push(
                     open_item()
-                        .subtitle("Cierra apps abiertas")
+                        .subtitle(t("Cierra apps abiertas", "Close running apps"))
                         .score(score::FUZZY_BASE + s),
                 );
             }
@@ -404,7 +463,13 @@ impl Provider for ProcessesProvider {
         };
         self.refresh();
         if self.sample.groups.is_empty() {
-            out.push(Self::info("No se pudo leer la lista de procesos", ""));
+            out.push(Self::info(
+                t(
+                    "No se pudo leer la lista de procesos",
+                    "Couldn't read process list",
+                ),
+                "",
+            ));
             return;
         }
         self.fuzzy.set_query(filter);
@@ -425,11 +490,11 @@ impl Provider for ProcessesProvider {
     }
 
     fn commands(&mut self, out: &mut Vec<ResultItem>) {
-        out.push(open_item().subtitle("Sistema"));
+        out.push(open_item().subtitle(t("Sistema", "System")));
     }
 
     fn resolve(&mut self, key: &str) -> Option<ResultItem> {
-        (key == "processes:open").then(|| open_item().subtitle("Sistema"))
+        (key == "processes:open").then(|| open_item().subtitle(t("Sistema", "System")))
     }
 
     fn run_custom(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {
@@ -439,10 +504,11 @@ impl Provider for ProcessesProvider {
             _ => {}
         }
         let Some(g) = self.find(item).cloned() else {
-            return Ok(Outcome::Warn(format!(
-                "«{}» ya no está abierto",
-                item.title
-            )));
+            return Ok(Outcome::Warn(if i18n::is_en() {
+                format!("\"{}\" is no longer running", item.title)
+            } else {
+                format!("«{}» ya no está abierto", item.title)
+            }));
         };
         match id {
             CLOSE => {
@@ -459,19 +525,29 @@ impl Provider for ProcessesProvider {
                     || (g.background && sample::close_hidden_windows(&g.pids) > 0);
                 if !asked {
                     return Ok(Outcome::Warn(
-                        "Sin ventanas: Ctrl+Enter dos veces para forzar el cierre".into(),
+                        t(
+                            "Sin ventanas: Ctrl+Enter dos veces para forzar el cierre",
+                            "No windows: press Ctrl+Enter twice to force quit",
+                        )
+                        .into(),
                     ));
                 }
                 self.sample.taken = None;
                 self.pending = Some((g.key.clone(), Instant::now()));
                 Ok(Outcome::WarnRefresh(
-                    "Enter otra vez para forzar el cierre".into(),
+                    t(
+                        "Enter otra vez para forzar el cierre",
+                        "Press Enter again to force quit",
+                    )
+                    .into(),
                 ))
             }
             FORCE => {
                 if !self.is_pending(&g.key) {
                     self.pending = Some((g.key.clone(), Instant::now()));
-                    return Ok(Outcome::Warn("Otra vez para forzar el cierre".into()));
+                    return Ok(Outcome::Warn(
+                        t("Otra vez para forzar el cierre", "Again to force quit").into(),
+                    ));
                 }
                 self.force(&g)
             }
@@ -626,12 +702,121 @@ mod tests {
 
     #[test]
     fn formatea_memoria_y_cpu() {
-        assert_eq!(format_memory(1_288_490_188), "1,2 GB");
-        assert_eq!(format_memory(52_428_800), "50 MB");
-        assert_eq!(format_memory(5_242_880), "5,0 MB");
-        assert_eq!(format_cpu(0.01), "0");
-        assert_eq!(format_cpu(3.26), "3,3");
-        assert_eq!(format_cpu(12.6), "13");
+        use vermar_core::Lang;
+
+        i18n::with_lang(Lang::Es, || {
+            assert_eq!(format_memory(1_288_490_188), "1,2 GB");
+            assert_eq!(format_memory(52_428_800), "50 MB");
+            assert_eq!(format_memory(5_242_880), "5,0 MB");
+            assert_eq!(format_cpu(0.01), "0");
+            assert_eq!(format_cpu(3.26), "3,3");
+            assert_eq!(format_cpu(12.6), "13");
+        });
+        i18n::with_lang(Lang::En, || {
+            assert_eq!(format_memory(1_288_490_188), "1.2 GB");
+            assert_eq!(format_memory(52_428_800), "50 MB");
+            assert_eq!(format_memory(5_242_880), "5.0 MB");
+            assert_eq!(format_cpu(0.01), "0");
+            assert_eq!(format_cpu(3.26), "3.3");
+            assert_eq!(format_cpu(12.6), "13");
+        });
+    }
+
+    #[test]
+    fn items_y_badge_en_ambos_idiomas() {
+        use vermar_core::Lang;
+
+        let heavy = Group {
+            key: r"c:\b\brave.exe".into(),
+            name: "Brave".into(),
+            exe: "brave.exe".into(),
+            path: Some(r"C:\B\brave.exe".into()),
+            pids: vec![10, 11],
+            memory: 1_288_490_188,
+            cpu: Some(3.26),
+            background: true,
+        };
+        let light = Group {
+            key: "notepad.exe".into(),
+            name: "Notepad".into(),
+            exe: "notepad.exe".into(),
+            path: None,
+            pids: vec![42],
+            memory: 52_428_800,
+            cpu: Some(0.01),
+            background: false,
+        };
+        let hot_cpu = Group {
+            cpu: Some(25.0),
+            ..light.clone()
+        };
+
+        i18n::with_lang(Lang::Es, || {
+            let cmd = open_item();
+            assert_eq!(cmd.title, "Cerrar procesos");
+            assert_eq!(cmd.alt_title.as_deref(), Some("Kill Process"));
+            assert!(cmd.is_command);
+            assert_eq!(cmd.kind, "Comando");
+            assert_eq!(cmd.primary_style, ActionStyle::icon("app"));
+
+            let item = ProcessesProvider::item(&heavy);
+            assert_eq!(item.subtitle, "En segundo plano · 2 procesos");
+            assert_eq!(item.badge.as_deref(), Some("1,2 GB · 3,3 %"));
+            assert_eq!(item.badge_tone, "warn");
+            assert_eq!(item.kind, "Proceso");
+            assert_eq!(item.primary_label, Some("Cerrar"));
+            assert_eq!(item.primary_style, ActionStyle::danger("close", 0));
+            assert_eq!(item.extra_actions.len(), 4);
+            assert_eq!(item.extra_actions[0].label, "Forzar cierre");
+            assert_eq!(item.extra_actions[0].style, ActionStyle::danger("trash", 3));
+            assert_eq!(item.extra_actions[1].label, "Mostrar en la carpeta");
+            assert_eq!(item.extra_actions[1].style, ActionStyle::new("folder", 2));
+            assert_eq!(item.extra_actions[2].label, "Copiar ruta");
+            assert_eq!(
+                item.extra_actions[2].style,
+                ActionStyle::new("clipboard", 1)
+            );
+            assert_eq!(item.extra_actions[3].label, "Copiar PID");
+            assert_eq!(
+                item.extra_actions[3].style,
+                ActionStyle::new("clipboard", 1)
+            );
+
+            let quiet = ProcessesProvider::item(&light);
+            assert_eq!(quiet.subtitle, "");
+            assert_eq!(quiet.badge.as_deref(), Some("50 MB"));
+            assert_eq!(quiet.badge_tone, "");
+
+            let hot = ProcessesProvider::item(&hot_cpu);
+            assert_eq!(hot.badge.as_deref(), Some("50 MB · 25 %"));
+            assert_eq!(hot.badge_tone, "warn");
+        });
+
+        i18n::with_lang(Lang::En, || {
+            let cmd = open_item();
+            assert_eq!(cmd.title, "Kill Process");
+            assert_eq!(cmd.alt_title.as_deref(), Some("Cerrar procesos"));
+            assert!(cmd.is_command);
+            assert_eq!(cmd.kind, "Command");
+            assert_eq!(cmd.primary_label, Some("Open"));
+            assert_eq!(cmd.primary_style, ActionStyle::icon("app"));
+
+            let item = ProcessesProvider::item(&heavy);
+            assert_eq!(item.subtitle, "Background · 2 processes");
+            assert_eq!(item.badge.as_deref(), Some("1.2 GB · 3.3%"));
+            assert_eq!(item.badge_tone, "warn");
+            assert_eq!(item.kind, "Process");
+            assert_eq!(item.primary_label, Some("Close"));
+            assert_eq!(item.primary_style, ActionStyle::danger("close", 0));
+            assert_eq!(item.extra_actions[0].label, "Force Quit");
+            assert_eq!(item.extra_actions[1].label, "Show in Folder");
+            assert_eq!(item.extra_actions[2].label, "Copy Path");
+            assert_eq!(item.extra_actions[3].label, "Copy PID");
+
+            let hot = ProcessesProvider::item(&hot_cpu);
+            assert_eq!(hot.badge.as_deref(), Some("50 MB · 25%"));
+            assert_eq!(hot.badge_tone, "warn");
+        });
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 
 use serde_json::Value;
+use vermar_core::{i18n, t};
 
 /// Dónde está el puente: junto a `vermar.exe` (`bridge\host.js`), o el de la
 /// carpeta del proyecto mientras se programa. `VERMAR_BRIDGE` lo cambia.
@@ -40,8 +41,16 @@ impl Session {
         on_line: impl Fn(Value) + Send + 'static,
         on_exit: impl FnOnce(String) + Send + 'static,
     ) -> Result<Session, String> {
-        let bridge = bridge_dir().ok_or("No encuentro el puente de extensiones (bridge\\host.js).")?;
-        let data = crate::manifest::data_dir(ext_name).ok_or("No encuentro la carpeta de datos.")?;
+        let bridge = bridge_dir().ok_or_else(|| {
+            t(
+                "No encuentro el puente de extensiones (bridge\\host.js).",
+                "Extension bridge not found (bridge\\host.js).",
+            )
+            .to_string()
+        })?;
+        let data = crate::manifest::data_dir(ext_name).ok_or_else(|| {
+            t("No encuentro la carpeta de datos.", "Data folder not found.").to_string()
+        })?;
         let mut cmd = Command::new("node");
         cmd.arg(bridge.join("host.js"))
             .arg("--ext")
@@ -66,14 +75,20 @@ impl Session {
         }
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
-                "Para usar extensiones hace falta Node.js (nodejs.org).".to_string()
+                t(
+                    "Para usar extensiones hace falta Node.js (nodejs.org).",
+                    "Using extensions requires Node.js (nodejs.org).",
+                )
+                .to_string()
+            } else if i18n::is_en() {
+                format!("Could not open the extension: {e}")
             } else {
                 format!("No se pudo abrir la extensión: {e}")
             }
         })?;
-        let stdin = child.stdin.take().ok_or("sin entrada")?;
-        let stdout = child.stdout.take().ok_or("sin salida")?;
-        let stderr = child.stderr.take().ok_or("sin registros")?;
+        let stdin = child.stdin.take().ok_or(t("sin entrada", "no stdin"))?;
+        let stdout = child.stdout.take().ok_or(t("sin salida", "no stdout"))?;
+        let stderr = child.stderr.take().ok_or(t("sin registros", "no stderr"))?;
         // Los registros: se guardan los últimos renglones por si falla.
         let log = std::thread::Builder::new()
             .name("ext-log".into())

@@ -20,7 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use vermar_core::{Action, Icon, Outcome, Provider, Query, ResultItem, score};
+use vermar_core::{
+    Action, ActionStyle, Icon, Outcome, Provider, Query, ResultItem, i18n, score, t,
+};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
@@ -76,8 +78,8 @@ impl App {
         match self.kind {
             Kind::Start => "",
             Kind::Portable => "Portable",
-            Kind::ControlPanel => "Panel de control",
-            Kind::Tool => "Herramienta de Windows",
+            Kind::ControlPanel => t("Panel de control", "Control Panel"),
+            Kind::Tool => t("Herramienta de Windows", "Windows Tool"),
         }
     }
 
@@ -294,7 +296,7 @@ impl Provider for AppsProvider {
     fn listing(&mut self, out: &mut Vec<ResultItem>) {
         let state = lock(&self.control.state);
         let mut apps: Vec<&App> = state.apps.iter().collect();
-        apps.sort_by_cached_key(|a| sort_key(&a.name));
+        apps.sort_by_cached_key(|a| i18n::fold(&a.name));
         out.extend(apps.into_iter().map(app_item));
     }
 
@@ -323,7 +325,11 @@ impl Provider for AppsProvider {
                 )
             };
             if r.0 as isize <= 32 {
-                return Err("no se pudo ejecutar como administrador".into());
+                return Err(t(
+                    "no se pudo ejecutar como administrador",
+                    "couldn't run as administrator",
+                )
+                .into());
             }
         }
         Ok(Outcome::Hide)
@@ -336,33 +342,21 @@ impl Provider for AppsProvider {
     }
 }
 
-/// Para ordenar por nombre: minúsculas y sin tildes ("Ábaco" junto a "abc").
-pub fn sort_key(name: &str) -> String {
-    name.chars()
-        .map(|c| match c {
-            'á' | 'à' | 'ä' | 'â' | 'Á' | 'À' | 'Ä' | 'Â' => 'a',
-            'é' | 'è' | 'ë' | 'ê' | 'É' | 'È' | 'Ë' | 'Ê' => 'e',
-            'í' | 'ì' | 'ï' | 'î' | 'Í' | 'Ì' | 'Ï' | 'Î' => 'i',
-            'ó' | 'ò' | 'ö' | 'ô' | 'Ó' | 'Ò' | 'Ö' | 'Ô' => 'o',
-            'ú' | 'ù' | 'ü' | 'û' | 'Ú' | 'Ù' | 'Ü' | 'Û' => 'u',
-            'ñ' | 'Ñ' => 'n',
-            c => c.to_lowercase().next().unwrap_or(c),
-        })
-        .collect()
-}
-
 fn app_item(app: &App) -> ResultItem {
-    let item =
-        ResultItem::new(app.key(), app.name.clone(), Action::Open(app.target())).icon(app.icon());
+    let item = ResultItem::new(app.key(), app.name.clone(), Action::Open(app.target()))
+        .icon(app.icon())
+        .primary_icon("app");
+    let admin_label = t("Ejecutar como administrador", "Run as Administrator");
+    let admin_style = ActionStyle::new("shield", 1);
     match app.kind {
-        Kind::ControlPanel => item.kind("Panel de control"),
+        Kind::ControlPanel => item.kind(t("Panel de control", "Control Panel")),
         Kind::Tool => item
-            .kind("Herramienta de Windows")
-            .extra("Ejecutar como administrador", Action::Custom(RUN_AS_ADMIN)),
+            .kind(t("Herramienta de Windows", "Windows Tool"))
+            .extra_styled(admin_label, Action::Custom(RUN_AS_ADMIN), admin_style),
         Kind::Start | Kind::Portable => item
             .subtitle(app.detail())
-            .kind("Aplicación")
-            .extra("Ejecutar como administrador", Action::Custom(RUN_AS_ADMIN)),
+            .kind(t("Aplicación", "Application"))
+            .extra_styled(admin_label, Action::Custom(RUN_AS_ADMIN), admin_style),
     }
 }
 
@@ -578,5 +572,73 @@ mod tests {
         names.sort();
         assert_eq!(names, ["Herramienta", "mi app"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn etiquetas_en_ambos_idiomas() {
+        use vermar_core::Lang;
+
+        let start = App {
+            name: "Bloc".into(),
+            id: "notepad".into(),
+            kind: Kind::Start,
+        };
+        let portable = App {
+            name: "Mi app".into(),
+            id: r"D:\Apps\mi.exe".into(),
+            kind: Kind::Portable,
+        };
+        let panel = App {
+            name: "Sistema".into(),
+            id: "::{26EE}".into(),
+            kind: Kind::ControlPanel,
+        };
+        let tool = App {
+            name: "Servicios".into(),
+            id: r"C:\x\services.lnk".into(),
+            kind: Kind::Tool,
+        };
+
+        i18n::with_lang(Lang::Es, || {
+            assert_eq!(start.detail(), "");
+            assert_eq!(portable.detail(), "Portable");
+            assert_eq!(panel.detail(), "Panel de control");
+            assert_eq!(tool.detail(), "Herramienta de Windows");
+
+            let item = app_item(&start);
+            assert_eq!(item.kind, "Aplicación");
+            assert_eq!(item.primary_style, ActionStyle::icon("app"));
+            assert_eq!(item.extra_actions.len(), 1);
+            assert_eq!(item.extra_actions[0].label, "Ejecutar como administrador");
+            assert_eq!(item.extra_actions[0].style, ActionStyle::new("shield", 1));
+
+            assert_eq!(app_item(&panel).kind, "Panel de control");
+            assert!(app_item(&panel).extra_actions.is_empty());
+            assert_eq!(app_item(&tool).kind, "Herramienta de Windows");
+        });
+
+        i18n::with_lang(Lang::En, || {
+            assert_eq!(start.detail(), "");
+            assert_eq!(portable.detail(), "Portable");
+            assert_eq!(panel.detail(), "Control Panel");
+            assert_eq!(tool.detail(), "Windows Tool");
+
+            let item = app_item(&portable);
+            assert_eq!(item.subtitle, "Portable");
+            assert_eq!(item.kind, "Application");
+            assert_eq!(item.primary_style, ActionStyle::icon("app"));
+            assert_eq!(item.extra_actions[0].label, "Run as Administrator");
+            assert_eq!(item.extra_actions[0].style, ActionStyle::new("shield", 1));
+
+            assert_eq!(app_item(&panel).kind, "Control Panel");
+            assert!(app_item(&panel).extra_actions.is_empty());
+            let tool_item = app_item(&tool);
+            assert_eq!(tool_item.kind, "Windows Tool");
+            assert_eq!(tool_item.extra_actions[0].label, "Run as Administrator");
+            assert_eq!(
+                tool_item.extra_actions[0].style,
+                ActionStyle::new("shield", 1)
+            );
+        });
     }
 }

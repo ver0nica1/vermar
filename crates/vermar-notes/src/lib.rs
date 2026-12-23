@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use vermar_core::i18n;
 
 pub use blocks::{Block, Kind};
 
@@ -161,8 +162,13 @@ impl Store {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
-        write_atomic(&self.path(id), text.as_bytes())
-            .map_err(|e| format!("no se pudo guardar la nota: {e}"))
+        write_atomic(&self.path(id), text.as_bytes()).map_err(|e| {
+            if i18n::is_en() {
+                format!("could not save note: {e}")
+            } else {
+                format!("no se pudo guardar la nota: {e}")
+            }
+        })
     }
 
     /// Crea una nota vacía y devuelve su id (la fecha y hora, en UTC).
@@ -224,7 +230,13 @@ impl Store {
                 to = trash.join(format!("{id}-{n}.md"));
                 n += 1;
             }
-            std::fs::rename(&from, &to).map_err(|e| format!("no se pudo borrar: {e}"))?;
+            std::fs::rename(&from, &to).map_err(|e| {
+                if i18n::is_en() {
+                    format!("could not delete note: {e}")
+                } else {
+                    format!("no se pudo borrar: {e}")
+                }
+            })?;
         }
         self.meta.notes.remove(id);
         if self.meta.current.as_deref() == Some(id) {
@@ -270,7 +282,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 fn id_for(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
-    let (y, m, d) = civil_from_days(days);
+    let (y, m, d) = i18n::civil_from_days(days);
     format!(
         "{y:04}-{m:02}-{d:02}_{:02}{:02}{:02}",
         rem / 3600,
@@ -279,54 +291,9 @@ fn id_for(secs: u64) -> String {
     )
 }
 
-/// Fecha (año, mes, día) de un número de días desde 1970 (algoritmo de
-/// Howard Hinnant).
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (if m <= 2 { y + 1 } else { y }, m, d)
-}
-
-/// «hace un momento», «hace 5 min», «ayer»...
+/// «hace un momento», «hace 5 min», «ayer»… / «just now», «5 min ago», «yesterday»…
 pub fn ago(secs: u64, now: u64) -> String {
-    let d = now.saturating_sub(secs);
-    match d {
-        0..60 => "hace un momento".into(),
-        60..3600 => format!("hace {} min", d / 60),
-        3600..86_400 => {
-            let h = d / 3600;
-            if h == 1 {
-                "hace 1 hora".into()
-            } else {
-                format!("hace {h} horas")
-            }
-        }
-        86_400..172_800 => "ayer".into(),
-        _ if d < 30 * 86_400 => format!("hace {} días", d / 86_400),
-        _ if d < 365 * 86_400 => {
-            let m = d / (30 * 86_400);
-            if m == 1 {
-                "hace 1 mes".into()
-            } else {
-                format!("hace {m} meses")
-            }
-        }
-        _ => {
-            let y = d / (365 * 86_400);
-            if y == 1 {
-                "hace 1 año".into()
-            } else {
-                format!("hace {y} años")
-            }
-        }
-    }
+    i18n::ago(secs, now)
 }
 
 #[cfg(test)]
@@ -341,9 +308,16 @@ mod tests {
 
     #[test]
     fn hace() {
-        assert_eq!(ago(100, 130), "hace un momento");
-        assert_eq!(ago(0, 5 * 60), "hace 5 min");
-        assert_eq!(ago(0, 3 * 86_400), "hace 3 días");
+        i18n::with_lang(vermar_core::Lang::Es, || {
+            assert_eq!(ago(100, 130), "hace un momento");
+            assert_eq!(ago(0, 5 * 60), "hace 5 min");
+            assert_eq!(ago(0, 3 * 86_400), "hace 3 días");
+        });
+        i18n::with_lang(vermar_core::Lang::En, || {
+            assert_eq!(ago(100, 130), "just now");
+            assert_eq!(ago(0, 5 * 60), "5 min ago");
+            assert_eq!(ago(0, 3 * 86_400), "3 days ago");
+        });
     }
 
     #[test]

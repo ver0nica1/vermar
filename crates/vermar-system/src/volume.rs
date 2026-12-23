@@ -1,6 +1,7 @@
 //! El volumen general de Windows (el del ícono junto al reloj): afecta a todas
 //! las apps. El de Spotify es otro y va con su herramienta.
 
+use vermar_core::{i18n, t};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
 use windows::Win32::System::Com::{
@@ -28,15 +29,22 @@ fn endpoint() -> Result<IAudioEndpointVolume, String> {
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| e.to_string())?;
         let device = devices
             .GetDefaultAudioEndpoint(eRender, eConsole)
-            .map_err(|_| "No hay parlantes ni audífonos conectados")?;
-        device
-            .Activate(CLSCTX_ALL, None)
-            .map_err(|e| format!("No se pudo cambiar el volumen: {e}"))
+            .map_err(|_| {
+                t(
+                    "No hay parlantes ni audífonos conectados",
+                    "No speakers or headphones connected",
+                )
+            })?;
+        device.Activate(CLSCTX_ALL, None).map_err(failed)
     }
 }
 
 fn failed(e: windows::core::Error) -> String {
-    format!("No se pudo cambiar el volumen: {e}")
+    if i18n::is_en() {
+        format!("Could not change volume: {e}")
+    } else {
+        format!("No se pudo cambiar el volumen: {e}")
+    }
 }
 
 /// El volumen (0 a 100) y si está silenciado.
@@ -87,15 +95,19 @@ pub fn toggle_mute() -> Result<bool, String> {
     Ok(mute)
 }
 
-/// "volumen 40", "vol 40 %", "volumen al 40": el número escrito.
+/// "volumen 40", "vol 40 %", "volumen al 40", "volume to 40%", "sound 50":
+/// el número escrito.
 pub fn level_in(text: &str) -> Option<u32> {
     let text = text.trim().to_lowercase();
     let mut words = text.trim_end_matches('%').split_whitespace();
-    if !matches!(words.next()?, "vol" | "volumen" | "volume" | "sonido") {
+    if !matches!(
+        words.next()?,
+        "vol" | "volumen" | "volume" | "sonido" | "sound"
+    ) {
         return None;
     }
     let mut last = words.next()?;
-    if matches!(last, "al" | "a" | "en") {
+    if matches!(last, "al" | "a" | "en" | "to" | "at") {
         last = words.next()?;
     }
     if words.next().is_some() {
@@ -112,6 +124,8 @@ mod tests {
     fn numero_escrito() {
         assert_eq!(level_in("volumen 40"), Some(40));
         assert_eq!(level_in("Vol al 35 %"), Some(35));
+        assert_eq!(level_in("volume to 35%"), Some(35));
+        assert_eq!(level_in("sound at 50"), Some(50));
         assert_eq!(level_in("vol 7%"), Some(7));
         assert_eq!(level_in("volumen"), None);
         assert_eq!(level_in("volumen 140"), None);

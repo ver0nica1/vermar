@@ -48,7 +48,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
-use windows::core::w;
+use windows::core::{HSTRING, w};
 
 /// Píxeles que muestra la lupa por lado (impar: hay un centro).
 const ZOOM_CELLS: i32 = 11;
@@ -149,10 +149,11 @@ pub fn toast(format: Format, show_name: bool, rgb: u32) {
                 on_pick: None,
             })
         });
+        let title = HSTRING::from(vermar_core::t("Color copiado", "Color Copied"));
         let window = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class,
-            w!("Color copiado"),
+            &title,
             WS_POPUP,
             0,
             0,
@@ -275,10 +276,11 @@ pub fn pick(format: Format, show_name: bool, on_pick: impl FnOnce(u32) + 'static
             })
         });
 
+        let title = HSTRING::from(vermar_core::t("Elegir color", "Pick Color"));
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class,
-            w!("Elegir color"),
+            &title,
             WS_POPUP | WS_VISIBLE,
             origin.x,
             origin.y,
@@ -718,10 +720,11 @@ unsafe fn finish(hwnd: HWND, result: Option<u32>) {
 /// El texto del aviso: el color como se copió.
 fn toast_text(format: Format, show_name: bool, rgb: u32) -> String {
     let code = format.apply(rgb);
+    let copied = vermar_core::t("copiado", "copied");
     if show_name {
-        format!("{code} ({})  copiado", crate::name_of(rgb))
+        format!("{code} ({})  {copied}", crate::name_of(rgb))
     } else {
-        format!("{code}  copiado")
+        format!("{code}  {copied}")
     }
 }
 
@@ -933,6 +936,25 @@ mod tests {
         assert!(r.right <= 1910 && r.bottom <= 1070, "{r:?}");
         let r = loupe_rect(POINT { x: 10, y: 10 }, size, 1.25);
         assert!(r.left > 10 && r.top > 10);
+    }
+
+    #[test]
+    fn texto_del_aviso_en_ambos_idiomas() {
+        use vermar_core::{Lang, i18n};
+        i18n::with_lang(Lang::Es, || {
+            assert_eq!(toast_text(Format::Hex, false, 0x4682B4), "#4682B4  copiado");
+            assert_eq!(
+                toast_text(Format::Hex, true, 0x4682B4),
+                "#4682B4 (Azul acero)  copiado"
+            );
+        });
+        i18n::with_lang(Lang::En, || {
+            assert_eq!(toast_text(Format::Hex, false, 0x4682B4), "#4682B4  copied");
+            assert_eq!(
+                toast_text(Format::Hex, true, 0x4682B4),
+                "#4682B4 (Steel Blue)  copied"
+            );
+        });
     }
 
     #[test]

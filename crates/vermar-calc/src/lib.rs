@@ -7,7 +7,7 @@ mod units;
 
 use std::path::PathBuf;
 
-use vermar_core::{Action, Icon, Provider, Query, ResultItem, score};
+use vermar_core::{Action, ActionStyle, Icon, Provider, Query, ResultItem, i18n, score, t};
 
 pub use currency::RateStore;
 
@@ -36,12 +36,23 @@ impl CalcProvider {
             format!("{shown} {unit}")
         };
         let plain = format_plain(value);
-        ResultItem::new("calc", title, Action::Copy(shown.replace('.', "")))
+        let primary_copy = shown.replace(i18n::thousands_sep(), "");
+        let (alt_label, alt_copy) = if i18n::is_en() {
+            ("Copy with comma decimal", plain.replace('.', ","))
+        } else {
+            ("Copiar con punto decimal", plain)
+        };
+        ResultItem::new("calc", title, Action::Copy(primary_copy))
             .subtitle(subtitle)
             .icon(Icon::Builtin("calculator"))
-            .kind("Calculadora")
+            .kind(t("Calculadora", "Calculator"))
+            .primary_style(ActionStyle::new("clipboard", 0))
             .score(score::TOP)
-            .extra("Copiar con punto decimal", Action::Copy(plain))
+            .extra_styled(
+                alt_label,
+                Action::Copy(alt_copy),
+                ActionStyle::new("clipboard", 1),
+            )
     }
 
     fn try_conversion(&self, text: &str) -> Option<ResultItem> {
@@ -56,10 +67,10 @@ impl CalcProvider {
             let sub = format!(
                 "{} {} → {}",
                 format_number(amount),
-                from_unit.symbol,
-                to_unit.symbol
+                from_unit.symbol(),
+                to_unit.symbol()
             );
-            return Some(self.result_item(value, to_unit.symbol, sub));
+            return Some(self.result_item(value, to_unit.symbol(), sub));
         }
 
         // ¿Moneda?
@@ -72,24 +83,33 @@ impl CalcProvider {
         };
         let Some(rates) = self.rates.get() else {
             let mut item = ResultItem::new(
-                "calc",
-                "Descargando tasas de cambio…",
+                "calc:currency",
+                t("Descargando tasas de cambio…", "Downloading exchange rates…"),
                 Action::Copy(String::new()),
             );
-            item.kind = "Monedas";
+            item.kind = t("Monedas", "Currency");
             item.icon = Icon::Builtin("currency");
+            item.primary_style = ActionStyle::new("clipboard", 0);
             item.score = score::TOP;
             return Some(item);
         };
         // Dinero: 2 decimales (lo mostrado y lo copiado coinciden).
         let value = (rates.convert(amount, &from_code, &to_code)? * 100.0).round() / 100.0;
-        let sub = format!(
-            "{} {from_code} → {to_code} · tasa del {}",
-            format_number(amount),
-            currency::format_date(rates.updated)
-        );
+        let date = currency::format_date(rates.updated);
+        let sub = if i18n::is_en() {
+            format!(
+                "{} {from_code} → {to_code} · rate from {date}",
+                format_number(amount)
+            )
+        } else {
+            format!(
+                "{} {from_code} → {to_code} · tasa del {date}",
+                format_number(amount)
+            )
+        };
         let mut item = self.result_item(value, &to_code, sub);
-        item.kind = "Monedas";
+        item.key = "calc:currency".into();
+        item.kind = t("Monedas", "Currency");
         item.icon = Icon::Builtin("currency");
         Some(item)
     }
@@ -186,7 +206,9 @@ fn split_trailing_unit(text: &str) -> Option<(&str, &str)> {
     Some((num, unit))
 }
 
-/// Formato colombiano: punto para miles y coma decimal ("1.234.567,89").
+/// Formatea un número según el idioma activo:
+/// ES: punto para miles y coma decimal ("1.234.567,89").
+/// EN: coma para miles y punto decimal ("1,234,567.89").
 pub fn format_number(value: f64) -> String {
     let plain = format_plain(value);
     let (int_part, dec_part) = match plain.split_once('.') {
@@ -197,15 +219,16 @@ pub fn format_number(value: f64) -> String {
         Some(d) => ("-", d),
         None => ("", int_part),
     };
+    let sep = i18n::thousands_sep();
     let mut grouped = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            grouped.push('.');
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(sep);
         }
         grouped.push(c);
     }
     match dec_part {
-        Some(d) => format!("{sign}{grouped},{d}"),
+        Some(d) => format!("{sign}{grouped}{}{d}", i18n::decimal_sep()),
         None => format!("{sign}{grouped}"),
     }
 }
@@ -230,8 +253,10 @@ fn format_plain(value: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
-    use vermar_core::Fuzzy;
+    use vermar_core::{Fuzzy, Lang};
 
     #[test]
     fn operador_al_final_como_raycast() {
@@ -242,7 +267,7 @@ mod tests {
         assert_eq!(expr::eval(without_trailing_op("8+8+").unwrap()), Some(16.0));
     }
 
-    fn first(p: &mut CalcProvider, text: &str) -> Option<String> {
+    fn first_item(p: &mut CalcProvider, text: &str) -> Option<ResultItem> {
         let mut fuzzy = Fuzzy::new();
         let mut q = Query {
             text,
@@ -251,7 +276,11 @@ mod tests {
         };
         let mut out = Vec::new();
         p.query(&mut q, &mut out);
-        out.first().map(|r| r.title.clone())
+        out.into_iter().next()
+    }
+
+    fn first(p: &mut CalcProvider, text: &str) -> Option<String> {
+        first_item(p, text).map(|r| r.title)
     }
 
     fn provider() -> CalcProvider {
@@ -264,20 +293,134 @@ mod tests {
 
     #[test]
     fn formato_colombiano() {
-        assert_eq!(format_number(1_234_567.891), "1.234.567,891");
-        assert_eq!(format_number(-1000.0), "-1.000");
-        assert_eq!(format_number(0.1 + 0.2), "0,3");
+        i18n::with_lang(Lang::Es, || {
+            assert_eq!(format_number(1_234_567.891), "1.234.567,891");
+            assert_eq!(format_number(-1000.0), "-1.000");
+            assert_eq!(format_number(0.1 + 0.2), "0,3");
+        });
+    }
+
+    #[test]
+    fn formato_ingles_y_copiado() {
+        let mut p = provider();
+        i18n::with_lang(Lang::En, || {
+            assert_eq!(format_number(1_234_567.891), "1,234,567.891");
+            assert_eq!(format_number(-1000.0), "-1,000");
+            assert_eq!(format_number(0.1 + 0.2), "0.3");
+
+            let item = first_item(&mut p, "1234567 + 0.891").unwrap();
+            assert_eq!(item.key, "calc");
+            assert_eq!(item.title, "1,234,567.891");
+            assert_eq!(item.kind, "Calculator");
+            assert_eq!(item.action, Action::Copy("1234567.891".into()));
+            assert_eq!(item.primary_style, ActionStyle::new("clipboard", 0));
+            assert_eq!(item.extra_actions.len(), 1);
+            assert_eq!(item.extra_actions[0].label, "Copy with comma decimal");
+            assert_eq!(
+                item.extra_actions[0].action,
+                Action::Copy("1234567,891".into())
+            );
+            assert_eq!(
+                item.extra_actions[0].style,
+                ActionStyle::new("clipboard", 1)
+            );
+        });
+
+        i18n::with_lang(Lang::Es, || {
+            let item = first_item(&mut p, "1234567 + 0.891").unwrap();
+            assert_eq!(item.key, "calc");
+            assert_eq!(item.title, "1.234.567,891");
+            assert_eq!(item.kind, "Calculadora");
+            assert_eq!(item.action, Action::Copy("1234567,891".into()));
+            assert_eq!(item.primary_style, ActionStyle::new("clipboard", 0));
+            assert_eq!(item.extra_actions[0].label, "Copiar con punto decimal");
+            assert_eq!(
+                item.extra_actions[0].action,
+                Action::Copy("1234567.891".into())
+            );
+            assert_eq!(
+                item.extra_actions[0].style,
+                ActionStyle::new("clipboard", 1)
+            );
+        });
     }
 
     #[test]
     fn calculos_y_unidades() {
         let mut p = provider();
-        assert_eq!(first(&mut p, "2+2").as_deref(), Some("4"));
-        assert_eq!(first(&mut p, "10 km a m").as_deref(), Some("10.000 m"));
-        assert_eq!(first(&mut p, "100 c to f").as_deref(), Some("212 °F"));
-        assert_eq!(first(&mut p, "5 km2 en ha").as_deref(), Some("500 ha"));
-        assert_eq!(first(&mut p, "chrome"), None);
-        assert_eq!(first(&mut p, "42"), None);
+        i18n::with_lang(Lang::Es, || {
+            assert_eq!(first(&mut p, "2+2").as_deref(), Some("4"));
+            assert_eq!(first(&mut p, "10 km a m").as_deref(), Some("10.000 m"));
+            assert_eq!(first(&mut p, "100 c to f").as_deref(), Some("212 °F"));
+            assert_eq!(first(&mut p, "5 km2 en ha").as_deref(), Some("500 ha"));
+            assert_eq!(first(&mut p, "chrome"), None);
+            assert_eq!(first(&mut p, "42"), None);
+        });
+    }
+
+    #[test]
+    fn unidades_en_ingles() {
+        let mut p = provider();
+        i18n::with_lang(Lang::En, || {
+            assert_eq!(first(&mut p, "10 km to m").as_deref(), Some("10,000 m"));
+            assert_eq!(first(&mut p, "2 tazas to cup").as_deref(), Some("2 cup"));
+            assert_eq!(first(&mut p, "14 days to wk").as_deref(), Some("2 wk"));
+            assert_eq!(
+                first(&mut p, "365.25 days to year").as_deref(),
+                Some("1 yr")
+            );
+            assert_eq!(first(&mut p, "10 knots to knot").as_deref(), Some("10 kn"));
+            assert_eq!(
+                first(&mut p, "1000 millimeters to meter").as_deref(),
+                Some("1 m")
+            );
+            assert_eq!(
+                first(&mut p, "2 tonnes to kilograms").as_deref(),
+                Some("2,000 kg")
+            );
+        });
+    }
+
+    #[test]
+    fn monedas_clave_y_formato() {
+        let mut empty = provider();
+        i18n::with_lang(Lang::Es, || {
+            let item = first_item(&mut empty, "100 usd").unwrap();
+            assert_eq!(item.key, "calc:currency");
+            assert_eq!(item.title, "Descargando tasas de cambio…");
+            assert_eq!(item.kind, "Monedas");
+        });
+        i18n::with_lang(Lang::En, || {
+            let item = first_item(&mut empty, "100 usd").unwrap();
+            assert_eq!(item.key, "calc:currency");
+            assert_eq!(item.title, "Downloading exchange rates…");
+            assert_eq!(item.kind, "Currency");
+        });
+
+        let mut loaded = CalcProvider {
+            rates: RateStore::with_rates(currency::Rates {
+                rates: HashMap::from([("USD".into(), 1.0), ("COP".into(), 4000.5)]),
+                updated: 1_763_251_200,
+            }),
+            base_currency: "COP".into(),
+        };
+        i18n::with_lang(Lang::Es, || {
+            let item = first_item(&mut loaded, "1 usd").unwrap();
+            assert_eq!(item.key, "calc:currency");
+            assert_eq!(item.title, "4.000,5 COP");
+            assert_eq!(item.subtitle, "1 USD → COP · tasa del 16/11/2025");
+            assert_eq!(item.kind, "Monedas");
+            assert_eq!(item.action, Action::Copy("4000,5".into()));
+        });
+        i18n::with_lang(Lang::En, || {
+            let item = first_item(&mut loaded, "1 usd").unwrap();
+            assert_eq!(item.key, "calc:currency");
+            assert_eq!(item.title, "4,000.5 COP");
+            assert_eq!(item.subtitle, "1 USD → COP · rate from 11/16/2025");
+            assert_eq!(item.kind, "Currency");
+            assert_eq!(item.action, Action::Copy("4000.5".into()));
+            assert_eq!(item.extra_actions[0].action, Action::Copy("4000,5".into()));
+        });
     }
 
     #[test]

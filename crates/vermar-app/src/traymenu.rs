@@ -137,6 +137,7 @@ pub fn open(at: (i32, i32)) {
         crate::apply_theme(&app, false);
     }
     theme::set_colors!(menu.window, app.colors.get());
+    crate::i18n::apply!(menu.window);
     menu.at.set(at);
     menu.open.set(true);
     *menu.trail.borrow_mut() = vec![Page::Main];
@@ -187,6 +188,18 @@ fn first_show(attempt: u32, quiet: Option<win::NoActivate>) {
         }
         None => menu.open.set(false),
     }
+}
+
+/// Actualiza el idioma en el menú de la bandeja si ya fue creado.
+pub fn set_lang() {
+    MENU.with(|m| {
+        if let Some(menu) = &*m.borrow() {
+            crate::i18n::apply!(menu.window);
+            if menu.open.get() {
+                close();
+            }
+        }
+    });
 }
 
 /// Se ve cuando ya está dibujado: así no se alcanza a ver lo de la vez pasada.
@@ -321,7 +334,7 @@ fn show_page(menu: &Rc<Menu>, page: Page) {
     slint::Timer::single_shot(Duration::from_millis(180), move || {
         if menu.round.get() == round {
             let mut rows = back(spotify_title(part));
-            rows.push(note("", "Cargando…"));
+            rows.push(note("", vermar_core::t("Cargando…", "Loading…")));
             turn(&menu, rows);
         }
     });
@@ -391,8 +404,9 @@ fn spot(
 }
 
 fn main_rows(app: &App) -> Rows {
+    use vermar_core::t;
     let mut rows = vec![
-        item("open", "Abrir Vermar", Act::Run(TrayEvent::Open)),
+        item("open", t("Abrir Vermar", "Open Vermar"), Act::Run(TrayEvent::Open)),
         line(),
     ];
     for (tool, name) in tools::most_used(app) {
@@ -407,27 +421,37 @@ fn main_rows(app: &App) -> Rows {
         line(),
         item(
             "folder",
-            "Carpeta de scripts",
+            t("Carpeta de scripts", "Scripts Folder"),
             Act::Run(TrayEvent::ScriptsFolder),
         ),
         line(),
-        note("tag", concat!("Versión ", env!("CARGO_PKG_VERSION"))),
-        item("gear", "Ajustes…", Act::Run(TrayEvent::Settings)),
+        note(
+            "tag",
+            t(
+                concat!("Versión ", env!("CARGO_PKG_VERSION")),
+                concat!("Version ", env!("CARGO_PKG_VERSION")),
+            ),
+        ),
+        item("gear", t("Ajustes…", "Settings…"), Act::Run(TrayEvent::Settings)),
         line(),
-        item("power", "Salir", Act::Run(TrayEvent::Quit)),
+        item("power", t("Salir", "Quit"), Act::Run(TrayEvent::Quit)),
     ]);
     rows
 }
 
 fn color_rows(app: &App) -> Rows {
+    use vermar_core::t;
     let (favorites, recent) = app.picker.tray_colors();
-    let mut rows = back("Colores");
+    let mut rows = back(t("Colores", "Colors"));
     rows.push(item(
         "eyedropper",
-        "Elegir color",
+        t("Elegir color", "Pick Color"),
         Act::Run(TrayEvent::PickColor),
     ));
-    for (title, colors) in [("Favoritos", &favorites), ("Recientes", &recent)] {
+    for (is_fav, title, colors) in [
+        (true, t("Favoritos", "Favorites"), &favorites),
+        (false, t("Recientes", "Recent"), &recent),
+    ] {
         if colors.is_empty() {
             continue;
         }
@@ -438,10 +462,10 @@ fn color_rows(app: &App) -> Rows {
             row.0.has_image = true;
             rows.push(row);
         }
-        if title == "Favoritos" {
+        if is_fav {
             rows.push(item(
                 "star",
-                "Ver todos los favoritos",
+                t("Ver todos los favoritos", "View all favorites"),
                 Act::Run(TrayEvent::FavoriteColors),
             ));
         }
@@ -450,10 +474,11 @@ fn color_rows(app: &App) -> Rows {
 }
 
 fn spotify_title(part: Part) -> &'static str {
+    use vermar_core::t;
     match part {
         Part::Main => "Spotify",
-        Part::Playlists => "Agregar a una playlist",
-        Part::Devices => "Elegir dispositivo",
+        Part::Playlists => t("Agregar a una playlist", "Add to Playlist"),
+        Part::Devices => t("Elegir dispositivo", "Choose Device"),
     }
 }
 

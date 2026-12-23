@@ -3,7 +3,7 @@
 //! También abre direcciones escritas a mano ("github.com/rust-lang").
 
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use vermar_core::{Action, Icon, Provider, Query, ResultItem, score};
+use vermar_core::{Action, ActionStyle, Icon, Provider, Query, ResultItem, i18n, score, t};
 
 /// Un buscador configurado.
 #[derive(Debug, Clone)]
@@ -33,16 +33,31 @@ impl WebProvider {
     fn search_item(&self, engine: &Engine, terms: &str, score: u32) -> ResultItem {
         let encoded = utf8_percent_encode(terms, NON_ALPHANUMERIC).to_string();
         let url = engine.url.replace("{q}", &encoded);
+        let title = if i18n::is_en() {
+            format!("Search “{terms}” on {}", engine.name)
+        } else {
+            format!("Buscar «{terms}» en {}", engine.name)
+        };
+        let subtitle = if i18n::is_en() {
+            format!("Prefix: {}", engine.prefix)
+        } else {
+            format!("Prefijo: {}", engine.prefix)
+        };
         ResultItem::new(
             format!("web:{}", engine.prefix),
-            format!("Buscar «{terms}» en {}", engine.name),
+            title,
             Action::Open(url.clone()),
         )
-        .subtitle(format!("Prefijo: {}", engine.prefix))
+        .subtitle(subtitle)
         .icon(Icon::Builtin("web"))
         .kind("Web")
+        .primary_icon("web")
         .score(score)
-        .extra("Copiar URL", Action::Copy(url))
+        .extra_styled(
+            t("Copiar URL", "Copy URL"),
+            Action::Copy(url),
+            ActionStyle::new("clipboard", 1),
+        )
     }
 }
 
@@ -91,10 +106,16 @@ impl Provider for WebProvider {
             } else {
                 format!("https://{text}")
             };
+            let title = if i18n::is_en() {
+                format!("Open {text}")
+            } else {
+                format!("Abrir {text}")
+            };
             out.push(
-                ResultItem::new("web:url", format!("Abrir {text}"), Action::Open(url))
+                ResultItem::new("web:url", title, Action::Open(url))
                     .icon(Icon::Builtin("link"))
                     .kind("Web")
+                    .primary_icon("web")
                     .score(score::FUZZY_BASE + 500),
             );
         }
@@ -171,5 +192,42 @@ mod tests {
         assert_eq!(out[0].action, Action::Open("https://docs.rs".into()));
         assert_eq!(out.last().unwrap().score, score::FALLBACK);
         assert!(!looks_like_url("2.5"));
+    }
+
+    #[test]
+    fn textos_y_estilos_bilingues() {
+        use vermar_core::Lang;
+
+        i18n::with_lang(Lang::Es, || {
+            let out = run("yt lofi");
+            assert_eq!(out[0].title, "Buscar «lofi» en YouTube");
+            assert_eq!(out[0].subtitle, "Prefijo: yt");
+            assert_eq!(out[0].primary_style, ActionStyle::icon("web"));
+            assert_eq!(out[0].extra_actions[0].label, "Copiar URL");
+            assert_eq!(
+                out[0].extra_actions[0].style,
+                ActionStyle::new("clipboard", 1)
+            );
+
+            let out = run("docs.rs");
+            assert_eq!(out[0].title, "Abrir docs.rs");
+            assert_eq!(out[0].primary_style, ActionStyle::icon("web"));
+        });
+
+        i18n::with_lang(Lang::En, || {
+            let out = run("yt lofi");
+            assert_eq!(out[0].title, "Search “lofi” on YouTube");
+            assert_eq!(out[0].subtitle, "Prefix: yt");
+            assert_eq!(out[0].primary_style, ActionStyle::icon("web"));
+            assert_eq!(out[0].extra_actions[0].label, "Copy URL");
+            assert_eq!(
+                out[0].extra_actions[0].style,
+                ActionStyle::new("clipboard", 1)
+            );
+
+            let out = run("docs.rs");
+            assert_eq!(out[0].title, "Open docs.rs");
+            assert_eq!(out[0].primary_style, ActionStyle::icon("web"));
+        });
     }
 }

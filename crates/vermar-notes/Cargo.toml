@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+vermar-core.workspace = true
 # El mismo lector de Markdown que ya trae Slint (no suma peso): sacar el
 # texto plano de una línea con formato.
 pulldown-cmark = { version = "0.13", default-features = false }

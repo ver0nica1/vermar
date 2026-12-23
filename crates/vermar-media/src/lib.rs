@@ -34,7 +34,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 
-use vermar_core::{Action, Confirm, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix};
+use vermar_core::{
+    Action, ActionStyle, Confirm, Icon, Outcome, Provider, Query, ResultItem, i18n, score,
+    strip_prefix, t,
+};
 
 pub use api::{Api, ApiError, Entry};
 use api::Start;
@@ -50,28 +53,28 @@ pub const SEARCH_PREFIX: &str = "spsearch";
 /// La vista "Tu biblioteca", igual.
 pub const LIBRARY_PREFIX: &str = "splibrary";
 
-/// Filtro: (nombre, ícono del selector, tipo de Spotify).
-type Filter = (&'static str, &'static str, Option<&'static str>);
+/// Filtro: (nombre ES, nombre EN, ícono del selector, tipo de Spotify).
+type Filter = (&'static str, &'static str, &'static str, Option<&'static str>);
 
 /// Los filtros de la búsqueda, en el orden de Raycast.
 const SEARCH_FILTERS: [Filter; 7] = [
-    ("Todo", "all", None),
-    ("Artistas", "artist", Some("artist")),
-    ("Canciones", "song", Some("track")),
-    ("Álbumes", "album", Some("album")),
-    ("Playlists", "playlist", Some("playlist")),
-    ("Podcasts", "podcast", Some("show")),
-    ("Episodios", "episode", Some("episode")),
+    ("Todo", "All", "all", None),
+    ("Artistas", "Artists", "artist", Some("artist")),
+    ("Canciones", "Songs", "song", Some("track")),
+    ("Álbumes", "Albums", "album", Some("album")),
+    ("Playlists", "Playlists", "playlist", Some("playlist")),
+    ("Podcasts", "Podcasts", "podcast", Some("show")),
+    ("Episodios", "Episodes", "episode", Some("episode")),
 ];
 /// Los de tu biblioteca, en el orden de Raycast.
 const LIBRARY_FILTERS: [Filter; 7] = [
-    ("Todo", "all", None),
-    ("Playlists", "playlist", Some("playlist")),
-    ("Álbumes", "album", Some("album")),
-    ("Artistas", "artist", Some("artist")),
-    ("Canciones", "song", Some("track")),
-    ("Podcasts", "podcast", Some("show")),
-    ("Episodios", "episode", Some("episode")),
+    ("Todo", "All", "all", None),
+    ("Playlists", "Playlists", "playlist", Some("playlist")),
+    ("Álbumes", "Albums", "album", Some("album")),
+    ("Artistas", "Artists", "artist", Some("artist")),
+    ("Canciones", "Songs", "song", Some("track")),
+    ("Podcasts", "Podcasts", "podcast", Some("show")),
+    ("Episodios", "Episodes", "episode", Some("episode")),
 ];
 
 /// Las opciones de Ajustes > Spotify, como en Raycast.
@@ -93,12 +96,18 @@ impl Options {
 
     /// Los tipos para "Primero en la búsqueda": (tipo, nombre).
     pub fn top_views() -> Vec<(&'static str, &'static str)> {
-        SEARCH_FILTERS.iter().filter_map(|(name, _, kind)| Some(((*kind)?, *name))).collect()
+        SEARCH_FILTERS
+            .iter()
+            .filter_map(|(es, en, _, kind)| Some(((*kind)?, t(es, en))))
+            .collect()
     }
 
     /// Los de "Vista inicial" de Tu biblioteca.
     pub fn library_views() -> Vec<(&'static str, &'static str)> {
-        LIBRARY_FILTERS.iter().map(|(name, _, kind)| (kind.unwrap_or(""), *name)).collect()
+        LIBRARY_FILTERS
+            .iter()
+            .map(|(es, en, _, kind)| (kind.unwrap_or(""), t(es, en)))
+            .collect()
     }
 }
 
@@ -195,7 +204,10 @@ impl View {
 
     /// Los filtros del selector: (nombre, ícono). Vacío en las que no tienen.
     pub fn filters(self) -> Vec<(&'static str, &'static str)> {
-        self.table().iter().map(|(name, icon, _)| (*name, *icon)).collect()
+        self.table()
+            .iter()
+            .map(|(es, en, icon, _)| (t(es, en), *icon))
+            .collect()
     }
 
     /// El filtro elegido (índice en [`filters`](Self::filters)).
@@ -214,43 +226,48 @@ impl View {
     pub fn first_filter(self) -> usize {
         let kind = options().library_view;
         match self {
-            View::Library => LIBRARY_FILTERS.iter().position(|f| f.2 == Some(kind)).unwrap_or(0),
+            View::Library => LIBRARY_FILTERS
+                .iter()
+                .position(|f| f.3 == Some(kind))
+                .unwrap_or(0),
             _ => 0,
         }
     }
 
     /// El tipo de Spotify del filtro elegido (`None`: todo).
     fn kind(self) -> Option<&'static str> {
-        self.table().get(self.filter())?.2
+        self.table().get(self.filter())?.3
     }
 
     /// Texto de ayuda en la barra vacía.
     pub fn placeholder(self) -> &'static str {
         match self {
-            View::Now | View::Search => "Buscar canciones, artistas, álbumes…",
-            View::Library => "Buscar en tu biblioteca…",
-            View::Queue => "Buscar en la cola…",
-            View::Devices => "Buscar un dispositivo…",
-            View::Lyrics => "Buscar en la letra…",
-            View::Add | View::Remove => "Buscar una playlist…",
-            View::Open => "Buscar canciones…",
-            View::Play => "¿Qué quieres oír?",
+            View::Now | View::Search => {
+                t("Buscar canciones, artistas, álbumes…", "Search songs, artists, albums…")
+            }
+            View::Library => t("Buscar en tu biblioteca…", "Search your library…"),
+            View::Queue => t("Buscar en la cola…", "Search the queue…"),
+            View::Devices => t("Buscar un dispositivo…", "Search for a device…"),
+            View::Lyrics => t("Buscar en la letra…", "Search lyrics…"),
+            View::Add | View::Remove => t("Buscar una playlist…", "Search for a playlist…"),
+            View::Open => t("Buscar canciones…", "Search songs…"),
+            View::Play => t("¿Qué quieres oír?", "What do you want to play?"),
         }
     }
 
     /// Nombre de la vista (abajo a la izquierda).
     pub fn title(self) -> &'static str {
         match self {
-            View::Now => "Ahora suena",
-            View::Search => "Buscar en Spotify",
-            View::Library => "Tu biblioteca",
-            View::Queue => "Cola de reproducción",
-            View::Devices => "Elegir dispositivo",
-            View::Lyrics => "Letra",
-            View::Add => "Agregar a una playlist",
-            View::Remove => "Quitar de una playlist",
+            View::Now => t("Ahora suena", "Now Playing"),
+            View::Search => t("Buscar en Spotify", "Search Spotify"),
+            View::Library => t("Tu biblioteca", "Your Library"),
+            View::Queue => t("Cola de reproducción", "Queue"),
+            View::Devices => t("Elegir dispositivo", "Choose Device"),
+            View::Lyrics => t("Letra", "Lyrics"),
+            View::Add => t("Agregar a una playlist", "Add to Playlist"),
+            View::Remove => t("Quitar de una playlist", "Remove from Playlist"),
             View::Open => "Spotify",
-            View::Play => "Solo reproducir",
+            View::Play => t("Solo reproducir", "Just Play"),
         }
     }
 }
@@ -266,21 +283,21 @@ pub fn view_of(raw: &str) -> Option<(View, &str)> {
 /// La sección de cada tipo en la búsqueda, como en Raycast.
 fn section_of(kind: &str) -> &'static str {
     match kind {
-        "artist" => "Artistas",
-        "track" => "Canciones",
-        "album" => "Álbumes",
+        "artist" => t("Artistas", "Artists"),
+        "track" => t("Canciones", "Songs"),
+        "album" => t("Álbumes", "Albums"),
         "playlist" | "liked" => "Playlists",
         "show" => "Podcasts",
-        "episode" => "Episodios",
-        _ => "Resultados",
+        "episode" => t("Episodios", "Episodes"),
+        _ => t("Resultados", "Results"),
     }
 }
 
 /// La sección de cada tipo en tu biblioteca.
 fn library_section_of(kind: &str) -> &'static str {
     match kind {
-        "track" => "Tus me gusta",
-        "episode" => "Episodios guardados",
+        "track" => t("Tus me gusta", "Liked Songs"),
+        "episode" => t("Episodios guardados", "Saved Episodes"),
         other => section_of(other),
     }
 }
@@ -758,13 +775,22 @@ impl SpotifyControl {
             Some(e) => (
                 e.title,
                 match e.kind.as_str() {
-                    "artist" => "Buscar álbumes…",
-                    "show" => "Buscar episodios…",
+                    "artist" => t("Buscar álbumes…", "Search albums…"),
+                    "show" => t("Buscar episodios…", "Search episodes…"),
                     _ => view.placeholder(),
                 },
             ),
             None => (view.title().to_string(), view.placeholder()),
         }
+    }
+
+    /// Limpia las listas en caché (p. ej. al cambiar de idioma en vivo para
+    /// regenerar contadores, nombres de dispositivos y mensajes de error).
+    pub fn clear_cache(&self) {
+        if let Ok(mut lists) = self.inner.lists.lock() {
+            lists.clear();
+        }
+        self.inner.changed.store(true, Ordering::Release);
     }
 
     /// Lo que la cuenta dice de lo que suena (`None`: no hay cuenta, o
@@ -913,12 +939,18 @@ impl SpotifyControl {
         doing: String,
         run: impl FnOnce(&SpotifyControl, &Api) -> Result<Outcome, ApiError> + Send + 'static,
     ) -> Result<Outcome, String> {
-        let dir = self.inner.art_dir.clone().ok_or("No se encontró la carpeta de caché")?;
+        let dir = self.inner.art_dir.clone().ok_or(t(
+            "No se encontró la carpeta de caché",
+            "Cache folder not found",
+        ))?;
         if !Api::connected(&dir) {
             return Err(ApiError::NotConnected.message());
         }
         if self.inner.busy.swap(true, Ordering::AcqRel) {
-            return Ok(Outcome::Warn("Un momento, aún va lo anterior…".into()));
+            return Ok(Outcome::Warn(
+                t("Un momento, aún va lo anterior…", "Just a moment, previous action is still running…")
+                    .into(),
+            ));
         }
         let busy = Busy(self.inner.clone());
         let control = self.clone();
@@ -938,7 +970,13 @@ impl SpotifyControl {
                 }
                 busy.0.changed.store(true, Ordering::Release);
             })
-            .map_err(|e| format!("No se pudo: {e}"))?;
+            .map_err(|e| {
+                if i18n::is_en() {
+                    format!("Action failed: {e}")
+                } else {
+                    format!("No se pudo: {e}")
+                }
+            })?;
         Ok(if closes { Outcome::Hide } else { Outcome::Working(doing) })
     }
 
@@ -992,9 +1030,17 @@ impl SpotifyControl {
         self.force_refresh();
         self.reload("queue");
         if reached {
-            Ok(Outcome::Message(format!("Reproduciendo «{title}»")))
+            Ok(Outcome::Message(if i18n::is_en() {
+                format!("Playing “{title}”")
+            } else {
+                format!("Reproduciendo «{title}»")
+            }))
         } else {
-            Err(ApiError::Other(format!("No se pudo confirmar el salto a «{title}»")))
+            Err(ApiError::Other(if i18n::is_en() {
+                format!("Couldn't confirm jump to “{title}”")
+            } else {
+                format!("No se pudo confirmar el salto a «{title}»")
+            }))
         }
     }
 
@@ -1003,7 +1049,11 @@ impl SpotifyControl {
         let (uri, title) = song;
         let snapshot = api.remove_from_playlist(playlist_id(&playlist.uri), uri)?;
         self.mark(playlist, uri, snapshot, false);
-        Ok(Outcome::Message(format!("«{title}» quitada de «{}»", playlist.title)))
+        Ok(Outcome::Message(if i18n::is_en() {
+            format!("Removed “{title}” from “{}”", playlist.title)
+        } else {
+            format!("«{title}» quitada de «{}»", playlist.title)
+        }))
     }
 
     /// Agrega la canción a la playlist. Si ya está, no la toca: solo lo dice.
@@ -1016,7 +1066,11 @@ impl SpotifyControl {
         }
         let snapshot = api.add_to_playlist(playlist_id(&playlist.uri), uri)?;
         self.mark(playlist, uri, snapshot, true);
-        Ok(Outcome::Message(format!("«{title}» agregada a «{}»", playlist.title)))
+        Ok(Outcome::Message(if i18n::is_en() {
+            format!("Added “{title}” to “{}”", playlist.title)
+        } else {
+            format!("«{title}» agregada a «{}»", playlist.title)
+        }))
     }
 
     /// ¿La playlist tiene la canción? Solo se vuelve a leer si cambió.
@@ -1163,20 +1217,26 @@ fn queue_uris(queue: &[Entry]) -> Vec<String> {
 /// (`listed`) estaba en `position`: la cola pudo avanzar mientras tanto. Se
 /// comparan las dos listas para no confundirla con otra vez que esté.
 fn position_now(fresh: &[String], uri: &str, position: usize, listed: &[String]) -> Result<usize, &'static str> {
-    const GONE: &str = "Esa canción ya no está en la cola. Ctrl+R la actualiza";
+    let gone = t(
+        "Esa canción ya no está en la cola. Ctrl+R la actualiza",
+        "That song is no longer in the queue. Press Ctrl+R to refresh",
+    );
     let shift = (0..listed.len()).find(|s| {
         let rest = &listed[*s..];
         rest.len().min(fresh.len()) >= listed.len().min(2) && rest.iter().zip(fresh).all(|(a, b)| a == b)
     });
     if let Some(shift) = shift {
-        let now = position.checked_sub(shift).ok_or(GONE)?;
-        return if fresh.get(now).is_some_and(|u| u == uri) { Ok(now) } else { Err(GONE) };
+        let now = position.checked_sub(shift).ok_or(gone)?;
+        return if fresh.get(now).is_some_and(|u| u == uri) { Ok(now) } else { Err(gone) };
     }
     let mut copies = fresh.iter().enumerate().filter(|(_, u)| *u == uri).map(|(i, _)| i);
     match (copies.next(), copies.next()) {
         (Some(i), None) => Ok(i),
-        (None, _) => Err(GONE),
-        _ => Err("La cola cambió y esa canción está varias veces. Ctrl+R la actualiza"),
+        (None, _) => Err(gone),
+        _ => Err(t(
+            "La cola cambió y esa canción está varias veces. Ctrl+R la actualiza",
+            "The queue changed and that song appears multiple times. Press Ctrl+R to refresh",
+        )),
     }
 }
 
@@ -1351,7 +1411,9 @@ fn load(req: &str, inner: &Arc<Inner>, dir: Option<&Path>) {
         return;
     }
     let Some(dir) = dir else {
-        store(ListState::Failed("No se encontró la carpeta de caché".into()));
+        store(ListState::Failed(
+            t("No se encontró la carpeta de caché", "Cache folder not found").into(),
+        ));
         return;
     };
     let client = Api::new(dir);
@@ -1596,7 +1658,15 @@ fn load_picker(
             .song(client)?
             .filter(|t| t.uri.starts_with("spotify:track:"))
             .map(|t| (t.uri, t.title))
-            .ok_or_else(|| ApiError::Other("No suena ninguna canción en tu cuenta".into()))?,
+            .ok_or_else(|| {
+                ApiError::Other(
+                    t(
+                        "No suena ninguna canción en tu cuenta",
+                        "No song is playing in your account",
+                    )
+                    .into(),
+                )
+            })?,
     };
     let list = client.editable_playlists()?;
     let put = |run: &mut dyn FnMut(&mut Picker)| {
@@ -1729,7 +1799,13 @@ fn open_uri(uri: &str) -> Result<(), String> {
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("No se pudo abrir Spotify: {e}"))
+        .map_err(|e| {
+            if i18n::is_en() {
+                format!("Couldn't open Spotify: {e}")
+            } else {
+                format!("No se pudo abrir Spotify: {e}")
+            }
+        })
 }
 
 fn open_spotify() -> Result<(), String> {
@@ -1742,53 +1818,59 @@ fn filter_of(raw: &str) -> Option<&str> {
 
 /// Lo que se escribe después de `sp ` para llegar a una vista (sale su
 /// comando arriba y Enter la abre).
-const SUBMODES: [(&str, &str); 7] = [
+const SUBMODES: [(&str, &str); 14] = [
     ("biblioteca", "spotify:library"),
+    ("library", "spotify:library"),
     ("cola", "spotify:queue"),
+    ("queue", "spotify:queue"),
     ("dispositivos", "spotify:devices"),
+    ("devices", "spotify:devices"),
     ("letra", "spotify:lyrics"),
+    ("lyrics", "spotify:lyrics"),
     ("agregar", "spotify:add"),
+    ("add", "spotify:add"),
     ("quitar", "spotify:remove"),
+    ("remove", "spotify:remove"),
     ("tocar", "spotify:just-play"),
+    ("play", "spotify:just-play"),
 ];
 
 /// Los comandos de Spotify en la búsqueda normal (se les puede dar atajo).
-/// `(clave, título, subtítulo, id, ícono, botón, palabras)`. Como en Raycast,
-/// el título va sin "Spotify:" y el subtítulo dice de qué herramienta es.
-const COMMAND_DEFS: &[(&str, &str, &str, u32, &str, &str, &str)] = &[
-    ("spotify:open", "Ahora suena", "Spotify", OPEN_MODE, "music", "Abrir", "spotify musica cancion ahora suena reproductor player now playing"),
-    (CURRENT_KEY, "Canción actual", "Spotify", OPEN_MODE, "music", "Abrir", "spotify current track cancion actual que suena"),
-    ("spotify:just-play", "Solo reproducir", "Spotify", OPEN_SUB, "sp-play", "Abrir", "spotify just play solo reproducir tocar poner cancion"),
-    ("spotify:dj", "Empezar DJ", "Spotify", START_DJ, "sp-dj", "Ejecutar", "spotify start dj empezar iniciar"),
-    ("spotify:playpause", "Reproducir o pausar", "Spotify", PLAY_PAUSE, "sp-play", "Ejecutar", "spotify play pause pausar reproducir musica toggle"),
-    ("spotify:next", "Siguiente canción", "Spotify", NEXT, "sp-next", "Ejecutar", "spotify next siguiente saltar cancion"),
-    ("spotify:previous", "Canción anterior", "Spotify", PREVIOUS, "sp-previous", "Ejecutar", "spotify previous anterior atras cancion"),
-    ("spotify:shuffle", "Aleatorio", "Spotify", SHUFFLE, "sp-shuffle", "Ejecutar", "spotify shuffle aleatorio mezclar"),
-    ("spotify:repeat", "Repetir", "Spotify", REPEAT, "sp-repeat", "Ejecutar", "spotify repeat repetir cycle"),
-    ("spotify:restart", "Volver a empezar", "Spotify", RESTART, "sp-restart", "Ejecutar", "spotify replay reiniciar volver empezar inicio"),
-    ("spotify:forward", "Adelantar 15 segundos", "Spotify", FORWARD, "sp-forward", "Ejecutar", "spotify skip adelantar 15 segundos avanzar"),
-    ("spotify:back", "Atrasar 15 segundos", "Spotify", BACK, "sp-back", "Ejecutar", "spotify back atrasar retroceder 15 segundos"),
-    ("spotify:volume-up", "Subir volumen", "Spotify", VOLUME_UP, "sp-volume-up", "Ejecutar", "spotify volume up subir volumen"),
-    ("spotify:volume-down", "Bajar volumen", "Spotify", VOLUME_DOWN, "sp-volume-down", "Ejecutar", "spotify volume down bajar volumen"),
-    ("spotify:volume-0", "Silenciar", "Spotify", VOLUME_SET, "sp-mute", "Ejecutar", "spotify volumen 0 mute silenciar"),
-    ("spotify:volume-25", "Volumen al 25 %", "Spotify", VOLUME_SET + 25, "sp-volume", "Ejecutar", "spotify volumen 25"),
-    ("spotify:volume-50", "Volumen al 50 %", "Spotify", VOLUME_SET + 50, "sp-volume", "Ejecutar", "spotify volumen 50"),
-    ("spotify:volume-75", "Volumen al 75 %", "Spotify", VOLUME_SET + 75, "sp-volume", "Ejecutar", "spotify volumen 75"),
-    ("spotify:volume-100", "Volumen al 100 %", "Spotify", VOLUME_SET + 100, "sp-volume", "Ejecutar", "spotify volumen 100 maximo"),
-    ("spotify:volume", "Poner volumen…", "Spotify", OPEN_SUB, "sp-volume", "Abrir", "spotify set volume volumen poner"),
-    ("spotify:copy-url", "Copiar enlace", "Spotify", COPY_URL, "sp-link", "Copiar", "spotify copy url copiar enlace link compartir"),
-    ("spotify:copy-embed", "Copiar código para insertar", "Spotify", COPY_EMBED, "sp-embed", "Copiar", "spotify copy embed code copiar codigo insertar web iframe"),
-    ("spotify:copy-song", "Copiar artista y título", "Spotify", COPY_SONG, "sp-copy", "Copiar", "spotify copy artist title copiar artista titulo cancion"),
-    ("spotify:like", "Me gusta", "Spotify", LIKE, "sp-like", "Ejecutar", "spotify like me gusta guardar corazon favorito"),
-    ("spotify:unlike", "Ya no me gusta", "Spotify", UNLIKE, "sp-unlike", "Ejecutar", "spotify dislike ya no me gusta quitar"),
-    ("spotify:add", "Agregar a una playlist", "Spotify", OPEN_SUB, "sp-add", "Abrir", "spotify add playlist agregar anadir lista"),
-    ("spotify:remove", "Quitar de una playlist", "Spotify", OPEN_SUB, "sp-remove", "Abrir", "spotify remove playlist quitar lista"),
-    ("spotify:radio", "Iniciar radio", "Spotify", RADIO, "sp-radio", "Ejecutar", "spotify radio start iniciar parecida"),
-    ("spotify:search", "Buscar", "Spotify", OPEN_SUB, "sp-search", "Abrir", "spotify search buscar cancion artista album"),
-    ("spotify:library", "Tu biblioteca", "Spotify", OPEN_SUB, "sp-library", "Abrir", "spotify library biblioteca playlists albumes"),
-    ("spotify:queue", "Cola de reproducción", "Spotify", OPEN_SUB, "sp-queue", "Abrir", "spotify queue cola siguiente lista"),
-    ("spotify:devices", "Elegir dispositivo", "Spotify", OPEN_SUB, "sp-devices", "Abrir", "spotify devices dispositivo parlante celular"),
-    ("spotify:lyrics", "Letra", "Spotify", OPEN_SUB, "sp-lyrics", "Abrir", "spotify lyrics letra cancion"),
+/// `(clave, título ES, título EN, id, ícono, botón ES, botón EN, action_icon, palabras)`.
+const COMMAND_DEFS: &[(&str, &str, &str, u32, &str, &str, &str, &str, &str)] = &[
+    ("spotify:open", "Ahora suena", "Now Playing", OPEN_MODE, "music", "Abrir", "Open", "app", "spotify musica music cancion song ahora suena reproductor player now playing"),
+    (CURRENT_KEY, "Canción actual", "Current Track", OPEN_MODE, "music", "Abrir", "Open", "app", "spotify current track cancion actual que suena"),
+    ("spotify:just-play", "Solo reproducir", "Just Play", OPEN_SUB, "sp-play", "Abrir", "Open", "play", "spotify just play solo reproducir tocar poner cancion"),
+    ("spotify:dj", "Empezar DJ", "Start DJ", START_DJ, "sp-dj", "Ejecutar", "Run", "music", "spotify start dj empezar iniciar"),
+    ("spotify:playpause", "Reproducir o pausar", "Play / Pause", PLAY_PAUSE, "sp-play", "Ejecutar", "Run", "play", "spotify play pause pausar reproducir musica toggle"),
+    ("spotify:next", "Siguiente canción", "Next Track", NEXT, "sp-next", "Ejecutar", "Run", "next", "spotify next siguiente saltar cancion"),
+    ("spotify:previous", "Canción anterior", "Previous Track", PREVIOUS, "sp-previous", "Ejecutar", "Run", "previous", "spotify previous anterior atras cancion"),
+    ("spotify:shuffle", "Aleatorio", "Toggle Shuffle", SHUFFLE, "sp-shuffle", "Ejecutar", "Run", "shuffle", "spotify shuffle aleatorio mezclar"),
+    ("spotify:repeat", "Repetir", "Toggle Repeat", REPEAT, "sp-repeat", "Ejecutar", "Run", "repeat", "spotify repeat repetir cycle"),
+    ("spotify:restart", "Volver a empezar", "Restart Track", RESTART, "sp-restart", "Ejecutar", "Run", "restart", "spotify replay restart reiniciar volver empezar inicio"),
+    ("spotify:forward", "Adelantar 15 segundos", "Skip Forward 15 Seconds", FORWARD, "sp-forward", "Ejecutar", "Run", "forward15", "spotify skip forward adelantar 15 segundos avanzar"),
+    ("spotify:back", "Atrasar 15 segundos", "Skip Back 15 Seconds", BACK, "sp-back", "Ejecutar", "Run", "back15", "spotify back rewind atrasar retroceder 15 segundos"),
+    ("spotify:volume-up", "Subir volumen", "Volume Up", VOLUME_UP, "sp-volume-up", "Ejecutar", "Run", "volume-up", "spotify volume up subir volumen"),
+    ("spotify:volume-down", "Bajar volumen", "Volume Down", VOLUME_DOWN, "sp-volume-down", "Ejecutar", "Run", "volume-down", "spotify volume down bajar volumen"),
+    ("spotify:volume-0", "Silenciar", "Mute Volume", VOLUME_SET, "sp-mute", "Ejecutar", "Run", "volume", "spotify volumen 0 mute silenciar"),
+    ("spotify:volume-25", "Volumen al 25 %", "Volume 25%", VOLUME_SET + 25, "sp-volume", "Ejecutar", "Run", "volume", "spotify volumen volume 25"),
+    ("spotify:volume-50", "Volumen al 50 %", "Volume 50%", VOLUME_SET + 50, "sp-volume", "Ejecutar", "Run", "volume", "spotify volumen volume 50"),
+    ("spotify:volume-75", "Volumen al 75 %", "Volume 75%", VOLUME_SET + 75, "sp-volume", "Ejecutar", "Run", "volume", "spotify volumen volume 75"),
+    ("spotify:volume-100", "Volumen al 100 %", "Volume 100%", VOLUME_SET + 100, "sp-volume", "Ejecutar", "Run", "volume", "spotify volumen volume 100 maximo max"),
+    ("spotify:volume", "Poner volumen…", "Set Volume…", OPEN_SUB, "sp-volume", "Abrir", "Open", "volume", "spotify set volume volumen poner"),
+    ("spotify:copy-url", "Copiar enlace", "Copy Link", COPY_URL, "sp-link", "Copiar", "Copy", "link", "spotify copy url link copiar enlace compartir"),
+    ("spotify:copy-embed", "Copiar código para insertar", "Copy Embed Code", COPY_EMBED, "sp-embed", "Copiar", "Copy", "code", "spotify copy embed code copiar codigo insertar web iframe"),
+    ("spotify:copy-song", "Copiar artista y título", "Copy Artist and Title", COPY_SONG, "sp-copy", "Copiar", "Copy", "clipboard", "spotify copy artist title copiar artista titulo cancion"),
+    ("spotify:like", "Me gusta", "Like Current Track", LIKE, "sp-like", "Ejecutar", "Run", "heart", "spotify like me gusta guardar corazon favorito"),
+    ("spotify:unlike", "Ya no me gusta", "Dislike Current Track", UNLIKE, "sp-unlike", "Ejecutar", "Run", "heart-off", "spotify dislike unlike ya no me gusta quitar"),
+    ("spotify:add", "Agregar a una playlist", "Add to Playlist", OPEN_SUB, "sp-add", "Abrir", "Open", "playlist-add", "spotify add playlist agregar anadir lista"),
+    ("spotify:remove", "Quitar de una playlist", "Remove from Playlist", OPEN_SUB, "sp-remove", "Abrir", "Open", "playlist-add", "spotify remove playlist quitar lista"),
+    ("spotify:radio", "Iniciar radio", "Start Radio", RADIO, "sp-radio", "Ejecutar", "Run", "music", "spotify radio start iniciar parecida"),
+    ("spotify:search", "Buscar", "Search", OPEN_SUB, "sp-search", "Abrir", "Open", "search", "spotify search buscar cancion artista album"),
+    ("spotify:library", "Tu biblioteca", "Your Library", OPEN_SUB, "sp-library", "Abrir", "Open", "library", "spotify library biblioteca playlists albumes"),
+    ("spotify:queue", "Cola de reproducción", "Queue", OPEN_SUB, "sp-queue", "Abrir", "Open", "list", "spotify queue cola siguiente lista"),
+    ("spotify:devices", "Elegir dispositivo", "Choose Device", OPEN_SUB, "sp-devices", "Abrir", "Open", "devices", "spotify devices dispositivo parlante celular"),
+    ("spotify:lyrics", "Letra", "Lyrics", OPEN_SUB, "sp-lyrics", "Abrir", "Open", "app", "spotify lyrics letra cancion"),
 ];
 
 /// El texto que escribe un comando que abre un modo.
@@ -1808,25 +1890,38 @@ fn sub_query(key: &str) -> String {
 }
 
 fn command(key: &str) -> Option<(ResultItem, &'static str)> {
-    let &(key, title, subtitle, id, glyph, label, words) =
+    let &(key, title_es, title_en, id, glyph, label_es, label_en, action_icon, words) =
         COMMAND_DEFS.iter().find(|d| d.0 == key)?;
+    let (title, alt) = if i18n::is_en() {
+        (title_en, title_es)
+    } else {
+        (title_es, title_en)
+    };
     let mut item = ResultItem::new(key, title, Action::Custom(id))
-        .subtitle(subtitle)
-        .kind("Comando")
-        .primary_label(label)
+        .alt_title(alt)
+        .subtitle("Spotify")
+        .command()
+        .primary_label(t(label_es, label_en))
+        .primary_icon(action_icon)
         .icon(Icon::Builtin(glyph));
     // Como en Raycast: el número se escribe en una casilla al lado de la
     // búsqueda (con un atajo, sin casilla, abre la vista del volumen).
     if key == "spotify:volume" {
-        item = item.argument("Volumen").primary_label("Poner");
+        item = item
+            .numeric_argument(t("Volumen", "Volume"))
+            .primary_label(t("Poner", "Set"));
     }
     Some((item, words))
 }
 
-/// "vol 40" → `Some(Some(40))`; "vol" → `Some(None)`.
+/// "vol 40", "volumen 40", "volume 40" → `Some(Some(40))`; "vol" → `Some(None)`.
 fn volume_query(filter: &str) -> Option<Option<u32>> {
     let rest = filter.strip_prefix("vol")?;
-    let rest = rest.strip_prefix("umen").unwrap_or(rest).trim();
+    let rest = rest
+        .strip_prefix("umen")
+        .or_else(|| rest.strip_prefix("ume"))
+        .unwrap_or(rest)
+        .trim();
     if rest.is_empty() {
         return Some(None);
     }
@@ -1888,7 +1983,10 @@ impl SpotifyProvider {
     }
 
     fn api(&self) -> Result<Api, String> {
-        let dir = self.dir().ok_or("No se encontró la carpeta de caché")?;
+        let dir = self.dir().ok_or(t(
+            "No se encontró la carpeta de caché",
+            "Cache folder not found",
+        ))?;
         if !Api::connected(dir) {
             return Err(ApiError::NotConnected.message());
         }
@@ -1897,18 +1995,20 @@ impl SpotifyProvider {
 
     /// La tarjeta "Ahora suena" (Enter: pausar o seguir).
     fn card(&self, np: &NowPlaying) -> ResultItem {
-        let (title, subtitle, label, id) = if !np.running {
+        let (title, subtitle, label, icon, id) = if !np.running {
             (
-                "Spotify no está abierto".to_string(),
-                "Enter lo abre".to_string(),
-                "Abrir Spotify",
+                t("Spotify no está abierto", "Spotify isn't open").to_string(),
+                t("Enter lo abre", "Press Enter to open").to_string(),
+                t("Abrir Spotify", "Open Spotify"),
+                "app",
                 OPEN_APP,
             )
         } else if np.title.is_empty() {
             (
-                "Nada sonando".to_string(),
-                "Elige algo en Spotify".to_string(),
-                "Reproducir",
+                t("Nada sonando", "Nothing playing").to_string(),
+                t("Elige algo en Spotify", "Pick something in Spotify").to_string(),
+                t("Reproducir", "Play"),
+                "play",
                 PLAY_PAUSE,
             )
         } else {
@@ -1921,7 +2021,12 @@ impl SpotifyProvider {
             (
                 np.title.clone(),
                 detail,
-                if np.playing { "Pausar" } else { "Reproducir" },
+                if np.playing {
+                    t("Pausar", "Pause")
+                } else {
+                    t("Reproducir", "Play")
+                },
+                if np.playing { "pause" } else { "play" },
                 PLAY_PAUSE,
             )
         };
@@ -1929,6 +2034,7 @@ impl SpotifyProvider {
             .subtitle(subtitle)
             .kind("Spotify")
             .primary_label(label)
+            .primary_icon(icon)
             .no_usage()
             .icon(Icon::Builtin("music"))
             .score(score::TOP * 2);
@@ -1938,65 +2044,172 @@ impl SpotifyProvider {
                 // Si se sabe si ya te gusta, solo la que sirve.
                 let liked = self.control.about(np).and_then(|a| a.liked);
                 if liked != Some(true) {
-                    item = item.extra_key("Me gusta", Action::Custom(LIKE), "Ctrl+L");
+                    item = item.extra_key_styled(
+                        t("Me gusta", "Like"),
+                        Action::Custom(LIKE),
+                        "Ctrl+L",
+                        ActionStyle::new("heart", 11),
+                    );
                 }
                 if liked != Some(false) {
-                    item = item.extra_key("Ya no me gusta", Action::Custom(UNLIKE), "Ctrl+D");
+                    item = item.extra_key_styled(
+                        t("Ya no me gusta", "Dislike"),
+                        Action::Custom(UNLIKE),
+                        "Ctrl+D",
+                        ActionStyle::new("heart-off", 11),
+                    );
                 }
             }
             item = item
-                .extra_key("Siguiente canción", Action::Custom(NEXT), "Ctrl+Right")
-                .extra_key("Canción anterior", Action::Custom(PREVIOUS), "Ctrl+Left")
-                .extra_key("Iniciar radio de la canción", Action::Custom(RADIO), "Ctrl+Shift+R");
+                .extra_key_styled(
+                    t("Siguiente canción", "Next Track"),
+                    Action::Custom(NEXT),
+                    "Ctrl+Right",
+                    ActionStyle::new("next", 12),
+                )
+                .extra_key_styled(
+                    t("Canción anterior", "Previous Track"),
+                    Action::Custom(PREVIOUS),
+                    "Ctrl+Left",
+                    ActionStyle::new("previous", 12),
+                )
+                .extra_key_styled(
+                    t("Iniciar radio de la canción", "Start Track Radio"),
+                    Action::Custom(RADIO),
+                    "Ctrl+Shift+R",
+                    ActionStyle::new("music", 13),
+                );
             if connected && !np.album.is_empty() {
-                item = item.extra_key("Ir al álbum", Action::Custom(OPEN_NOW_ALBUM), "Ctrl+Shift+A");
+                item = item.extra_key_styled(
+                    t("Ir al álbum", "Go to Album"),
+                    Action::Custom(OPEN_NOW_ALBUM),
+                    "Ctrl+Shift+A",
+                    ActionStyle::new("list", 13),
+                );
             }
             if connected {
                 item = item
-                    .extra_key("Agregar a una playlist", Action::Custom(OPEN_ADD), "Ctrl+Shift+P")
-                    .extra_key("Elegir dispositivo", Action::Custom(OPEN_DEVICES), "Ctrl+Shift+K");
+                    .extra_key_styled(
+                        t("Agregar a una playlist", "Add to Playlist"),
+                        Action::Custom(OPEN_ADD),
+                        "Ctrl+Shift+P",
+                        ActionStyle::new("playlist-add", 13),
+                    )
+                    .extra_key_styled(
+                        t("Elegir dispositivo", "Choose Device"),
+                        Action::Custom(OPEN_DEVICES),
+                        "Ctrl+Shift+K",
+                        ActionStyle::new("devices", 13),
+                    );
             }
             if let Some(on) = np.shuffle {
-                item = item.extra(
-                    if on { "Desactivar aleatorio" } else { "Activar aleatorio" },
+                item = item.extra_styled(
+                    if on {
+                        t("Desactivar aleatorio", "Turn Shuffle Off")
+                    } else {
+                        t("Activar aleatorio", "Turn Shuffle On")
+                    },
                     Action::Custom(SHUFFLE),
+                    ActionStyle::new("shuffle", 14),
                 );
             }
             if let Some(r) = np.repeat {
-                item = item.extra(
-                    format!("Repetir: {}", r.next().label()),
+                item = item.extra_styled(
+                    format!("{}: {}", t("Repetir", "Repeat"), r.next().label()),
                     Action::Custom(REPEAT),
+                    ActionStyle::new("repeat", 14),
                 );
             }
             item = item
-                .extra("Volver a empezar", Action::Custom(RESTART))
-                .extra("Adelantar 15 segundos", Action::Custom(FORWARD))
-                .extra("Atrasar 15 segundos", Action::Custom(BACK))
-                .extra("Subir volumen", Action::Custom(VOLUME_UP))
-                .extra("Bajar volumen", Action::Custom(VOLUME_DOWN));
+                .extra_styled(
+                    t("Volver a empezar", "Restart Track"),
+                    Action::Custom(RESTART),
+                    ActionStyle::new("restart", 14),
+                )
+                .extra_styled(
+                    t("Adelantar 15 segundos", "Skip Forward 15 Seconds"),
+                    Action::Custom(FORWARD),
+                    ActionStyle::new("forward15", 14),
+                )
+                .extra_styled(
+                    t("Atrasar 15 segundos", "Skip Back 15 Seconds"),
+                    Action::Custom(BACK),
+                    ActionStyle::new("back15", 14),
+                )
+                .extra_styled(
+                    t("Subir volumen", "Volume Up"),
+                    Action::Custom(VOLUME_UP),
+                    ActionStyle::new("volume-up", 14),
+                )
+                .extra_styled(
+                    t("Bajar volumen", "Volume Down"),
+                    Action::Custom(VOLUME_DOWN),
+                    ActionStyle::new("volume-down", 14),
+                );
             let song = np.song();
             if !song.is_empty() {
-                item = item.extra_key("Copiar artista y título", Action::Copy(song), "Ctrl+Shift+T");
+                item = item.extra_key_styled(
+                    t("Copiar artista y título", "Copy Artist and Title"),
+                    Action::Copy(song),
+                    "Ctrl+Shift+T",
+                    ActionStyle::new("clipboard", 1),
+                );
             }
             if connected {
                 item = item
-                    .extra_key("Copiar enlace de la canción", Action::Custom(COPY_URL), "Ctrl+Shift+C")
-                    .extra_key("Copiar código para insertar", Action::Custom(COPY_EMBED), "Ctrl+Shift+E");
+                    .extra_key_styled(
+                        t("Copiar enlace de la canción", "Copy Track Link"),
+                        Action::Custom(COPY_URL),
+                        "Ctrl+Shift+C",
+                        ActionStyle::new("link", 1),
+                    )
+                    .extra_key_styled(
+                        t("Copiar código para insertar", "Copy Embed Code"),
+                        Action::Custom(COPY_EMBED),
+                        "Ctrl+Shift+E",
+                        ActionStyle::new("code", 1),
+                    );
             }
         }
         item = item
-            .extra_key("Tu biblioteca", Action::Custom(OPEN_LIBRARY), "Ctrl+Shift+L")
-            .extra_key("Buscar", Action::Custom(OPEN_SEARCH), "Ctrl+Shift+F")
-            .extra_key("Actualizar", Action::Custom(REFRESH), "Ctrl+R");
+            .extra_key_styled(
+                t("Tu biblioteca", "Your Library"),
+                Action::Custom(OPEN_LIBRARY),
+                "Ctrl+Shift+L",
+                ActionStyle::new("library", 15),
+            )
+            .extra_key_styled(
+                t("Buscar", "Search"),
+                Action::Custom(OPEN_SEARCH),
+                "Ctrl+Shift+F",
+                ActionStyle::new("search", 15),
+            )
+            .extra_key_styled(
+                t("Actualizar", "Refresh"),
+                Action::Custom(REFRESH),
+                "Ctrl+R",
+                ActionStyle::new("refresh", 15),
+            );
         if np.running {
-            item = item.extra("Abrir Spotify", Action::Custom(OPEN_APP));
+            item = item.extra_styled(
+                t("Abrir Spotify", "Open Spotify"),
+                Action::Custom(OPEN_APP),
+                ActionStyle::new("app", 2),
+            );
         }
         if self.on_settings.is_some() {
             let label = match self.control.auth_status() {
-                AuthStatus::Connected(_) => "Cuenta de Spotify…",
-                _ => "Conectar Spotify (buscar, biblioteca, me gusta…)…",
+                AuthStatus::Connected(_) => t("Cuenta de Spotify…", "Spotify Account…"),
+                _ => t(
+                    "Conectar Spotify (buscar, biblioteca, me gusta…)…",
+                    "Connect Spotify (search, library, liked…)…",
+                ),
             };
-            item = item.extra(label, Action::Custom(CONNECT_SETTINGS));
+            item = item.extra_styled(
+                label,
+                Action::Custom(CONNECT_SETTINGS),
+                ActionStyle::new("person", 2),
+            );
         }
         item
     }
@@ -2013,16 +2226,28 @@ impl SpotifyProvider {
 
     /// Algo falló: Enter lo intenta otra vez.
     fn failed(message: &str) -> ResultItem {
-        let mut item = Self::notice(message, "Enter lo intenta otra vez", "info")
-            .primary_label("Reintentar")
-            .extra_key("Actualizar", Action::Custom(REFRESH), "Ctrl+R");
+        let mut item = Self::notice(
+            message,
+            t("Enter lo intenta otra vez", "Press Enter to retry"),
+            "info",
+        )
+        .primary_label(t("Reintentar", "Retry"))
+        .primary_icon("refresh")
+        .extra_key_styled(
+            t("Actualizar", "Refresh"),
+            Action::Custom(REFRESH),
+            "Ctrl+R",
+            ActionStyle::new("refresh", 15),
+        );
         item.action = Action::Custom(REFRESH);
         item
     }
 
     /// Falta conectar la cuenta: Enter abre Ajustes > Spotify.
     fn connect_notice(title: &str) -> ResultItem {
-        let mut item = Self::notice(title, "Ajustes > Spotify", "info").primary_label("Conectar");
+        let mut item = Self::notice(title, t("Ajustes > Spotify", "Settings > Spotify"), "info")
+            .primary_label(t("Conectar", "Connect"))
+            .primary_icon("person");
         item.action = Action::Custom(CONNECT_SETTINGS);
         item
     }
@@ -2032,20 +2257,26 @@ impl SpotifyProvider {
         self.shown.clear();
         let entries = match state {
             ListState::Entries(entries) => arrange(entries),
-            ListState::Failed(e) => return out.push(Self::notice(&e, "No se pudo", "info")),
-            _ => return out.push(Self::notice("Cargando…", "Spotify", "music")),
+            ListState::Failed(e) => {
+                return out.push(Self::notice(&e, t("No se pudo", "Failed"), "info"));
+            }
+            _ => return out.push(Self::notice(t("Cargando…", "Loading…"), "Spotify", "music")),
         };
         if entries.is_empty() {
-            out.push(Self::notice("Nada por aquí", "Spotify", "music"));
+            out.push(Self::notice(
+                t("Nada por aquí", "Nothing here"),
+                "Spotify",
+                "music",
+            ));
         }
         let n = entries.len() as u32;
         for (i, e) in entries.into_iter().enumerate() {
             let kind = match e.kind.as_str() {
-                "track" => "Canción",
-                "artist" => "Artista",
-                "album" => "Álbum",
+                "track" => t("Canción", "Song"),
+                "artist" => t("Artista", "Artist"),
+                "album" => t("Álbum", "Album"),
                 "show" => "Podcast",
-                "episode" => "Episodio",
+                "episode" => t("Episodio", "Episode"),
                 _ => "Playlist",
             };
             let mut item = ResultItem::new(
@@ -2055,18 +2286,32 @@ impl SpotifyProvider {
             )
             .subtitle(e.subtitle.clone())
             .kind(kind)
-            .primary_label("Reproducir")
+            .primary_label(t("Reproducir", "Play"))
+            .primary_icon("play")
             .no_usage()
             .icon(self.cover(&e, "music"))
             .score(score::TOP + 400 + (n - i as u32));
-            if let Some(label) = open_label(&e.kind) {
-                item = item.extra_key(label, Action::Custom(OPEN_ENTRY), "Ctrl+Shift+A");
+            if let Some((label, icon)) = open_label(&e.kind) {
+                item = item.extra_key_styled(
+                    label,
+                    Action::Custom(OPEN_ENTRY),
+                    "Ctrl+Shift+A",
+                    ActionStyle::new(icon, 0),
+                );
             }
             if e.uri.starts_with("spotify:") {
-                item = item.extra("Abrir en Spotify", Action::Open(e.uri.clone()));
+                item = item.extra_styled(
+                    t("Abrir en Spotify", "Open in Spotify"),
+                    Action::Open(e.uri.clone()),
+                    ActionStyle::new("external", 1),
+                );
             }
             if !e.url.is_empty() {
-                item = item.extra("Copiar enlace", Action::Copy(e.url.clone()));
+                item = item.extra_styled(
+                    t("Copiar enlace", "Copy Link"),
+                    Action::Copy(e.url.clone()),
+                    ActionStyle::new("link", 1),
+                );
             }
             out.push(item);
             self.shown.push(e);
@@ -2094,7 +2339,7 @@ impl SpotifyProvider {
     fn current_label(&self, ask: bool) -> String {
         let np = self.control.now();
         if np.title.is_empty() {
-            return "Nada sonando".into();
+            return t("Nada sonando", "Nothing playing").into();
         }
         let mut label = np.title.clone();
         if !np.artist.is_empty() {
@@ -2120,12 +2365,23 @@ impl SpotifyProvider {
         for (i, text) in list.into_iter().take(10).enumerate() {
             out.push(
                 ResultItem::new(format!("spotify:row:recent:{i}"), text, Action::Custom(SEARCH_AGAIN))
-                    .section("Búsquedas recientes")
-                    .primary_label("Buscar otra vez")
+                    .section(t("Búsquedas recientes", "Recent Searches"))
+                    .primary_label(t("Buscar otra vez", "Search Again"))
+                    .primary_icon("search")
                     .no_usage()
                     .icon(Icon::Builtin("@search"))
-                    .extra_key("Borrar búsqueda", Action::Custom(FORGET_SEARCH), "Ctrl+X")
-                    .extra_key("Borrar todas las búsquedas", Action::Custom(FORGET_SEARCHES), "Ctrl+Shift+X")
+                    .extra_key_styled(
+                        t("Borrar búsqueda", "Remove Search"),
+                        Action::Custom(FORGET_SEARCH),
+                        "Ctrl+X",
+                        ActionStyle::danger("trash", 3),
+                    )
+                    .extra_key_styled(
+                        t("Borrar todas las búsquedas", "Clear All Searches"),
+                        Action::Custom(FORGET_SEARCHES),
+                        "Ctrl+Shift+X",
+                        ActionStyle::danger("trash", 3),
+                    )
                     .score(score::TOP + 400 - i as u32),
             );
         }
@@ -2136,7 +2392,10 @@ impl SpotifyProvider {
         self.shown.clear();
         self.typed = text.trim().to_string();
         if !self.connected() {
-            return out.push(Self::connect_notice("Conecta tu cuenta para reproducir"));
+            return out.push(Self::connect_notice(t(
+                "Conecta tu cuenta para reproducir",
+                "Connect your account to play",
+            )));
         }
         if self.typed.is_empty() {
             self.control.warm_up();
@@ -2145,18 +2404,34 @@ impl SpotifyProvider {
         match self.control.list(&format!("search:track:{}", self.typed)) {
             ListState::Entries(entries) => match entries.into_iter().next() {
                 Some(e) => {
-                    let mut item = self.entry_row(&e, 0, 1, "Se va a reproducir", None);
+                    let mut item = self.entry_row(
+                        &e,
+                        0,
+                        1,
+                        t("Se va a reproducir", "Ready to Play"),
+                        None,
+                    );
                     item.action = Action::Custom(PLAY_FIRST);
                     out.push(item);
                     self.shown.push(e);
                 }
-                None => out.push(Self::notice("No se encontró nada", "Prueba con otras palabras", "sp-play")),
+                None => out.push(Self::notice(
+                    t("No se encontró nada", "Nothing found"),
+                    t("Prueba con otras palabras", "Try different words"),
+                    "sp-play",
+                )),
             },
-            ListState::Failed(e) => out.push(Self::notice(&e, "No se pudo", "info")),
+            ListState::Failed(e) => out.push(Self::notice(&e, t("No se pudo", "Failed"), "info")),
             _ => {
                 // Enter funciona aunque todavía no haya llegado.
-                let mut waiting = Self::notice(&format!("Reproducir «{}»", self.typed), "Buscando…", "sp-play")
-                    .primary_label("Reproducir");
+                let title = if i18n::is_en() {
+                    format!("Play “{}”", self.typed)
+                } else {
+                    format!("Reproducir «{}»", self.typed)
+                };
+                let mut waiting = Self::notice(&title, t("Buscando…", "Searching…"), "sp-play")
+                    .primary_label(t("Reproducir", "Play"))
+                    .primary_icon("play");
                 waiting.action = Action::Custom(PLAY_FIRST);
                 out.push(waiting);
             }
@@ -2222,7 +2497,15 @@ impl SpotifyProvider {
         if let Ok(mut lists) = self.control.inner.lists.lock()
             && let Some(ListState::Entries(devices)) = lists.get_mut("devices")
         {
-            devices.iter_mut().filter(|d| d.flag).for_each(|d| d.detail = format!("{level} %"));
+            let pct = if i18n::is_en() {
+                format!("{level}%")
+            } else {
+                format!("{level} %")
+            };
+            devices
+                .iter_mut()
+                .filter(|d| d.flag)
+                .for_each(|d| d.detail = pct.clone());
         }
         self.control.inner.changed.store(true, Ordering::Release);
         Ok(level)
@@ -2231,12 +2514,15 @@ impl SpotifyProvider {
     /// `sp vol` y `sp vol 40`: el volumen de Spotify, no el de Windows.
     fn volume_rows(&self, wanted: Option<u32>, out: &mut Vec<ResultItem>) {
         if !self.connected() {
-            return out.push(Self::connect_notice("Conecta tu cuenta para cambiar el volumen"));
+            return out.push(Self::connect_notice(t(
+                "Conecta tu cuenta para cambiar el volumen",
+                "Connect your account to change volume",
+            )));
         }
         let current = match self.control.list("devices") {
             ListState::Entries(devices) => match devices.iter().find(|d| d.flag) {
-                Some(d) if !d.detail.is_empty() => format!("Ahora: {}", d.detail),
-                _ => "Spotify no está sonando".to_string(),
+                Some(d) if !d.detail.is_empty() => format!("{}: {}", t("Ahora", "Now"), d.detail),
+                _ => t("Spotify no está sonando", "Spotify isn't playing").to_string(),
             },
             _ => String::new(),
         };
@@ -2244,14 +2530,19 @@ impl SpotifyProvider {
         // al lado de la búsqueda. Lo escrito después de "vol" ya no cuenta.
         let _ = wanted;
         out.push(
-            ResultItem::new(VOLUME_ROW_KEY, "Poner volumen", Action::Custom(OPEN_SUB))
-                .subtitle(current)
-                .kind("Spotify")
-                .primary_label("Poner")
-                .argument("Volumen")
-                .no_usage()
-                .icon(Icon::Builtin("sp-volume"))
-                .score(score::TOP + 400),
+            ResultItem::new(
+                VOLUME_ROW_KEY,
+                t("Poner volumen", "Set Volume"),
+                Action::Custom(OPEN_SUB),
+            )
+            .subtitle(current)
+            .kind("Spotify")
+            .primary_label(t("Poner", "Set"))
+            .primary_icon("volume")
+            .numeric_argument(t("Volumen", "Volume"))
+            .no_usage()
+            .icon(Icon::Builtin("sp-volume"))
+            .score(score::TOP + 400),
         );
     }
 
@@ -2261,7 +2552,10 @@ impl SpotifyProvider {
         self.shown.clear();
         self.places.clear();
         if !self.connected() {
-            return out.push(Self::connect_notice("Conecta tu cuenta para ver la cola"));
+            return out.push(Self::connect_notice(t(
+                "Conecta tu cuenta para ver la cola",
+                "Connect your account to view the queue",
+            )));
         }
         // Cambió la canción: se pide la cola otra vez (sigue viéndose la de antes).
         let song = np.song();
@@ -2272,11 +2566,26 @@ impl SpotifyProvider {
         let entries = match self.control.list("queue") {
             ListState::Entries(entries) => entries,
             ListState::Failed(e) => return out.push(Self::failed(&e)),
-            _ => return out.push(Self::notice("Cargando la cola…", "Spotify", "sp-queue")),
+            _ => {
+                return out.push(Self::notice(
+                    t("Cargando la cola…", "Loading queue…"),
+                    "Spotify",
+                    "sp-queue",
+                ));
+            }
         };
         if entries.is_empty() {
-            let notice = Self::notice("La cola está vacía", "Pon algo a sonar en Spotify", "sp-queue");
-            return out.push(notice.extra_key("Actualizar", Action::Custom(REFRESH), "Ctrl+R"));
+            let notice = Self::notice(
+                t("La cola está vacía", "The queue is empty"),
+                t("Pon algo a sonar en Spotify", "Play something in Spotify"),
+                "sp-queue",
+            );
+            return out.push(notice.extra_key_styled(
+                t("Actualizar", "Refresh"),
+                Action::Custom(REFRESH),
+                "Ctrl+R",
+                ActionStyle::new("refresh", 15),
+            ));
         }
         // El primer lugar es siempre el de lo que suena.
         let first = usize::from(!entries[0].flag);
@@ -2288,25 +2597,38 @@ impl SpotifyProvider {
             .map(|(i, e)| (i + first, e))
             .collect();
         if picked.is_empty() {
-            return out.push(Self::notice("Nada de la cola coincide", "Prueba con otras palabras", "sp-queue"));
+            return out.push(Self::notice(
+                t("Nada de la cola coincide", "No matching items in queue"),
+                t("Prueba con otras palabras", "Try different words"),
+                "sp-queue",
+            ));
         }
         let n = picked.len() as u32;
         // ¿Lo que suena es lo de este computador? (Puede ser el celular.)
         let here = |e: &Entry| np.running && np.title == e.title;
         for (i, (place, e)) in picked.into_iter().enumerate() {
-            let section = if e.flag { "Sonando ahora" } else { "A continuación" };
-            let mut item = self
-                .entry_row(&e, i, n, section, None)
-                .extra_key("Actualizar", Action::Custom(REFRESH), "Ctrl+R");
+            let section = if e.flag {
+                t("Sonando ahora", "Now Playing")
+            } else {
+                t("A continuación", "Next Up")
+            };
+            let mut item = self.entry_row(&e, i, n, section, None).extra_key_styled(
+                t("Actualizar", "Refresh"),
+                Action::Custom(REFRESH),
+                "Ctrl+R",
+                ActionStyle::new("refresh", 15),
+            );
             if e.flag {
                 item.action = Action::Custom(TOGGLE_QUEUE);
-                item.primary_label = Some(match (here(&e), np.playing) {
-                    (true, true) => "Pausar",
-                    (true, false) => "Reproducir",
-                    _ => "Pausar o seguir",
-                });
+                let (label, icon) = match (here(&e), np.playing) {
+                    (true, true) => (t("Pausar", "Pause"), "pause"),
+                    (true, false) => (t("Reproducir", "Play"), "play"),
+                    _ => (t("Pausar o seguir", "Play / Pause"), "play"),
+                };
+                item.primary_label = Some(label);
+                item.primary_style = ActionStyle::icon(icon);
                 if here(&e) && !np.playing {
-                    item = item.tag("En pausa", 0xD97706);
+                    item = item.tag(t("En pausa", "Paused"), 0xD97706);
                 }
             } else {
                 item.action = Action::Custom(SKIP_TO);
@@ -2321,12 +2643,21 @@ impl SpotifyProvider {
     fn device_rows(&mut self, text: &str, out: &mut Vec<ResultItem>) {
         self.shown.clear();
         if !self.connected() {
-            return out.push(Self::connect_notice("Conecta tu cuenta para elegir el dispositivo"));
+            return out.push(Self::connect_notice(t(
+                "Conecta tu cuenta para elegir el dispositivo",
+                "Connect your account to choose a device",
+            )));
         }
         let devices = match self.control.list("devices") {
             ListState::Entries(devices) => devices,
             ListState::Failed(e) => return out.push(Self::failed(&e)),
-            _ => return out.push(Self::notice("Buscando dispositivos…", "Spotify", "sp-devices")),
+            _ => {
+                return out.push(Self::notice(
+                    t("Buscando dispositivos…", "Searching for devices…"),
+                    "Spotify",
+                    "sp-devices",
+                ));
+            }
         };
         let matches = matcher(text);
         let picked: Vec<Entry> = devices
@@ -2334,8 +2665,20 @@ impl SpotifyProvider {
             .filter(|e| matches(&[&e.title, &e.subtitle]))
             .collect();
         if picked.is_empty() {
-            let notice = Self::notice("No hay dispositivos", "Abre Spotify en alguno con tu cuenta", "sp-devices");
-            return out.push(notice.extra_key("Actualizar", Action::Custom(REFRESH), "Ctrl+R"));
+            let notice = Self::notice(
+                t("No hay dispositivos", "No devices available"),
+                t(
+                    "Abre Spotify en alguno con tu cuenta",
+                    "Open Spotify on a device signed into your account",
+                ),
+                "sp-devices",
+            );
+            return out.push(notice.extra_key_styled(
+                t("Actualizar", "Refresh"),
+                Action::Custom(REFRESH),
+                "Ctrl+R",
+                ActionStyle::new("refresh", 15),
+            ));
         }
         let n = picked.len() as u32;
         for (i, e) in picked.into_iter().enumerate() {
@@ -2345,14 +2688,20 @@ impl SpotifyProvider {
                 Action::Custom(TRANSFER),
             )
             .subtitle(e.subtitle.clone())
-            .section("Dispositivos")
-            .primary_label("Pasar la música aquí")
+            .section(t("Dispositivos", "Devices"))
+            .primary_label(t("Pasar la música aquí", "Transfer Playback Here"))
+            .primary_icon("devices")
             .no_usage()
             .icon(Icon::Builtin("sp-devices"))
-            .extra_key("Actualizar", Action::Custom(REFRESH), "Ctrl+R")
+            .extra_key_styled(
+                t("Actualizar", "Refresh"),
+                Action::Custom(REFRESH),
+                "Ctrl+R",
+                ActionStyle::new("refresh", 15),
+            )
             .score(score::TOP + 400 + (n - i as u32));
             if e.flag {
-                item = item.tag("Sonando aquí", GREEN);
+                item = item.tag(t("Sonando aquí", "Playing Here"), GREEN);
             }
             out.push(item);
             self.shown.push(e);
@@ -2364,14 +2713,23 @@ impl SpotifyProvider {
     fn picker_rows(&mut self, view: View, text: &str, out: &mut Vec<ResultItem>) {
         self.shown.clear();
         if !self.connected() {
-            return out.push(Self::connect_notice("Conecta tu cuenta para ver tus playlists"));
+            return out.push(Self::connect_notice(t(
+                "Conecta tu cuenta para ver tus playlists",
+                "Connect your account to view your playlists",
+            )));
         }
         let remove = view == View::Remove;
         let glyph = if remove { "sp-remove" } else { "sp-add" };
         let picker = match self.control.list(&self.picker_req()) {
             ListState::Playlists(picker) => picker,
             ListState::Failed(e) => return out.push(Self::failed(&e)),
-            _ => return out.push(Self::notice("Cargando tus playlists…", "Spotify", glyph)),
+            _ => {
+                return out.push(Self::notice(
+                    t("Cargando tus playlists…", "Loading your playlists…"),
+                    "Spotify",
+                    glyph,
+                ));
+            }
         };
         let title = &picker.song.1;
         let has = |e: &Entry| picker.has.get(&e.uri).copied();
@@ -2384,50 +2742,103 @@ impl SpotifyProvider {
             .collect();
         let unknown = picker.list.iter().filter(|e| has(e).is_none()).count();
         let n = picked.len() as u32;
-        let section = if remove { format!("Quitar «{title}» de") } else { format!("Agregar «{title}» a") };
+        let section = if remove {
+            if i18n::is_en() {
+                format!("Remove “{title}” from")
+            } else {
+                format!("Quitar «{title}» de")
+            }
+        } else if i18n::is_en() {
+            format!("Add “{title}” to")
+        } else {
+            format!("Agregar «{title}» a")
+        };
         for (i, e) in picked.into_iter().enumerate() {
             let inside = has(e) == Some(true);
+            let (primary, icon) = if remove {
+                (t("Quitar de aquí", "Remove from Here"), "minus")
+            } else if inside {
+                (t("Ya está agregada", "Already Added"), "check")
+            } else {
+                (t("Agregar aquí", "Add Here"), "plus")
+            };
             let mut item = ResultItem::new(
                 format!("spotify:row:{i}:{}", e.uri),
                 e.title.clone(),
                 Action::Custom(if remove { DROP } else { PICK }),
             )
             .section(section.clone())
-            .primary_label(if remove {
-                "Quitar de aquí"
-            } else if inside {
-                "Ya está agregada"
-            } else {
-                "Agregar aquí"
-            })
+            .primary_label(primary)
+            .primary_icon(icon)
             .no_usage()
             .icon(self.cover(e, "music"))
-            .extra_key("Abrir en Spotify", Action::Open(e.uri.clone()), "Ctrl+O")
+            .extra_key_styled(
+                t("Abrir en Spotify", "Open in Spotify"),
+                Action::Open(e.uri.clone()),
+                "Ctrl+O",
+                ActionStyle::new("external", 1),
+            )
             .score(score::TOP + 400 + (n - i as u32));
             if inside {
                 item = item.kind("@installed"); // el visto verde
             }
             if !e.url.is_empty() {
-                item = item.extra_key("Copiar enlace", Action::Copy(e.url.clone()), "Ctrl+Shift+C");
+                item = item.extra_key_styled(
+                    t("Copiar enlace", "Copy Link"),
+                    Action::Copy(e.url.clone()),
+                    "Ctrl+Shift+C",
+                    ActionStyle::new("link", 1),
+                );
             }
-            out.push(item.extra_key("Actualizar", Action::Custom(REFRESH), "Ctrl+R"));
+            out.push(item.extra_key_styled(
+                t("Actualizar", "Refresh"),
+                Action::Custom(REFRESH),
+                "Ctrl+R",
+                ActionStyle::new("refresh", 15),
+            ));
             self.shown.push(e.clone());
         }
         if remove && !picker.done {
-            let mut notice = Self::notice("Revisando tus playlists…", "", glyph);
+            let mut notice = Self::notice(
+                t("Revisando tus playlists…", "Checking your playlists…"),
+                "",
+                glyph,
+            );
             notice.score = score::TOP;
             out.push(notice);
         } else if remove && unknown > 0 {
-            let mut notice = Self::failed(&format!("No se pudieron revisar {unknown} de tus playlists"));
+            let msg = if i18n::is_en() {
+                format!("Couldn't check {unknown} of your playlists")
+            } else {
+                format!("No se pudieron revisar {unknown} de tus playlists")
+            };
+            let mut notice = Self::failed(&msg);
             notice.score = score::TOP;
             out.push(notice);
         } else if out.is_empty() {
             let (what, hint) = if picker.list.is_empty() {
-                ("No tienes playlists que puedas editar".to_string(), "Crea una en Spotify")
+                (
+                    t(
+                        "No tienes playlists que puedas editar",
+                        "You have no editable playlists",
+                    )
+                    .to_string(),
+                    t("Crea una en Spotify", "Create one in Spotify"),
+                )
             } else if !text.trim().is_empty() {
-                ("Ninguna playlist coincide".to_string(), "Prueba con otras palabras")
+                (
+                    t("Ninguna playlist coincide", "No matching playlists").to_string(),
+                    t("Prueba con otras palabras", "Try different words"),
+                )
             } else {
-                (format!("«{title}» no está en ninguna de tus playlists"), "")
+                (
+                    if i18n::is_en() {
+                        format!("“{title}” isn't in any of your playlists")
+                    } else {
+                        format!("«{title}» no está en ninguna de tus playlists")
+                    },
+                    "",
+                )
             };
             out.push(Self::notice(&what, hint, glyph));
         }
@@ -2445,7 +2856,11 @@ impl SpotifyProvider {
         self.shown.clear();
         if !np.running || np.title.is_empty() {
             self.control.reset_follow();
-            return out.push(Self::notice("No suena nada", "Pon una canción en Spotify", "sp-lyrics"));
+            return out.push(Self::notice(
+                t("No suena nada", "Nothing playing"),
+                t("Pon una canción en Spotify", "Play a song in Spotify"),
+                "sp-lyrics",
+            ));
         }
         let req = format!(
             "lyrics:{}{SEP}{}{SEP}{}{SEP}{}",
@@ -2464,16 +2879,32 @@ impl SpotifyProvider {
         }
         let web = format!(
             "https://www.google.com/search?q={}",
-            web::url_encode(&format!("{} {} letra", np.artist, np.title))
+            web::url_encode(&format!(
+                "{} {} {}",
+                np.artist,
+                np.title,
+                t("letra", "lyrics")
+            ))
         );
         let lines = match state {
             ListState::Lines(lines) => lines,
             ListState::Failed(e) => return out.push(Self::failed(&e)),
-            _ => return out.push(Self::notice("Buscando la letra…", "LRCLIB", "sp-lyrics")),
+            _ => {
+                return out.push(Self::notice(
+                    t("Buscando la letra…", "Searching lyrics…"),
+                    "LRCLIB",
+                    "sp-lyrics",
+                ));
+            }
         };
         if lines.iter().all(|l| l.text.is_empty()) {
-            let mut notice = Self::notice("No se encontró la letra", "Enter la busca en internet", "sp-lyrics")
-                .primary_label("Buscar en internet");
+            let mut notice = Self::notice(
+                t("No se encontró la letra", "Lyrics not found"),
+                t("Enter la busca en internet", "Press Enter to search online"),
+                "sp-lyrics",
+            )
+            .primary_label(t("Buscar en internet", "Search Online"))
+            .primary_icon("web");
             notice.action = Action::Open(web);
             return out.push(notice);
         }
@@ -2508,43 +2939,103 @@ impl SpotifyProvider {
             let words = if line.text.is_empty() { "♪" } else { line.text.as_str() };
             let mut item = ResultItem::new(lyric_key(i, line), words, Action::Copy(line.text.clone()))
                 .section(section.clone())
-                .primary_label("Copiar renglón")
+                .primary_label(t("Copiar renglón", "Copy Line"))
+                .primary_icon("clipboard")
                 .no_usage()
                 .icon(Icon::Builtin("@dot"))
                 .score(score::TOP + 400 + (n - i as u32));
             if let Some(at) = line.at {
                 item.action = Action::Custom(SEEK_LINE);
                 item = item
-                    .primary_label("Ir a este momento")
+                    .primary_label(t("Ir a este momento", "Jump to Line"))
+                    .primary_icon("play")
                     .accessory(clock(at))
                     .dim(active.is_some_and(|a| i < a))
-                    .extra_key(
-                        if following { "Dejar de seguir la letra" } else { "Seguir la letra" },
+                    .extra_key_styled(
+                        if following {
+                            t("Dejar de seguir la letra", "Stop Following Lyrics")
+                        } else {
+                            t("Seguir la letra", "Follow Lyrics")
+                        },
                         Action::Custom(FOLLOW),
                         "Ctrl+Shift+A",
+                        ActionStyle::new(if following { "eye-off" } else { "eye" }, 13),
                     );
                 if active == Some(i) {
                     item = item
-                        .tag(if np.playing { "Ahora" } else { "En pausa" }, GREEN)
+                        .tag(
+                            if np.playing {
+                                t("Ahora", "Now")
+                            } else {
+                                t("En pausa", "Paused")
+                            },
+                            GREEN,
+                        )
                         .icon(Icon::Builtin(if np.playing { "@play" } else { "@pause" }));
                 }
             }
             item = item
-                .extra(if np.playing { "Pausar" } else { "Reproducir" }, Action::Custom(PLAY_PAUSE))
-                .extra_key("Siguiente canción", Action::Custom(NEXT), "Ctrl+Right")
-                .extra_key("Canción anterior", Action::Custom(PREVIOUS), "Ctrl+Left");
+                .extra_styled(
+                    if np.playing {
+                        t("Pausar", "Pause")
+                    } else {
+                        t("Reproducir", "Play")
+                    },
+                    Action::Custom(PLAY_PAUSE),
+                    ActionStyle::new(if np.playing { "pause" } else { "play" }, 12),
+                )
+                .extra_key_styled(
+                    t("Siguiente canción", "Next Track"),
+                    Action::Custom(NEXT),
+                    "Ctrl+Right",
+                    ActionStyle::new("next", 12),
+                )
+                .extra_key_styled(
+                    t("Canción anterior", "Previous Track"),
+                    Action::Custom(PREVIOUS),
+                    "Ctrl+Left",
+                    ActionStyle::new("previous", 12),
+                );
             if line.at.is_some() && !line.text.is_empty() {
-                item = item.extra("Copiar renglón", Action::Copy(line.text.clone()));
+                item = item.extra_styled(
+                    t("Copiar renglón", "Copy Line"),
+                    Action::Copy(line.text.clone()),
+                    ActionStyle::new("clipboard", 1),
+                );
             }
             item = item
-                .extra_key("Copiar toda la letra", Action::Copy(all.clone()), "Ctrl+Shift+C")
-                .extra_key("Copiar artista y título", Action::Copy(np.song()), "Ctrl+Shift+T")
-                .extra_key("Buscar la letra en internet", Action::Open(web.clone()), "Ctrl+S")
-                .extra_key("Actualizar", Action::Custom(REFRESH), "Ctrl+R");
+                .extra_key_styled(
+                    t("Copiar toda la letra", "Copy Full Lyrics"),
+                    Action::Copy(all.clone()),
+                    "Ctrl+Shift+C",
+                    ActionStyle::new("clipboard", 1),
+                )
+                .extra_key_styled(
+                    t("Copiar artista y título", "Copy Artist and Title"),
+                    Action::Copy(np.song()),
+                    "Ctrl+Shift+T",
+                    ActionStyle::new("clipboard", 1),
+                )
+                .extra_key_styled(
+                    t("Buscar la letra en internet", "Search Lyrics Online"),
+                    Action::Open(web.clone()),
+                    "Ctrl+S",
+                    ActionStyle::new("web", 2),
+                )
+                .extra_key_styled(
+                    t("Actualizar", "Refresh"),
+                    Action::Custom(REFRESH),
+                    "Ctrl+R",
+                    ActionStyle::new("refresh", 15),
+                );
             out.push(item);
         }
         if out.is_empty() {
-            out.push(Self::notice("Ningún renglón coincide", "Prueba con otras palabras", "sp-lyrics"));
+            out.push(Self::notice(
+                t("Ningún renglón coincide", "No matching lines"),
+                t("Prueba con otras palabras", "Try different words"),
+                "sp-lyrics",
+            ));
         }
     }
 
@@ -2561,14 +3052,49 @@ impl SpotifyProvider {
             });
         }
         ResultItem::new(SHEET_KEY, np.title.clone(), Action::Custom(PLAY_PAUSE))
-            .primary_label(if np.playing { "Pausar" } else { "Reproducir" })
+            .primary_label(if np.playing {
+                t("Pausar", "Pause")
+            } else {
+                t("Reproducir", "Play")
+            })
+            .primary_icon(if np.playing { "pause" } else { "play" })
             .no_usage()
-            .extra_key("Siguiente canción", Action::Custom(NEXT), "Ctrl+Right")
-            .extra_key("Canción anterior", Action::Custom(PREVIOUS), "Ctrl+Left")
-            .extra_key("Copiar toda la letra", Action::Copy(text), "Ctrl+Shift+C")
-            .extra_key("Copiar artista y título", Action::Copy(np.song()), "Ctrl+Shift+T")
-            .extra_key("Buscar la letra en internet", Action::Open(web), "Ctrl+S")
-            .extra_key("Actualizar", Action::Custom(REFRESH), "Ctrl+R")
+            .extra_key_styled(
+                t("Siguiente canción", "Next Track"),
+                Action::Custom(NEXT),
+                "Ctrl+Right",
+                ActionStyle::new("next", 12),
+            )
+            .extra_key_styled(
+                t("Canción anterior", "Previous Track"),
+                Action::Custom(PREVIOUS),
+                "Ctrl+Left",
+                ActionStyle::new("previous", 12),
+            )
+            .extra_key_styled(
+                t("Copiar toda la letra", "Copy Full Lyrics"),
+                Action::Copy(text),
+                "Ctrl+Shift+C",
+                ActionStyle::new("clipboard", 1),
+            )
+            .extra_key_styled(
+                t("Copiar artista y título", "Copy Artist and Title"),
+                Action::Copy(np.song()),
+                "Ctrl+Shift+T",
+                ActionStyle::new("clipboard", 1),
+            )
+            .extra_key_styled(
+                t("Buscar la letra en internet", "Search Lyrics Online"),
+                Action::Open(web),
+                "Ctrl+S",
+                ActionStyle::new("web", 2),
+            )
+            .extra_key_styled(
+                t("Actualizar", "Refresh"),
+                Action::Custom(REFRESH),
+                "Ctrl+R",
+                ActionStyle::new("refresh", 15),
+            )
             .score(score::TOP)
     }
 
@@ -2583,27 +3109,44 @@ impl SpotifyProvider {
             self.recent_rows(out);
             return;
         }
+        let in_app_title = if i18n::is_en() {
+            format!("Search “{text}” in Spotify app")
+        } else {
+            format!("Buscar «{text}» en la app de Spotify")
+        };
         let in_app = ResultItem::new(
             "spotify:row:app-search",
-            format!("Buscar «{text}» en la app de Spotify"),
+            in_app_title,
             Action::Open(search_uri(text)),
         )
-        .primary_label("Buscar")
+        .primary_label(t("Buscar", "Search"))
+        .primary_icon("search")
         .no_usage()
         .icon(Icon::Builtin("sp-search"));
         if !self.connected() {
-            out.push(Self::connect_notice("Conecta tu cuenta para ver los resultados aquí"));
+            out.push(Self::connect_notice(t(
+                "Conecta tu cuenta para ver los resultados aquí",
+                "Connect your account to see results here",
+            )));
             out.push(in_app.score(score::TOP));
             return;
         }
         let kind = View::Search.kind().unwrap_or("all");
         let req = format!("search:{kind}:{text}");
         match self.control.list(&req) {
-            ListState::Loading => out.push(Self::notice("Buscando…", "Spotify", "sp-search")),
-            ListState::Failed(e) => out.push(Self::notice(&e, "No se pudo", "info")),
+            ListState::Loading => out.push(Self::notice(
+                t("Buscando…", "Searching…"),
+                "Spotify",
+                "sp-search",
+            )),
+            ListState::Failed(e) => out.push(Self::notice(&e, t("No se pudo", "Failed"), "info")),
             ListState::Entries(entries) if entries.is_empty() => {
                 self.control.note_search(text);
-                out.push(Self::notice("No se encontró nada", "Prueba con otras palabras", "sp-search"));
+                out.push(Self::notice(
+                    t("No se encontró nada", "Nothing found"),
+                    t("Prueba con otras palabras", "Try different words"),
+                    "sp-search",
+                ));
                 out.push(in_app.score(score::TOP));
             }
             ListState::Entries(entries) => {
@@ -2633,16 +3176,23 @@ impl SpotifyProvider {
     fn library_rows(&mut self, text: &str, out: &mut Vec<ResultItem>) {
         self.shown.clear();
         if !self.connected() {
-            return out.push(Self::connect_notice("Conecta tu cuenta para ver tu biblioteca"));
+            return out.push(Self::connect_notice(t(
+                "Conecta tu cuenta para ver tu biblioteca",
+                "Connect your account to view your library",
+            )));
         }
         let entries = match self.control.list("libraryview") {
             ListState::Entries(entries) => entries,
             ListState::Failed(e) => {
-                out.push(Self::notice(&e, "No se pudo", "info"));
+                out.push(Self::notice(&e, t("No se pudo", "Failed"), "info"));
                 return;
             }
             _ => {
-                out.push(Self::notice("Cargando tu biblioteca…", "Spotify", "sp-library"));
+                out.push(Self::notice(
+                    t("Cargando tu biblioteca…", "Loading your library…"),
+                    "Spotify",
+                    "sp-library",
+                ));
                 return;
             }
         };
@@ -2671,8 +3221,17 @@ impl SpotifyProvider {
             .collect();
         if picked.is_empty() {
             let notice = match text.trim().is_empty() {
-                true => ("Nada por aquí todavía", "Lo que guardes en Spotify sale aquí"),
-                false => ("Nada por aquí", "Prueba con otras palabras"),
+                true => (
+                    t("Nada por aquí todavía", "Nothing here yet"),
+                    t(
+                        "Lo que guardes en Spotify sale aquí",
+                        "Items you save in Spotify will appear here",
+                    ),
+                ),
+                false => (
+                    t("Nada por aquí", "Nothing found"),
+                    t("Prueba con otras palabras", "Try different words"),
+                ),
             };
             out.push(Self::notice(notice.0, notice.1, "sp-library"));
             return;
@@ -2697,25 +3256,36 @@ impl SpotifyProvider {
     fn open_rows(&mut self, text: &str, out: &mut Vec<ResultItem>) {
         self.shown.clear();
         if !self.connected() {
-            return out.push(Self::connect_notice("Conecta tu cuenta para verlo"));
+            return out.push(Self::connect_notice(t(
+                "Conecta tu cuenta para verlo",
+                "Connect your account to view this",
+            )));
         }
         let Some(parent) = self.control.opened() else {
-            return out.push(Self::notice("No hay nada abierto", "Búscalo en Spotify", "sp-search"));
+            return out.push(Self::notice(
+                t("No hay nada abierto", "Nothing open"),
+                t("Búscalo en Spotify", "Search for it in Spotify"),
+                "sp-search",
+            ));
         };
         let entries = match self.control.list(&open_req(&parent)) {
             ListState::Entries(entries) => entries,
             ListState::Failed(e) => return out.push(Self::failed(&e)),
             _ => {
                 let what = match parent.kind.as_str() {
-                    "artist" => "Cargando los álbumes…",
-                    "show" => "Cargando los episodios…",
-                    _ => "Cargando las canciones…",
+                    "artist" => t("Cargando los álbumes…", "Loading albums…"),
+                    "show" => t("Cargando los episodios…", "Loading episodes…"),
+                    _ => t("Cargando las canciones…", "Loading songs…"),
                 };
                 return out.push(Self::notice(what, &parent.title, "music"));
             }
         };
         if entries.is_empty() {
-            return out.push(Self::notice("Está vacío", &parent.title, "music"));
+            return out.push(Self::notice(
+                t("Está vacío", "It's empty"),
+                &parent.title,
+                "music",
+            ));
         }
         let matches = matcher(text);
         let picked: Vec<Entry> = entries
@@ -2723,7 +3293,11 @@ impl SpotifyProvider {
             .filter(|e| matches(&[&e.title, &e.subtitle]))
             .collect();
         if picked.is_empty() {
-            return out.push(Self::notice("Nada coincide", "Prueba con otras palabras", "music"));
+            return out.push(Self::notice(
+                t("Nada coincide", "Nothing matches"),
+                t("Prueba con otras palabras", "Try different words"),
+                "music",
+            ));
         }
         let grid = parent.kind == "artist";
         if grid {
@@ -2734,15 +3308,24 @@ impl SpotifyProvider {
             // Las canciones de un álbum y los episodios llevan su portada.
             e.image = e.image.or_else(|| parent.image.clone());
             let section = match parent.kind.as_str() {
-                "artist" if e.flag => "Sencillos y EP".to_string(),
-                "artist" => "Álbumes".to_string(),
-                "popular" => format!("Canciones populares de {}", parent.title),
+                "artist" if e.flag => t("Sencillos y EP", "Singles & EPs").to_string(),
+                "artist" => t("Álbumes", "Albums").to_string(),
+                "popular" => {
+                    if i18n::is_en() {
+                        format!("Popular songs by {}", parent.title)
+                    } else {
+                        format!("Canciones populares de {}", parent.title)
+                    }
+                }
                 _ if parent.detail.is_empty() => parent.title.clone(),
                 _ => format!("{} · {}", parent.title, parent.detail),
             };
-            let mut item = self
-                .entry_row(&e, i, n, section, None)
-                .extra_key("Actualizar", Action::Custom(REFRESH), "Ctrl+R");
+            let mut item = self.entry_row(&e, i, n, section, None).extra_key_styled(
+                t("Actualizar", "Refresh"),
+                Action::Custom(REFRESH),
+                "Ctrl+R",
+                ActionStyle::new("refresh", 15),
+            );
             if grid {
                 item.icon = self.big_cover(&e);
             }
@@ -2798,60 +3381,141 @@ impl SpotifyProvider {
         .section(section)
         .accessory(e.detail.clone())
         .round_icon(e.kind == "artist")
-        .primary_label("Reproducir")
+        .primary_label(t("Reproducir", "Play"))
+        .primary_icon("play")
         .no_usage()
         .icon(icon)
         .score(score::TOP + 400 + (n - i as u32));
-        if let Some(label) = open_label(&e.kind) {
-            item = item.extra_key(label, Action::Custom(OPEN_ENTRY), "Ctrl+Shift+A");
+        if let Some((label, icon)) = open_label(&e.kind) {
+            item = item.extra_key_styled(
+                label,
+                Action::Custom(OPEN_ENTRY),
+                "Ctrl+Shift+A",
+                ActionStyle::new(icon, 0),
+            );
         }
         if e.album.is_some() {
-            item = item.extra_key("Ir al álbum", Action::Custom(OPEN_ALBUM), "Ctrl+Shift+A");
+            item = item.extra_key_styled(
+                t("Ir al álbum", "Go to Album"),
+                Action::Custom(OPEN_ALBUM),
+                "Ctrl+Shift+A",
+                ActionStyle::new("list", 0),
+            );
         }
         if e.kind == "artist" {
             item = item
-                .extra_key("Ver canciones populares", Action::Custom(OPEN_POPULAR), "Ctrl+Y")
-                .extra_key("Iniciar radio", Action::Custom(RADIO_ENTRY), "Ctrl+Shift+R");
+                .extra_key_styled(
+                    t("Ver canciones populares", "View Popular Songs"),
+                    Action::Custom(OPEN_POPULAR),
+                    "Ctrl+Y",
+                    ActionStyle::new("list", 0),
+                )
+                .extra_key_styled(
+                    t("Iniciar radio", "Start Radio"),
+                    Action::Custom(RADIO_ENTRY),
+                    "Ctrl+Shift+R",
+                    ActionStyle::new("music", 13),
+                );
         }
         if e.kind == "album" {
             let saved = self.control.inner.saved.lock().ok().and_then(|s| s.get(&e.uri).copied());
             item = if saved == Some(true) {
-                item.extra_key("Quitar de tu biblioteca", Action::Custom(UNSAVE_ALBUM), "Ctrl+Shift+D")
+                item.extra_key_styled(
+                    t("Quitar de tu biblioteca", "Remove from Library"),
+                    Action::Custom(UNSAVE_ALBUM),
+                    "Ctrl+Shift+D",
+                    ActionStyle::new("minus", 11),
+                )
             } else {
-                item.extra_key("Agregar a tu biblioteca", Action::Custom(SAVE_ALBUM), "Ctrl+Shift+S")
+                item.extra_key_styled(
+                    t("Agregar a tu biblioteca", "Add to Library"),
+                    Action::Custom(SAVE_ALBUM),
+                    "Ctrl+Shift+S",
+                    ActionStyle::new("plus", 11),
+                )
             };
         }
         if e.kind == "episode" {
-            item = item.extra_key("Agregar a la cola", Action::Custom(QUEUE_ENTRY), "Ctrl+Shift+Q");
+            item = item.extra_key_styled(
+                t("Agregar a la cola", "Add to Queue"),
+                Action::Custom(QUEUE_ENTRY),
+                "Ctrl+Shift+Q",
+                ActionStyle::new("plus", 13),
+            );
         }
         if e.kind == "track" {
             item = item
-                .extra_key("Agregar a Tus me gusta", Action::Custom(LIKE_ENTRY), "Ctrl+L")
-                .extra_key("Iniciar radio", Action::Custom(RADIO_ENTRY), "Ctrl+Shift+R")
-                .extra_key("Agregar a la cola", Action::Custom(QUEUE_ENTRY), "Ctrl+Shift+Q")
-                .extra_key("Agregar a una playlist", Action::Custom(ADD_ENTRY), "Ctrl+Shift+P");
+                .extra_key_styled(
+                    t("Agregar a Tus me gusta", "Add to Liked Songs"),
+                    Action::Custom(LIKE_ENTRY),
+                    "Ctrl+L",
+                    ActionStyle::new("heart", 11),
+                )
+                .extra_key_styled(
+                    t("Iniciar radio", "Start Radio"),
+                    Action::Custom(RADIO_ENTRY),
+                    "Ctrl+Shift+R",
+                    ActionStyle::new("music", 13),
+                )
+                .extra_key_styled(
+                    t("Agregar a la cola", "Add to Queue"),
+                    Action::Custom(QUEUE_ENTRY),
+                    "Ctrl+Shift+Q",
+                    ActionStyle::new("plus", 13),
+                )
+                .extra_key_styled(
+                    t("Agregar a una playlist", "Add to Playlist"),
+                    Action::Custom(ADD_ENTRY),
+                    "Ctrl+Shift+P",
+                    ActionStyle::new("playlist-add", 13),
+                );
         }
         if e.uri.starts_with("spotify:") {
-            item = item.extra_key("Abrir en Spotify", Action::Open(e.uri.clone()), "Ctrl+O");
+            item = item.extra_key_styled(
+                t("Abrir en Spotify", "Open in Spotify"),
+                Action::Open(e.uri.clone()),
+                "Ctrl+O",
+                ActionStyle::new("external", 1),
+            );
         } else if !e.url.is_empty() {
-            item = item.extra_key("Abrir en Spotify", Action::Open(e.url.clone()), "Ctrl+O");
+            item = item.extra_key_styled(
+                t("Abrir en Spotify", "Open in Spotify"),
+                Action::Open(e.url.clone()),
+                "Ctrl+O",
+                ActionStyle::new("external", 1),
+            );
         }
         if !e.url.is_empty() {
-            item = item.extra_key("Copiar enlace", Action::Copy(e.url.clone()), "Ctrl+Shift+C");
+            item = item.extra_key_styled(
+                t("Copiar enlace", "Copy Link"),
+                Action::Copy(e.url.clone()),
+                "Ctrl+Shift+C",
+                ActionStyle::new("link", 1),
+            );
         }
         if let Some(code) = api::embed_code(&e.url).filter(|_| e.kind != "liked") {
-            item = item.extra_key("Copiar código para insertar", Action::Copy(code), "Ctrl+Shift+E");
+            item = item.extra_key_styled(
+                t("Copiar código para insertar", "Copy Embed Code"),
+                Action::Copy(code),
+                "Ctrl+Shift+E",
+                ActionStyle::new("code", 1),
+            );
         }
         if e.kind == "track" {
             let artist = e.subtitle.split(" · ").next().unwrap_or("");
-            item = item.extra_key(
-                "Copiar artista y título",
+            item = item.extra_key_styled(
+                t("Copiar artista y título", "Copy Artist and Title"),
                 Action::Copy(format!("{artist} – {}", e.title)),
                 "Ctrl+Shift+T",
+                ActionStyle::new("clipboard", 1),
             );
         }
         if let Some(text) = searched {
-            item = item.extra("Buscar en la app de Spotify", Action::Open(search_uri(text)));
+            item = item.extra_styled(
+                t("Buscar en la app de Spotify", "Search in Spotify App"),
+                Action::Open(search_uri(text)),
+                ActionStyle::new("search", 15),
+            );
         }
         item
     }
@@ -2859,7 +3523,10 @@ impl SpotifyProvider {
     /// Abre Spotify en `entry` y lo reproduce cuando Spotify ya está listo
     /// (hasta 30 s, en otro hilo: el launcher se cierra enseguida).
     fn open_and_play(&self, start: Start) -> Result<(), String> {
-        let dir = self.dir().ok_or("No se encontró la carpeta de caché")?.to_path_buf();
+        let dir = self
+            .dir()
+            .ok_or(t("No se encontró la carpeta de caché", "Cache folder not found"))?
+            .to_path_buf();
         if start.entry.uri.starts_with("spotify:") {
             open_uri(&start.entry.uri)?;
         } else {
@@ -2881,7 +3548,7 @@ impl SpotifyProvider {
                     let Some(device) = devices
                         .iter()
                         .find(|d| !pc.is_empty() && d.title.to_lowercase() == pc)
-                        .or_else(|| devices.iter().find(|d| d.subtitle == "Computador"))
+                        .or_else(|| devices.iter().find(|d| d.is_computer))
                         .or_else(|| devices.iter().find(|d| d.flag))
                         .or_else(|| devices.first())
                     else {
@@ -2898,7 +3565,13 @@ impl SpotifyProvider {
                     }
                 }
             })
-            .map_err(|e| format!("No se pudo reproducir: {e}"))?;
+            .map_err(|e| {
+                if i18n::is_en() {
+                    format!("Couldn't start playback: {e}")
+                } else {
+                    format!("No se pudo reproducir: {e}")
+                }
+            })?;
         Ok(())
     }
 
@@ -2962,13 +3635,14 @@ impl Provider for SpotifyProvider {
                 return;
             }
             for &(key, ..) in COMMAND_DEFS {
-                if let Some((mut item, words)) = command(key)
-                    && let Some(s) = query.fuzzy.best_score([item.title.as_str(), words])
-                {
-                    if key == CURRENT_KEY {
-                        item.subtitle = self.current_label(true);
+                if let Some((mut item, words)) = command(key) {
+                    let alt = item.alt_title.as_deref().unwrap_or("");
+                    if let Some(s) = query.fuzzy.best_score([item.title.as_str(), alt, words]) {
+                        if key == CURRENT_KEY {
+                            item.subtitle = self.current_label(true);
+                        }
+                        out.push(item.score(score::FUZZY_BASE + s));
                     }
-                    out.push(item.score(score::FUZZY_BASE + s));
                 }
             }
             return;
@@ -3008,15 +3682,21 @@ impl Provider for SpotifyProvider {
         }
         // Buscar: con la cuenta, los resultados aquí mismo; siempre, la
         // búsqueda en la app.
+        let search_title = if i18n::is_en() {
+            format!("Search “{}” in Spotify app", filter.trim())
+        } else {
+            format!("Buscar «{}» en la app de Spotify", filter.trim())
+        };
         out.push(
             ResultItem::new(
                 "spotify:search",
-                format!("Buscar «{}» en la app de Spotify", filter.trim()),
+                search_title,
                 Action::Open(search_uri(filter)),
             )
-            .subtitle("Abre la búsqueda en Spotify")
+            .subtitle(t("Abre la búsqueda en Spotify", "Open search in Spotify"))
             .kind("Spotify")
-            .primary_label("Buscar")
+            .primary_label(t("Buscar", "Search"))
+            .primary_icon("search")
             .no_usage()
             .icon(Icon::Builtin("sp-search"))
             .score(if self.connected() { score::TOP + 100 } else { score::TOP + 900 }),
@@ -3042,7 +3722,9 @@ impl Provider for SpotifyProvider {
     fn run_confirmed(&mut self, _item: &ResultItem, id: u32) -> Result<Outcome, String> {
         if id == FORGET_SEARCHES {
             self.control.forget_search(None);
-            return Ok(Outcome::Refresh("Búsquedas borradas".into()));
+            return Ok(Outcome::Refresh(
+                t("Búsquedas borradas", "Searches cleared").into(),
+            ));
         }
         Ok(Outcome::Hide)
     }
@@ -3057,7 +3739,13 @@ impl Provider for SpotifyProvider {
             .trim_end_matches('%')
             .trim()
             .parse::<u32>()
-            .map_err(|_| "Escribe un número del 0 al 100".to_string())?;
+            .map_err(|_| {
+                t(
+                    "Escribe un número del 0 al 100",
+                    "Enter a number from 0 to 100",
+                )
+                .to_string()
+            })?;
         self.run_custom(item, VOLUME_SET + level.min(100))
     }
 
@@ -3126,51 +3814,80 @@ impl SpotifyProvider {
                 {
                     let playing = self.control.now().playing;
                     self.control.send(Command::PlayPause);
-                    return quiet(if playing { "En pausa" } else { "Reproduciendo" }.into());
+                    return quiet(
+                        if playing {
+                            t("En pausa", "Paused")
+                        } else {
+                            t("Reproduciendo", "Playing")
+                        }
+                        .into(),
+                    );
                 }
                 return self.account(|a| a.toggle_playback(), |_| String::new());
             }
             SKIP_TO => {
-                let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
+                let entry = self
+                    .shown_entry(item)
+                    .ok_or(t("Esa fila ya no está", "That item is no longer available"))?;
                 let place = self.row_of(item).and_then(|i| self.places.get(i).copied());
                 let (Some(place), ListState::Entries(listed)) = (place, self.control.list("queue")) else {
-                    return Ok(Outcome::Warn("La cola cambió. Inténtalo otra vez".into()));
+                    return Ok(Outcome::Warn(
+                        t("La cola cambió. Inténtalo otra vez", "The queue changed. Try again").into(),
+                    ));
                 };
                 let listed = queue_uris(&listed);
-                return self.control.background(
-                    format!("Saltando a «{}»…", entry.title),
-                    move |c, api| c.jump(api, &entry.uri, &entry.title, place, &listed),
-                );
+                let doing = if i18n::is_en() {
+                    format!("Jumping to “{}”…", entry.title)
+                } else {
+                    format!("Saltando a «{}»…", entry.title)
+                };
+                return self.control.background(doing, move |c, api| {
+                    c.jump(api, &entry.uri, &entry.title, place, &listed)
+                });
             }
             PICK | DROP => {
-                let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
+                let entry = self
+                    .shown_entry(item)
+                    .ok_or(t("Esa fila ya no está", "That item is no longer available"))?;
                 let ListState::Playlists(picker) = self.control.list(&self.picker_req()) else {
-                    return Ok(Outcome::Warn("Inténtalo otra vez".into()));
+                    return Ok(Outcome::Warn(t("Inténtalo otra vez", "Please try again").into()));
                 };
                 // La versión más nueva (pudo cambiar al agregar otra canción).
                 let entry = picker.list.iter().find(|e| e.uri == entry.uri).cloned().unwrap_or(entry);
                 let known = picker.has.get(&entry.uri).copied();
                 if id == DROP {
-                    return self.control.background(
-                        format!("Quitando de «{}»…", entry.title),
-                        move |c, api| c.drop_from(api, &picker.song, &entry),
-                    );
+                    let doing = if i18n::is_en() {
+                        format!("Removing from “{}”…", entry.title)
+                    } else {
+                        format!("Quitando de «{}»…", entry.title)
+                    };
+                    return self.control.background(doing, move |c, api| {
+                        c.drop_from(api, &picker.song, &entry)
+                    });
                 }
                 if known == Some(true) {
                     return Ok(already_in(&picker.song.1, &entry));
                 }
-                return self.control.background(
-                    format!("Agregando a «{}»…", entry.title),
-                    move |c, api| c.add_to(api, &picker.song, &entry, known),
-                );
+                let doing = if i18n::is_en() {
+                    format!("Adding to “{}”…", entry.title)
+                } else {
+                    format!("Agregando a «{}»…", entry.title)
+                };
+                return self.control.background(doing, move |c, api| {
+                    c.add_to(api, &picker.song, &entry, known)
+                });
             }
             OPEN_ENTRY => {
-                let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
+                let entry = self
+                    .shown_entry(item)
+                    .ok_or(t("Esa fila ya no está", "That item is no longer available"))?;
                 self.control.open_next(Some(entry));
                 return Ok(Outcome::SetQuery(format!("{} ", View::Open.prefix())));
             }
             OPEN_ALBUM => {
-                let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
+                let entry = self
+                    .shown_entry(item)
+                    .ok_or(t("Esa fila ya no está", "That item is no longer available"))?;
                 return self.open_album(entry);
             }
             OPEN_NOW_ALBUM => {
@@ -3178,12 +3895,16 @@ impl SpotifyProvider {
                 return self.open_album(song);
             }
             OPEN_POPULAR => {
-                let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
+                let entry = self
+                    .shown_entry(item)
+                    .ok_or(t("Esa fila ya no está", "That item is no longer available"))?;
                 self.control.open_next(Some(Entry { kind: "popular".into(), ..entry }));
                 return Ok(Outcome::SetQuery(format!("{} ", View::Open.prefix())));
             }
             SAVE_ALBUM | UNSAVE_ALBUM => {
-                let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
+                let entry = self
+                    .shown_entry(item)
+                    .ok_or(t("Esa fila ya no está", "That item is no longer available"))?;
                 let on = id == SAVE_ALBUM;
                 self.api()?.set_saved(&entry.uri, on).map_err(|e| e.message())?;
                 if let Ok(mut saved) = self.control.inner.saved.lock() {
@@ -3201,7 +3922,13 @@ impl SpotifyProvider {
                 }
                 let title = entry.title;
                 return Ok(Outcome::Refresh(if on {
-                    format!("«{title}» está en tu biblioteca")
+                    if i18n::is_en() {
+                        format!("Saved “{title}” to Your Library")
+                    } else {
+                        format!("«{title}» está en tu biblioteca")
+                    }
+                } else if i18n::is_en() {
+                    format!("Removed “{title}” from Your Library")
                 } else {
                     format!("«{title}» ya no está en tu biblioteca")
                 }));
@@ -3209,21 +3936,30 @@ impl SpotifyProvider {
             SEARCH_AGAIN => return Ok(Outcome::SetQuery(format!("{SEARCH_PREFIX} {}", item.title))),
             FORGET_SEARCH => {
                 self.control.forget_search(Some(&item.title));
-                return Ok(Outcome::Refresh("Búsqueda borrada".into()));
+                return Ok(Outcome::Refresh(
+                    t("Búsqueda borrada", "Search removed").into(),
+                ));
             }
             FORGET_SEARCHES => {
                 return Ok(Outcome::Confirm(Confirm {
-                    title: "Borrar búsquedas".into(),
-                    message: "¿Seguro que quieres borrar todas las búsquedas recientes?".into(),
-                    button: "Borrar".into(),
+                    title: t("Borrar búsquedas", "Clear Searches").into(),
+                    message: t(
+                        "¿Seguro que quieres borrar todas las búsquedas recientes?",
+                        "Are you sure you want to clear all recent searches?",
+                    )
+                    .into(),
+                    button: t("Borrar", "Clear").into(),
                     icon: "sp-search",
                 }));
             }
             START_DJ => return self.start_dj(),
             COPY_EMBED => {
                 let (_, song) = self.song_now()?;
-                let code = api::embed_code(&song.url).ok_or("No se pudo copiar el código")?;
-                return copy_to_clipboard(&code).map(|_| Outcome::Message("Se copió el código".into()));
+                let code = api::embed_code(&song.url)
+                    .ok_or(t("No se pudo copiar el código", "Couldn't copy embed code"))?;
+                return copy_to_clipboard(&code).map(|_| {
+                    Outcome::Message(t("Se copió el código", "Embed code copied").into())
+                });
             }
             PLAY_FIRST => {
                 let entry = match self.shown.first() {
@@ -3231,7 +3967,12 @@ impl SpotifyProvider {
                     None => {
                         let found = self.api()?.search(&self.typed, Some("track")).map_err(|e| e.message())?;
                         let Some(entry) = found.into_iter().next() else {
-                            return Ok(Outcome::Warn(format!("No se encontró «{}»", self.typed)));
+                            let msg = if i18n::is_en() {
+                                format!("Couldn't find “{}”", self.typed)
+                            } else {
+                                format!("No se encontró «{}»", self.typed)
+                            };
+                            return Ok(Outcome::Warn(msg));
                         };
                         entry
                     }
@@ -3240,13 +3981,18 @@ impl SpotifyProvider {
                 return Ok(Outcome::Hide);
             }
             ADD_ENTRY => {
-                let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
+                let entry = self
+                    .shown_entry(item)
+                    .ok_or(t("Esa fila ya no está", "That item is no longer available"))?;
                 self.set_next_song(Some((entry.uri, entry.title)));
                 return Ok(Outcome::SetQuery(sub_query("spotify:add")));
             }
             SEEK_LINE => {
                 let ms = item.key.rsplit(':').next().and_then(|ms| ms.parse().ok());
-                let at = Duration::from_millis(ms.ok_or("Ese renglón no tiene tiempo")?);
+                let at = Duration::from_millis(ms.ok_or(t(
+                    "Ese renglón no tiene tiempo",
+                    "That line has no timestamp",
+                ))?);
                 // Se marca ya, sin esperar a que Spotify lo cuente.
                 if let Ok(mut state) = self.control.inner.state.lock() {
                     state.position = at;
@@ -3254,20 +4000,32 @@ impl SpotifyProvider {
                 }
                 self.control.send(Command::SeekTo(at));
                 self.set_following(true);
-                return Ok(Outcome::Message(format!("Ahora en {}", clock(at))));
+                let msg = if i18n::is_en() {
+                    format!("Jumped to {}", clock(at))
+                } else {
+                    format!("Ahora en {}", clock(at))
+                };
+                return Ok(Outcome::Message(msg));
             }
             FOLLOW => {
                 let on = self.control.inner.follow.lock().is_ok_and(|f| f.off);
                 self.set_following(on);
                 return Ok(Outcome::Refresh(
-                    if on { "Siguiendo la letra" } else { "La letra ya no se mueve sola" }.into(),
+                    if on {
+                        t("Siguiendo la letra", "Following lyrics")
+                    } else {
+                        t("La letra ya no se mueve sola", "Stopped following lyrics")
+                    }
+                    .into(),
                 ));
             }
             _ => {}
         }
         // Radio, cola y "me gusta" de una canción de la lista.
         if matches!(id, RADIO_ENTRY | QUEUE_ENTRY | LIKE_ENTRY) {
-            let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
+            let entry = self
+                .shown_entry(item)
+                .ok_or(t("Esa fila ya no está", "That item is no longer available"))?;
             let track_id = entry.uri.rsplit(':').next().unwrap_or("").to_string();
             return match id {
                 RADIO_ENTRY => {
@@ -3276,11 +4034,23 @@ impl SpotifyProvider {
                 }
                 QUEUE_ENTRY => self.account(
                     |a| a.queue_uri(&entry.uri),
-                    |_| format!("«{}» va después en la cola", entry.title),
+                    |_| {
+                        if i18n::is_en() {
+                            format!("Added “{}” to queue", entry.title)
+                        } else {
+                            format!("«{}» va después en la cola", entry.title)
+                        }
+                    },
                 ),
                 _ => self.account(
                     |a| a.save_track(&entry.uri),
-                    |_| format!("«{}» está en Tus me gusta", entry.title),
+                    |_| {
+                        if i18n::is_en() {
+                            format!("Saved “{}” to Liked Songs", entry.title)
+                        } else {
+                            format!("«{}» está en Tus me gusta", entry.title)
+                        }
+                    },
                 ),
             };
         }
@@ -3297,18 +4067,30 @@ impl SpotifyProvider {
         // El volumen de Spotify (el de su barra, no el de Windows).
         if (VOLUME_SET..=VOLUME_SET + 100).contains(&id) {
             let level = self.change_volume(|_| Ok(id - VOLUME_SET))?;
-            return done(&format!("Volumen de Spotify: {level} %"));
+            let msg = if i18n::is_en() {
+                format!("Spotify volume: {level}%")
+            } else {
+                format!("Volumen de Spotify: {level} %")
+            };
+            return done(&msg);
         }
         if id == VOLUME_UP || id == VOLUME_DOWN {
             let level = self.change_volume(|now| {
                 let now = now()?;
                 Ok(if id == VOLUME_UP { now + 10 } else { now.saturating_sub(10) })
             })?;
-            return done(&format!("Volumen de Spotify: {level} %"));
+            let msg = if i18n::is_en() {
+                format!("Spotify volume: {level}%")
+            } else {
+                format!("Volumen de Spotify: {level} %")
+            };
+            return done(&msg);
         }
         // Filas de las listas de la cuenta.
         if id == TRANSFER {
-            let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
+            let entry = self
+                .shown_entry(item)
+                .ok_or(t("Esa fila ya no está", "That item is no longer available"))?;
             if let Err(e) = self.api()?.transfer(&entry.uri) {
                 return Err(e.message());
             }
@@ -3319,10 +4101,17 @@ impl SpotifyProvider {
                 devices.iter_mut().for_each(|d| d.flag = d.uri == entry.uri);
             }
             self.control.force_refresh();
-            return Ok(Outcome::Refresh(format!("Ahora suena en «{}»", entry.title)));
+            let msg = if i18n::is_en() {
+                format!("Now playing on “{}”", entry.title)
+            } else {
+                format!("Ahora suena en «{}»", entry.title)
+            };
+            return Ok(Outcome::Refresh(msg));
         }
         if id == PLAY_ENTRY {
-            let entry = self.shown_entry(item).ok_or("Esa fila ya no está")?;
+            let entry = self
+                .shown_entry(item)
+                .ok_or(t("Esa fila ya no está", "That item is no longer available"))?;
             return self.play_entry(entry);
         }
         match id {
@@ -3333,14 +4122,21 @@ impl SpotifyProvider {
                 self.control.mark_liked(on);
                 let title = song.title;
                 return Ok(Outcome::Message(if on {
-                    format!("«{title}» está en Tus me gusta")
+                    if i18n::is_en() {
+                        format!("Saved “{title}” to Liked Songs")
+                    } else {
+                        format!("«{title}» está en Tus me gusta")
+                    }
+                } else if i18n::is_en() {
+                    format!("Removed “{title}” from Liked Songs")
                 } else {
                     format!("«{title}» ya no está en Tus me gusta")
                 }));
             }
             COPY_URL => {
                 let (_, song) = self.song_now()?;
-                return copy_to_clipboard(&song.url).map(|_| Outcome::Message("Se copió el enlace".into()));
+                return copy_to_clipboard(&song.url)
+                    .map(|_| Outcome::Message(t("Se copió el enlace", "Link copied").into()));
             }
             _ => {}
         }
@@ -3351,34 +4147,47 @@ impl SpotifyProvider {
                 open_spotify()?;
                 return Ok(Outcome::Hide);
             }
-            return Ok(Outcome::Warn("Spotify no está abierto".into()));
+            return Ok(Outcome::Warn(
+                t("Spotify no está abierto", "Spotify isn't open").into(),
+            ));
         }
         match id {
             PLAY_PAUSE => {
                 self.control.send(Command::PlayPause);
-                quiet(if np.playing { "En pausa" } else { "Reproduciendo" }.into())
+                quiet(
+                    if np.playing {
+                        t("En pausa", "Paused")
+                    } else {
+                        t("Reproduciendo", "Playing")
+                    }
+                    .into(),
+                )
             }
             NEXT => {
                 self.control.send(Command::Next);
-                quiet("Siguiente canción".into())
+                quiet(t("Siguiente canción", "Next track").into())
             }
             PREVIOUS => {
                 self.control.send(Command::Previous);
-                quiet("Canción anterior".into())
+                quiet(t("Canción anterior", "Previous track").into())
             }
             SHUFFLE => {
                 let on = !np.shuffle.unwrap_or(false);
                 self.control.send(Command::Shuffle(on));
-                done(if on { "Aleatorio activado" } else { "Aleatorio desactivado" })
+                done(if on {
+                    t("Aleatorio activado", "Shuffle on")
+                } else {
+                    t("Aleatorio desactivado", "Shuffle off")
+                })
             }
             REPEAT => {
                 let next = np.repeat.unwrap_or_default().next();
                 self.control.send(Command::Repeat(next));
-                done(&format!("Repetir: {}", next.label()))
+                done(&format!("{}: {}", t("Repetir", "Repeat"), next.label()))
             }
             RESTART => {
                 self.control.send(Command::SeekTo(Duration::ZERO));
-                quiet("Desde el principio".into())
+                quiet(t("Desde el principio", "Restarted track").into())
             }
             FORWARD => {
                 let mut at = np.position_now() + SKIP;
@@ -3386,19 +4195,32 @@ impl SpotifyProvider {
                     at = at.min(np.duration.saturating_sub(Duration::from_secs(1)));
                 }
                 self.control.send(Command::SeekTo(at));
-                quiet(format!("Adelantada a {}", clock(at)))
+                quiet(if i18n::is_en() {
+                    format!("Skipped forward to {}", clock(at))
+                } else {
+                    format!("Adelantada a {}", clock(at))
+                })
             }
             BACK => {
                 let at = np.position_now().saturating_sub(SKIP);
                 self.control.send(Command::SeekTo(at));
-                quiet(format!("Atrasada a {}", clock(at)))
+                quiet(if i18n::is_en() {
+                    format!("Skipped back to {}", clock(at))
+                } else {
+                    format!("Atrasada a {}", clock(at))
+                })
             }
             COPY_SONG => {
                 let song = np.song();
                 if song.is_empty() {
-                    return Ok(Outcome::Warn("No suena nada".into()));
+                    return Ok(Outcome::Warn(t("No suena nada", "Nothing playing").into()));
                 }
-                copy_to_clipboard(&song).map(|_| Outcome::Message(format!("Se copió «{song}»")))
+                let msg = if i18n::is_en() {
+                    format!("Copied “{song}”")
+                } else {
+                    format!("Se copió «{song}»")
+                };
+                copy_to_clipboard(&song).map(|_| Outcome::Message(msg))
             }
             RADIO => {
                 // La radio de la canción: con la cuenta se sabe su id exacto;
@@ -3431,7 +4253,12 @@ impl SpotifyProvider {
             Ok(()) => {
                 self.control.clear_playing();
                 self.control.force_refresh();
-                Ok(Outcome::Message(format!("Reproduciendo «{}»", entry.title)))
+                let msg = if i18n::is_en() {
+                    format!("Playing “{}”", entry.title)
+                } else {
+                    format!("Reproduciendo «{}»", entry.title)
+                };
+                Ok(Outcome::Message(msg))
             }
             // Sin Premium, reproducir abre lo elegido en la app.
             Err(ApiError::Premium) if entry.uri.starts_with("spotify:") => {
@@ -3453,13 +4280,22 @@ impl SpotifyProvider {
     fn song_now(&self) -> Result<(Api, Entry), String> {
         let api = self.api()?;
         let song = self.control.song(&api).map_err(|e| e.message())?;
-        let song = song.ok_or("No se encontró en tu cuenta lo que suena")?;
+        let song = song.ok_or(t(
+            "No se encontró en tu cuenta lo que suena",
+            "Couldn't find the currently playing track in your account",
+        ))?;
         Ok((api, song))
     }
 
     fn open_album(&self, song: Entry) -> Result<Outcome, String> {
         let Some(album) = song.album else {
-            return Ok(Outcome::Warn("No se sabe de qué álbum es".into()));
+            return Ok(Outcome::Warn(
+                t(
+                    "No se sabe de qué álbum es",
+                    "Album information isn't available",
+                )
+                .into(),
+            ));
         };
         self.control.open_next(Some(*album));
         Ok(Outcome::SetQuery(format!("{} ", View::Open.prefix())))
@@ -3485,12 +4321,12 @@ fn matcher(text: &str) -> impl Fn(&[&str]) -> bool {
     move |fields| text.is_empty() || fields.iter().any(|f| fuzzy.borrow_mut().score(f).is_some())
 }
 
-/// Qué se ve al abrir algo de este tipo (`None`: no tiene nada dentro).
-fn open_label(kind: &str) -> Option<&'static str> {
+/// Qué se ve al abrir algo de este tipo (`None`: no tiene nada dentro): (etiqueta, ícono).
+fn open_label(kind: &str) -> Option<(&'static str, &'static str)> {
     match kind {
-        "album" | "playlist" | "liked" => Some("Ver canciones"),
-        "artist" => Some("Ver álbumes"),
-        "show" => Some("Ver episodios"),
+        "album" | "playlist" | "liked" => Some((t("Ver canciones", "View Songs"), "list")),
+        "artist" => Some((t("Ver álbumes", "View Albums"), "grid")),
+        "show" => Some((t("Ver episodios", "View Episodes"), "list")),
         _ => None,
     }
 }
@@ -3507,7 +4343,11 @@ fn playlist_id(uri: &str) -> &str {
 
 /// La canción ya está en la playlist: no se hizo nada.
 fn already_in(title: &str, playlist: &Entry) -> Outcome {
-    Outcome::Warn(format!("«{title}» ya está en «{}»", playlist.title))
+    Outcome::Warn(if i18n::is_en() {
+        format!("“{title}” is already in “{}”", playlist.title)
+    } else {
+        format!("«{title}» ya está en «{}»", playlist.title)
+    })
 }
 
 /// Copia `text` al portapapeles. Aquí no hay acceso al del launcher, así que
@@ -3520,15 +4360,25 @@ fn copy_to_clipboard(text: &str) -> Result<(), String> {
         .stdin(std::process::Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|e| format!("No se pudo copiar: {e}"))?;
+        .map_err(|e| {
+            if i18n::is_en() {
+                format!("Couldn't copy: {e}")
+            } else {
+                format!("No se pudo copiar: {e}")
+            }
+        })?;
     let mut bytes = vec![0xFF, 0xFE];
     for u in text.encode_utf16() {
         bytes.extend_from_slice(&u.to_le_bytes());
     }
     if let Some(stdin) = child.stdin.as_mut() {
-        stdin
-            .write_all(&bytes)
-            .map_err(|e| format!("No se pudo copiar: {e}"))?;
+        stdin.write_all(&bytes).map_err(|e| {
+            if i18n::is_en() {
+                format!("Couldn't copy: {e}")
+            } else {
+                format!("No se pudo copiar: {e}")
+            }
+        })?;
     }
     drop(child.stdin.take());
     let _ = child.wait();
@@ -3560,6 +4410,15 @@ mod tests {
         View::Search.set_filter(0);
         assert_eq!(library_section_of("track"), "Tus me gusta");
         assert_eq!(filter_kind("liked"), "playlist");
+        i18n::with_lang(vermar_core::Lang::En, || {
+            assert_eq!(library_section_of("track"), "Liked Songs");
+            assert_eq!(Options::top_views()[0], ("artist", "Artists"));
+            assert_eq!(Options::library_views()[0], ("", "All"));
+            let (vol, _) = command("spotify:volume").unwrap();
+            assert_eq!(vol.title, "Set Volume…");
+            assert_eq!(vol.argument, Some("Volume"));
+            assert!(vol.arg_numeric);
+        });
     }
 
     /// «Agregar a una playlist» nunca quita: si la canción ya está, avisa.
@@ -3636,6 +4495,7 @@ mod tests {
         assert_eq!(volume_query("vol"), Some(None));
         assert_eq!(volume_query("vol 40"), Some(Some(40)));
         assert_eq!(volume_query("volumen 70%"), Some(Some(70)));
+        assert_eq!(volume_query("volume 70%"), Some(Some(70)));
         assert_eq!(volume_query("vol 250"), Some(Some(100)));
         assert_eq!(volume_query("volcan"), None);
     }

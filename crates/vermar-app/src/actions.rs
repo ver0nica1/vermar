@@ -21,6 +21,8 @@ pub fn open(target: &str) -> Result<(), String> {
     // Por compatibilidad histórica, un valor <= 32 significa error.
     if result.0 as isize > 32 {
         Ok(())
+    } else if vermar_core::i18n::is_en() {
+        Err(format!("couldn't open {target}"))
     } else {
         Err(format!("no se pudo abrir {target}"))
     }

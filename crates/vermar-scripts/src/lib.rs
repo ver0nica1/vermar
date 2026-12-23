@@ -20,7 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use vermar_core::{Action, Icon, Outcome, Provider, Query, ResultItem, score};
+use vermar_core::{
+    Action, ActionStyle, Icon, Outcome, Provider, Query, ResultItem, i18n, score, t,
+};
 use windows::Win32::Globalization::{GetOEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 
 pub use script::{Kind, Mode, Script};
@@ -73,6 +75,42 @@ pause
     ),
 ];
 
+/// Ejemplos en inglés (si el idioma activo es inglés la primera vez).
+const EXAMPLES_EN: &[(&str, &str)] = &[
+    (
+        "copy-date.ps1",
+        "# @vermar.title Copy Date and Time
+# @vermar.description Copies the current date and time (2026-11-16 14:05)
+# @vermar.keywords timestamp today
+# @vermar.mode copy
+Get-Date -Format \"yyyy-MM-dd HH:mm\"
+",
+    ),
+    (
+        "add-note.ps1",
+        "# @vermar.title Add Note
+# @vermar.description Appends a timestamped line to Documents\\notes.txt
+# @vermar.keyword note
+# @vermar.argument Note text
+# @vermar.mode silent
+param([string]$Text)
+$file = Join-Path ([Environment]::GetFolderPath(\"MyDocuments\")) \"notes.txt\"
+Add-Content -Path $file -Value (\"{0:yyyy-MM-dd HH:mm}  {1}\" -f (Get-Date), $Text) -Encoding UTF8
+",
+    ),
+    (
+        "show-my-ip.bat",
+        ":: @vermar.title Show My IP
+:: @vermar.description Shows network configuration (ipconfig)
+:: @vermar.keywords network internet address
+:: @vermar.mode terminal
+@echo off
+ipconfig
+pause
+",
+    ),
+];
+
 pub struct ScriptsProvider {
     dir: PathBuf,
     scripts: Arc<Mutex<Vec<Script>>>,
@@ -83,9 +121,10 @@ pub struct ScriptsProvider {
     args: String,
 }
 
-fn ensure_examples(dir: &Path) {
+fn ensure_examples(dir: &Path, en: bool) {
     if !dir.exists() && std::fs::create_dir_all(dir).is_ok() {
-        for (name, body) in EXAMPLES {
+        let examples = if en { EXAMPLES_EN } else { EXAMPLES };
+        for (name, body) in examples {
             // Con BOM: PowerShell 5 lee así las tildes de los .ps1.
             let bytes = if name.ends_with(".ps1") {
                 [b"\xEF\xBB\xBF".as_slice(), body.as_bytes()].concat()
@@ -100,7 +139,7 @@ fn ensure_examples(dir: &Path) {
 impl ScriptsProvider {
     /// Lee los scripts de `dir`. Si la carpeta no existe, la crea con ejemplos.
     pub fn new(dir: PathBuf, notify: Notify) -> Self {
-        ensure_examples(&dir);
+        ensure_examples(&dir, i18n::is_en());
         let scripts = script::scan(&dir);
         Self {
             dir,
@@ -136,6 +175,7 @@ impl ScriptsProvider {
         let scripts = self.scripts.clone();
         let scanning = self.scanning.clone();
         let last_scan = self.last_scan.clone();
+        let en = i18n::is_en();
         let spawned = std::thread::Builder::new()
             .name("scripts-scan".into())
             .spawn(move || {
@@ -147,7 +187,7 @@ impl ScriptsProvider {
                     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                 }
                 if create_examples {
-                    ensure_examples(&dir);
+                    ensure_examples(&dir, en);
                 }
                 let found = script::scan(&dir);
                 *scripts.lock().unwrap_or_else(|e| e.into_inner()) = found;
@@ -163,6 +203,20 @@ impl ScriptsProvider {
         self.scripts.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    fn folder_item(&self, subtitle: &'static str) -> ResultItem {
+        ResultItem::new(
+            "scripts:folder",
+            t("Carpeta de scripts", "Scripts Folder"),
+            Action::Open(self.dir.to_string_lossy().into_owned()),
+        )
+        .alt_title(t("Scripts Folder", "Carpeta de scripts"))
+        .subtitle(subtitle)
+        .icon(Icon::Builtin("folder"))
+        .command()
+        .primary_label(t("Abrir", "Open"))
+        .primary_icon("folder")
+    }
+
     fn item(script: &Script, score: u32) -> ResultItem {
         let file = script
             .path
@@ -175,11 +229,19 @@ impl ScriptsProvider {
             script.description.clone()
         };
         if let Some(arg) = &script.argument {
-            subtitle.push_str(&format!(
-                " · escribe «{} {}»",
-                script.keyword,
-                arg.to_lowercase()
-            ));
+            if i18n::is_en() {
+                subtitle.push_str(&format!(
+                    " · type \"{} {}\"",
+                    script.keyword,
+                    arg.to_lowercase()
+                ));
+            } else {
+                subtitle.push_str(&format!(
+                    " · escribe «{} {}»",
+                    script.keyword,
+                    arg.to_lowercase()
+                ));
+            }
         }
         ResultItem::new(
             format!("script:{}", script.path.display()),
@@ -189,10 +251,19 @@ impl ScriptsProvider {
         .subtitle(subtitle)
         .icon(Icon::Builtin("script"))
         .kind("Script")
-        .primary_label("Ejecutar")
+        .primary_label(t("Ejecutar", "Run"))
+        .primary_icon("run")
         .score(score)
-        .extra("Editar script", Action::Custom(EDIT))
-        .extra("Mostrar en la carpeta", Action::Custom(REVEAL))
+        .extra_styled(
+            t("Editar script", "Edit Script"),
+            Action::Custom(EDIT),
+            ActionStyle::new("pencil", 1),
+        )
+        .extra_styled(
+            t("Mostrar en la carpeta", "Show in Folder"),
+            Action::Custom(REVEAL),
+            ActionStyle::new("folder", 2),
+        )
     }
 
     fn find(&self, item: &ResultItem) -> Option<Script> {
@@ -216,20 +287,14 @@ impl Provider for ScriptsProvider {
         if text.is_empty() {
             return;
         }
-        if let Some(s) = query
-            .fuzzy
-            .best_score(["Carpeta de scripts", "scripts comandos propios"])
-        {
+        if let Some(s) = query.fuzzy.best_score([
+            "Carpeta de scripts",
+            "Scripts Folder",
+            "scripts folder custom commands comandos propios",
+        ]) {
             out.push(
-                ResultItem::new(
-                    "scripts:folder",
-                    "Carpeta de scripts",
-                    Action::Open(self.dir.to_string_lossy().into_owned()),
-                )
-                .subtitle("Tus scripts como comandos")
-                .icon(Icon::Builtin("folder"))
-                .kind("Comando")
-                .score(score::FUZZY_BASE + s),
+                self.folder_item(t("Tus scripts como comandos", "Your scripts as commands"))
+                    .score(score::FUZZY_BASE + s),
             );
         }
 
@@ -247,7 +312,11 @@ impl Provider for ScriptsProvider {
                 self.args = rest.to_string();
                 let mut item = Self::item(script, score::TOP);
                 item.action = Action::Custom(RUN_WITH_ARGS);
-                item.subtitle = format!("Enter ejecuta con: {rest}");
+                item.subtitle = if i18n::is_en() {
+                    format!("Enter runs with: {rest}")
+                } else {
+                    format!("Enter ejecuta con: {rest}")
+                };
                 out.push(item);
                 continue;
             }
@@ -271,30 +340,12 @@ impl Provider for ScriptsProvider {
                 .iter()
                 .map(|s| Self::item(s, 0).subtitle("Scripts")),
         );
-        out.push(
-            ResultItem::new(
-                "scripts:folder",
-                "Carpeta de scripts",
-                Action::Open(self.dir.to_string_lossy().into_owned()),
-            )
-            .subtitle("Scripts")
-            .icon(Icon::Builtin("folder"))
-            .kind("Comando"),
-        );
+        out.push(self.folder_item("Scripts"));
     }
 
     fn resolve(&mut self, key: &str) -> Option<ResultItem> {
         if key == "scripts:folder" {
-            return Some(
-                ResultItem::new(
-                    "scripts:folder",
-                    "Carpeta de scripts",
-                    Action::Open(self.dir.to_string_lossy().into_owned()),
-                )
-                .subtitle("Scripts")
-                .icon(Icon::Builtin("folder"))
-                .kind("Comando"),
-            );
+            return Some(self.folder_item("Scripts"));
         }
         let path = key.strip_prefix("script:")?;
         self.snapshot()
@@ -304,9 +355,13 @@ impl Provider for ScriptsProvider {
     }
 
     fn run_custom(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {
-        let script = self
-            .find(item)
-            .ok_or("el script ya no está en la carpeta")?;
+        let script = self.find(item).ok_or_else(|| {
+            t(
+                "el script ya no está en la carpeta",
+                "the script is no longer in the folder",
+            )
+            .to_string()
+        })?;
         match id {
             // Si pide argumento y no lo escribiste, te deja escribiéndolo.
             RUN if script.argument.is_some() => {
@@ -403,7 +458,13 @@ fn spawn(script: &Script, arg: Option<&str>) -> Result<Child, String> {
         }
         other => other,
     }
-    .map_err(|e| format!("no se pudo ejecutar «{}»: {e}", script.title))
+    .map_err(|e| {
+        if i18n::is_en() {
+            format!("could not run \"{}\": {e}", script.title)
+        } else {
+            format!("no se pudo ejecutar «{}»: {e}", script.title)
+        }
+    })
 }
 
 /// Ejecuta el script. En los modos sin ventana, un hilo espera a que termine
@@ -415,6 +476,7 @@ pub fn run(script: &Script, arg: Option<&str>, notify: Notify) -> Result<(), Str
     }
     let title = script.title.clone();
     let mode = script.mode;
+    let en = i18n::is_en();
     let _ = std::thread::Builder::new()
         .name("script".into())
         .spawn(move || {
@@ -428,18 +490,44 @@ pub fn run(script: &Script, arg: Option<&str>, notify: Notify) -> Result<(), Str
                     .map(str::trim)
                     .find(|l| !l.is_empty())
                     .map(str::to_string)
-                    .unwrap_or_else(|| format!("terminó con código {:?}", output.status.code()));
-                notify(format!("«{title}» falló"), detail);
+                    .unwrap_or_else(|| {
+                        if en {
+                            format!("exited with code {:?}", output.status.code())
+                        } else {
+                            format!("terminó con código {:?}", output.status.code())
+                        }
+                    });
+                let heading = if en {
+                    format!("\"{title}\" failed")
+                } else {
+                    format!("«{title}» falló")
+                };
+                notify(heading, detail);
                 return;
             }
             if mode == Mode::Copy {
                 let text = decode(&output.stdout).trim_end().to_string();
                 if text.is_empty() {
-                    notify(format!("«{title}» no imprimió nada"), String::new());
+                    let heading = if en {
+                        format!("\"{title}\" printed nothing")
+                    } else {
+                        format!("«{title}» no imprimió nada")
+                    };
+                    notify(heading, String::new());
                 } else if let Err(e) = vermar_clipboard::set_text(&text) {
-                    notify(format!("«{title}»: no se pudo copiar"), e);
+                    let heading = if en {
+                        format!("\"{title}\": could not copy")
+                    } else {
+                        format!("«{title}»: no se pudo copiar")
+                    };
+                    notify(heading, e);
                 } else {
-                    notify(format!("«{title}»: copiado"), preview(&text, 120));
+                    let heading = if en {
+                        format!("\"{title}\": copied")
+                    } else {
+                        format!("«{title}»: copiado")
+                    };
+                    notify(heading, preview(&text, 120));
                 }
             }
         });
@@ -508,24 +596,77 @@ mod tests {
 
     #[test]
     fn crea_ejemplos_y_los_encuentra() {
-        let dir = temp_dir("ejemplos");
-        let mut p = provider(&dir);
-        assert_eq!(p.snapshot().len(), EXAMPLES.len());
+        i18n::with_lang(vermar_core::Lang::Es, || {
+            let dir = temp_dir("ejemplos");
+            let mut p = provider(&dir);
+            assert_eq!(p.snapshot().len(), EXAMPLES.len());
 
-        let out = run_query(&mut p, "copiar fecha");
-        assert_eq!(out[0].title, "Copiar fecha y hora");
+            let out = run_query(&mut p, "copiar fecha");
+            assert_eq!(out[0].title, "Copiar fecha y hora");
+            assert_eq!(out[0].primary_label, Some("Ejecutar"));
+            assert_eq!(out[0].primary_style, ActionStyle::icon("run"));
+            assert_eq!(out[0].extra_actions[0].label, "Editar script");
+            assert_eq!(out[0].extra_actions[0].style, ActionStyle::new("pencil", 1));
+            assert_eq!(out[0].extra_actions[1].label, "Mostrar en la carpeta");
+            assert_eq!(out[0].extra_actions[1].style, ActionStyle::new("folder", 2));
 
-        // Palabra clave + argumento.
-        let out = run_query(&mut p, "nota comprar pan");
-        assert_eq!(out[0].title, "Agregar nota");
-        assert_eq!(out[0].action, Action::Custom(RUN_WITH_ARGS));
-        assert_eq!(p.args, "comprar pan");
+            // Palabra clave + argumento.
+            let out = run_query(&mut p, "nota comprar pan");
+            assert_eq!(out[0].title, "Agregar nota");
+            assert_eq!(out[0].action, Action::Custom(RUN_WITH_ARGS));
+            assert_eq!(out[0].subtitle, "Enter ejecuta con: comprar pan");
+            assert_eq!(p.args, "comprar pan");
 
-        // Sin argumento, Enter deja escribiéndolo.
-        let out = run_query(&mut p, "agregar nota");
-        let outcome = p.run_custom(&out[0], RUN).unwrap();
-        assert_eq!(outcome, Outcome::SetQuery("nota ".into()));
-        let _ = std::fs::remove_dir_all(&dir);
+            // Sin argumento, Enter deja escribiéndolo.
+            let out = run_query(&mut p, "agregar nota");
+            let outcome = p.run_custom(&out[0], RUN).unwrap();
+            assert_eq!(outcome, Outcome::SetQuery("nota ".into()));
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
+    fn crea_ejemplos_en_ingles_y_estilos() {
+        i18n::with_lang(vermar_core::Lang::En, || {
+            let dir = temp_dir("examples-en");
+            let mut p = provider(&dir);
+            assert_eq!(p.snapshot().len(), EXAMPLES_EN.len());
+
+            let out = run_query(&mut p, "copy date");
+            assert_eq!(out[0].title, "Copy Date and Time");
+            assert_eq!(out[0].primary_label, Some("Run"));
+            assert_eq!(out[0].primary_style, ActionStyle::icon("run"));
+            assert_eq!(out[0].extra_actions[0].label, "Edit Script");
+            assert_eq!(out[0].extra_actions[0].style, ActionStyle::new("pencil", 1));
+            assert_eq!(out[0].extra_actions[1].label, "Show in Folder");
+            assert_eq!(out[0].extra_actions[1].style, ActionStyle::new("folder", 2));
+
+            let out = run_query(&mut p, "note buy bread");
+            assert_eq!(out[0].title, "Add Note");
+            assert_eq!(out[0].action, Action::Custom(RUN_WITH_ARGS));
+            assert_eq!(out[0].subtitle, "Enter runs with: buy bread");
+            assert_eq!(p.args, "buy bread");
+
+            let out = run_query(&mut p, "add note");
+            let outcome = p.run_custom(&out[0], RUN).unwrap();
+            assert_eq!(outcome, Outcome::SetQuery("note ".into()));
+
+            let out = run_query(&mut p, "scripts folder");
+            assert_eq!(out[0].title, "Scripts Folder");
+            assert_eq!(out[0].alt_title.as_deref(), Some("Carpeta de scripts"));
+            assert_eq!(out[0].kind, "Command");
+            assert!(out[0].is_command);
+            assert_eq!(out[0].primary_label, Some("Open"));
+            assert_eq!(out[0].primary_style, ActionStyle::icon("folder"));
+
+            let missing = ResultItem::new("script:missing", "Missing", Action::Custom(RUN));
+            assert_eq!(
+                p.run_custom(&missing, RUN).unwrap_err(),
+                "the script is no longer in the folder"
+            );
+
+            let _ = std::fs::remove_dir_all(&dir);
+        });
     }
 
     #[test]

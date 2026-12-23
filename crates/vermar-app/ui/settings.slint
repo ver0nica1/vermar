@@ -5,7 +5,7 @@
 // cada cambio se guarda en config.toml y se aplica al instante.
 
 import { Palette, ScrollView, ListView, TextEdit } from "std-widgets.slint";
-import { Theme, Keycap, KeyText, GlyphTile, ThemedScrollbar } from "common.slint";
+import { I18n, Theme, Keycap, KeyText, GlyphTile, ThemedScrollbar } from "common.slint";
 
 // Un resultado del buscador de ajustes.
 export struct SearchHit {
@@ -219,7 +219,7 @@ component FootAction inherits Rectangle {
             Keycap { text: root.key; size: 18px; }
         }
         if root.key2 != "": Text {
-            text: "o";
+            text: I18n.en ? "or" : "o";
             font-size: 12px;
             color: Theme.faint;
             vertical-alignment: center;
@@ -344,7 +344,7 @@ component SInput inherits Rectangle {
 // Buscador lateral estilo Raycast (con lupa y botón ×).
 component SearchBox inherits Rectangle {
     in-out property <string> text;
-    in property <string> placeholder-text: "Buscar ajustes…";
+    in property <string> placeholder-text: I18n.en ? "Search settings…" : "Buscar ajustes…";
     callback edited(string);
 
     height: 32px;
@@ -869,7 +869,7 @@ component WindowModeCard inherits VerticalLayout {
 // Botón compacto con el atajo actual (estilo Raycast: "Alt |", "Ctrl D").
 component HotkeyPillButton inherits Rectangle {
     in property <[string]> keys;
-    in property <string> empty-text: "Grabar atajo";
+    in property <string> empty-text: I18n.en ? "Record hotkey" : "Grabar atajo";
     callback clicked();
 
     height: 30px;
@@ -1133,7 +1133,7 @@ component Dropdown inherits Rectangle {
 // Dispara la ventana flotante de grabación de atajo desde una fila de tabla.
 component HotkeyRowTrigger inherits Rectangle {
     in property <[string]> keys;
-    in property <string> empty-text: "Agregar atajo";
+    in property <string> empty-text: I18n.en ? "Add hotkey" : "Agregar atajo";
     callback clicked();
 
     height: 30px;
@@ -1306,7 +1306,7 @@ component CommandRow inherits Rectangle {
                 alignment: center;
                 hotkey-btn := HotkeyRowTrigger {
                     width: 136px;
-                    empty-text: "Agregar atajo";
+                    empty-text: I18n.en ? "Add hotkey" : "Agregar atajo";
                     keys: root.item.hotkey-keys;
                     clicked => {
                         root.open-hotkey(
@@ -1350,7 +1350,6 @@ component CommandRow inherits Rectangle {
 // Tabla de comandos o apps estilo Raycast.
 component ItemList inherits Rectangle {
     in property <[ItemSetting]> items;
-    in property <string> visible-label: "Visible";
     in property <bool> fit;
     in property <length> max-h: 420px;
     // Cuántos tienen el chulo puesto (para la casilla de arriba).
@@ -1380,7 +1379,7 @@ component ItemList inherits Rectangle {
         Text {
             x: 12px;
             height: parent.height;
-            text: root.on-count + " de " + root.items.length + " activos";
+            text: root.on-count + (I18n.en ? " of " : " de ") + root.items.length + (I18n.en ? " enabled" : " activos");
             font-size: 11px;
             color: Theme.faint;
             vertical-alignment: center;
@@ -1400,7 +1399,9 @@ component ItemList inherits Rectangle {
             padding-right: 12px;
             spacing: 10px;
             Text {
-                text: root.all-on ? "Quitar todos" : "Seleccionar todo";
+                text: root.all-on
+                    ? (I18n.en ? "Uncheck all" : "Quitar todos")
+                    : (I18n.en ? "Select all" : "Seleccionar todo");
                 font-size: 12px;
                 color: all-area.has-hover ? Theme.text : Theme.dim;
                 vertical-alignment: center;
@@ -1474,7 +1475,7 @@ component RemovableList inherits VerticalLayout {
             VerticalLayout {
                 alignment: center;
                 SButton {
-                    text: "Quitar";
+                    text: I18n.en ? "Remove" : "Quitar";
                     clicked => {
                         root.remove(i);
                     }
@@ -1508,7 +1509,7 @@ component AddRow inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             SButton {
-                text: "Agregar";
+                text: I18n.en ? "Add" : "Agregar";
                 enabled: field.text != "";
                 clicked => {
                     root.add(field.text);
@@ -1576,7 +1577,7 @@ component PageTitle inherits VerticalLayout {
 }
 
 export component Settings inherits Window {
-    title: "Ajustes de Vermar";
+    title: I18n.en ? "Vermar Settings" : "Ajustes de Vermar";
     icon: @image-url("icons/vermar-app.png");
     // Tamaño fijo, como la de Raycast en tamaño pequeño (crece con el tamaño
     // de la interfaz). Con el mínimo igual al máximo no se puede agrandar,
@@ -1607,9 +1608,10 @@ export component Settings inherits Window {
     // --- General ---
     in-out property <bool> start-at-login;
     in-out property <bool> tray-icon;
+    in property <int> language; // 0 sistema, 1 español, 2 inglés
+    callback set-language(int);
     in property <[string]> hotkey-keys;
     in property <string> hotkey-error;
-    in property <string> default-hotkey-label: "Win";
     // --- Popover compartido para grabar cualquier atajo (global, app o comando) ---
     in-out property <bool> hotkey-modal-open: false;
     in-out property <string> hotkey-modal-key: "";
@@ -1713,7 +1715,6 @@ export component Settings inherits Window {
     property <bool> rec-shift: false;
     property <bool> rec-meta: false;
     callback pick-theme(string, bool);
-    callback open-themes-folder();
     public function show-page(i: int) {
         root.go(i);
     }
@@ -1874,7 +1875,6 @@ export component Settings inherits Window {
     // --- Spotify ---
     in-out property <string> spotify-client-id;
     in property <bool> spotify-id-ok;
-    in property <string> spotify-redirect-uri;
     in property <bool> spotify-connected;
     in property <bool> spotify-connecting;
     in property <string> spotify-account;
@@ -1920,8 +1920,8 @@ export component Settings inherits Window {
 
     property <[{title: string, glyph: string}]> sections: [
         { title: "General", glyph: "sliders" },
-        { title: "Atajos y comandos", glyph: "script" },
-        { title: "Acerca de", glyph: "info" },
+        { title: I18n.en ? "Shortcuts & Commands" : "Atajos y comandos", glyph: "script" },
+        { title: I18n.en ? "About" : "Acerca de", glyph: "info" },
     ];
 
     HorizontalLayout {
@@ -1955,7 +1955,7 @@ export component Settings inherits Window {
                             }
                         }
                         Text {
-                            text: "Ajustes";
+                            text: I18n.en ? "Settings" : "Ajustes";
                             font-size: 13px;
                             color: Theme.dim;
                             vertical-alignment: center;
@@ -1992,7 +1992,7 @@ export component Settings inherits Window {
                     padding-top: 10px;
                     padding-bottom: 4px;
                     Text {
-                        text: "Herramientas";
+                        text: I18n.en ? "Tools" : "Herramientas";
                         font-size: 11px;
                         color: Theme.faint;
                     }
@@ -2060,7 +2060,7 @@ export component Settings inherits Window {
                         }
                     }
                     Text {
-                        text: root.search != "" ? "Resultados"
+                        text: root.search != "" ? (I18n.en ? "Results" : "Resultados")
                             : root.page >= 10 ? root.tool.name : root.sections[root.page].title;
                         font-size: 13px;
                         color: root.page >= 10 && !root.tool.active ? Theme.dim : Theme.text;
@@ -2078,7 +2078,7 @@ export component Settings inherits Window {
                             border-width: 1px;
                             border-color: Theme.line.with-alpha(0.6);
                             core-lbl := Text {
-                                text: "Incluida en Vermar";
+                                text: I18n.en ? "Built into Vermar" : "Incluida en Vermar";
                                 font-size: 11px;
                                 color: Theme.dim;
                                 horizontal-alignment: center;
@@ -2123,13 +2123,13 @@ export component Settings inherits Window {
                                         padding: 5px;
                                         spacing: 2px;
                                         MenuRow {
-                                            text: "Ver en la Tienda";
+                                            text: I18n.en ? "View in Store" : "Ver en la Tienda";
                                             clicked => {
                                                 root.tool-open-store();
                                             }
                                         }
                                         MenuRow {
-                                            text: "Desinstalar";
+                                            text: I18n.en ? "Uninstall" : "Desinstalar";
                                             danger: true;
                                             clicked => {
                                                 root.tool-uninstall();
@@ -2188,8 +2188,10 @@ export component Settings inherits Window {
                 if root.search != "": VerticalLayout {
                     spacing: 14px;
                     PageTitle {
-                        title: "Resultados";
-                        subtitle: root.hits.length == 0 ? "Ningún ajuste coincide con «" + root.search + "»." : "";
+                        title: I18n.en ? "Results" : "Resultados";
+                        subtitle: root.hits.length == 0
+                            ? (I18n.en ? "No settings match “" + root.search + "”." : "Ningún ajuste coincide con «" + root.search + "».")
+                            : "";
                     }
                     if root.hits.length > 0: Card {
                         for hit[i] in root.hits: VerticalLayout {
@@ -2232,7 +2234,7 @@ export component Settings inherits Window {
                     spacing: 4px;
                     Card {
                         SettingRow {
-                            title: "Abrir al iniciar sesión";
+                            title: I18n.en ? "Launch at login" : "Abrir al iniciar sesión";
                             Toggle {
                                 checked <=> root.start-at-login;
                                 toggled => {
@@ -2242,7 +2244,7 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
-                            title: "Mostrar ícono en la bandeja";
+                            title: I18n.en ? "Show tray icon" : "Mostrar ícono en la bandeja";
                             Toggle {
                                 checked <=> root.tray-icon;
                                 toggled => {
@@ -2252,7 +2254,18 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
-                            title: "Atajo de Vermar";
+                            title: I18n.en ? "Language" : "Idioma";
+                            Segmented {
+                                options: [I18n.en ? "System" : "Sistema", "Español", "English"];
+                                current: root.language;
+                                changed(i) => {
+                                    root.set-language(i);
+                                }
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: I18n.en ? "Vermar Hotkey" : "Atajo de Vermar";
                             description: !root.hotkey-modal-open ? root.hotkey-error : "";
                             description-error: true;
                             main-hotkey-box := HorizontalLayout {
@@ -2260,7 +2273,7 @@ export component Settings inherits Window {
                                 // Como "Replace Start Menu" de Raycast: la tecla Windows
                                 // sola no se puede grabar (Windows abriría Inicio).
                                 if !(root.hotkey-keys.length == 1 && root.hotkey-keys[0] == "Win"): HotkeyPillButton {
-                                    keys: ["Usar la tecla Windows", "Win"];
+                                    keys: [I18n.en ? "Use Windows key" : "Usar la tecla Windows", "Win"];
                                     clicked => {
                                         root.hotkey-recorded(Key.Meta, false, false, false, true);
                                     }
@@ -2289,11 +2302,11 @@ export component Settings inherits Window {
                     }
 
                     SectionHeading {
-                        text: "Apariencia";
+                        text: I18n.en ? "Appearance" : "Apariencia";
                     }
                     Card {
                         SettingRow {
-                            title: "Seguir apariencia del sistema";
+                            title: I18n.en ? "Follow system appearance" : "Seguir apariencia del sistema";
                             Toggle {
                                 checked <=> root.follow-system;
                                 toggled => {
@@ -2304,9 +2317,9 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
-                            title: "Modo";
+                            title: I18n.en ? "Mode" : "Modo";
                             Segmented {
-                                options: ["Claro", "Oscuro"];
+                                options: [I18n.en ? "Light" : "Claro", I18n.en ? "Dark" : "Oscuro"];
                                 current: root.theme;
                                 enabled: !root.follow-system;
                                 changed(i) => {
@@ -2316,8 +2329,8 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
-                            title: "Tamaño de la interfaz";
-                            description: "Ajusta el tamaño de Vermar";
+                            title: I18n.en ? "Interface size" : "Tamaño de la interfaz";
+                            description: I18n.en ? "Adjust the size of Vermar" : "Ajusta el tamaño de Vermar";
                             SizePicker {
                                 current: root.ui-size;
                                 changed(i) => {
@@ -2335,19 +2348,19 @@ export component Settings inherits Window {
                                 horizontal-stretch: 1;
                                 spacing: 4px;
                                 Text {
-                                    text: "Modo de ventana";
+                                    text: I18n.en ? "Window mode" : "Modo de ventana";
                                     font-size: 13px;
                                     color: Theme.text;
                                 }
                                 Text {
-                                    text: "Cómo se ve el buscador al abrirlo";
+                                    text: I18n.en ? "How the launcher looks when opened" : "Cómo se ve el buscador al abrirlo";
                                     font-size: 11px;
                                     color: Theme.faint;
                                     wrap: word-wrap;
                                 }
                             }
                             WindowModeCard {
-                                label: "Compacto";
+                                label: I18n.en ? "Compact" : "Compacto";
                                 compact: true;
                                 selected: root.window-compact;
                                 clicked => {
@@ -2356,7 +2369,7 @@ export component Settings inherits Window {
                                 }
                             }
                             WindowModeCard {
-                                label: "Expandido";
+                                label: I18n.en ? "Expanded" : "Expandido";
                                 compact: false;
                                 selected: !root.window-compact;
                                 clicked => {
@@ -2376,7 +2389,7 @@ export component Settings inherits Window {
                                     horizontal-stretch: 1;
                                     spacing: 4px;
                                     Text {
-                                        text: "Tema";
+                                        text: I18n.en ? "Theme" : "Tema";
                                         font-size: 13px;
                                         color: Theme.text;
                                     }
@@ -2392,7 +2405,7 @@ export component Settings inherits Window {
                                     HorizontalLayout {
                                         spacing: 8px;
                                         if root.follow-system: Segmented {
-                                            options: ["Claro", "Oscuro"];
+                                            options: [I18n.en ? "Light" : "Claro", I18n.en ? "Dark" : "Oscuro"];
                                             current: root.theme-tab < 0 ? root.theme : root.theme-tab;
                                             changed(i) => {
                                                 root.theme-tab = i;
@@ -2421,18 +2434,20 @@ export component Settings inherits Window {
                 if root.search == "" && root.page == 1: VerticalLayout {
                     spacing: 14px;
                     PageTitle {
-                        title: "Atajos y comandos";
-                        subtitle: "Activa comandos y asigna alias o atajos rápidos.";
+                        title: I18n.en ? "Shortcuts & Commands" : "Atajos y comandos";
+                        subtitle: I18n.en ? "Enable commands and assign aliases or hotkeys." : "Activa comandos y asigna alias o atajos rápidos.";
                     }
                     SearchBox {
-                        placeholder-text: "Filtrar por nombre, herramienta o alias…";
+                        placeholder-text: I18n.en ? "Filter by name, tool, or alias…" : "Filtrar por nombre, herramienta o alias…";
                         text <=> root.commands-filter;
                         edited(text) => {
                             root.commands-filter-edited(text);
                         }
                     }
                     if root.commands.length == 0: Text {
-                        text: "Ningún comando coincide con «" + root.commands-filter + "».";
+                        text: I18n.en
+                            ? "No commands match “" + root.commands-filter + "”."
+                            : "Ningún comando coincide con «" + root.commands-filter + "».";
                         font-size: 12px;
                         color: Theme.faint;
                     }
@@ -2445,7 +2460,6 @@ export component Settings inherits Window {
                         set-all(on) => {
                             root.items-set-all("commands", on);
                         }
-                        visible-label: "Activo";
                         set-visible(key, on) => {
                             root.item-set-visible(key, on);
                         }
@@ -2505,10 +2519,12 @@ export component Settings inherits Window {
                         spacing: 12px;
                         Card {
                             SettingRow {
-                                title: "Apps portables";
-                                description: root.apps-summary != "" ? root.apps-summary : "Carpetas extra donde buscar ejecutables.";
+                                title: I18n.en ? "Portable apps" : "Apps portables";
+                                description: root.apps-summary != ""
+                                    ? root.apps-summary
+                                    : (I18n.en ? "Extra folders to search for executables." : "Carpetas extra donde buscar ejecutables.");
                                 SButton {
-                                    text: "Agregar carpeta…";
+                                    text: I18n.en ? "Add folder…" : "Agregar carpeta…";
                                     clicked => {
                                         root.apps-add-folder();
                                     }
@@ -2524,7 +2540,7 @@ export component Settings inherits Window {
                         HorizontalLayout {
                             spacing: 8px;
                             SInput {
-                                placeholder-text: "Filtrar aplicaciones…";
+                                placeholder-text: I18n.en ? "Filter applications…" : "Filtrar aplicaciones…";
                                 horizontal-stretch: 1;
                                 edited(text) => {
                                     root.apps-filter-edited(text);
@@ -2533,7 +2549,9 @@ export component Settings inherits Window {
                             VerticalLayout {
                                 alignment: center;
                                 SButton {
-                                    text: root.apps-loading ? "Buscando…" : "Reescanear";
+                                    text: root.apps-loading
+                                        ? (I18n.en ? "Scanning…" : "Buscando…")
+                                        : (I18n.en ? "Rescan" : "Reescanear");
                                     enabled: !root.apps-loading;
                                     clicked => {
                                         root.apps-rescan();
@@ -2567,10 +2585,14 @@ export component Settings inherits Window {
                         spacing: 12px;
                         Card {
                             SettingRow {
-                                title: "Indexado de archivos";
-                                description: root.files-summary != "" ? root.files-summary : "Busca archivos escribiendo su nombre o «f».";
+                                title: I18n.en ? "File indexing" : "Indexado de archivos";
+                                description: root.files-summary != ""
+                                    ? root.files-summary
+                                    : (I18n.en ? "Search files by typing their name or “f”." : "Busca archivos escribiendo su nombre o «f».");
                                 SButton {
-                                    text: root.files-building ? "Indexando…" : "Reconstruir";
+                                    text: root.files-building
+                                        ? (I18n.en ? "Indexing…" : "Indexando…")
+                                        : (I18n.en ? "Rebuild" : "Reconstruir");
                                     enabled: !root.files-building && root.files-enabled;
                                     clicked => {
                                         root.files-rebuild();
@@ -2587,10 +2609,10 @@ export component Settings inherits Window {
                         }
                         Card {
                             SettingRow {
-                                title: "Carpetas indexadas";
-                                description: "Siempre: " + root.files-defaults;
+                                title: I18n.en ? "Indexed folders" : "Carpetas indexadas";
+                                description: (I18n.en ? "Always: " : "Siempre: ") + root.files-defaults;
                                 SButton {
-                                    text: "Agregar carpeta…";
+                                    text: I18n.en ? "Add folder…" : "Agregar carpeta…";
                                     clicked => {
                                         root.files-add-folder();
                                     }
@@ -2605,8 +2627,8 @@ export component Settings inherits Window {
                         }
                         Card {
                             SettingRow {
-                                title: "Carpetas ignoradas";
-                                description: "No se recorren durante el indexado.";
+                                title: I18n.en ? "Ignored folders" : "Carpetas ignoradas";
+                                description: I18n.en ? "Skipped during indexing." : "No se recorren durante el indexado.";
                             }
                             RemovableList {
                                 values: root.files-ignore;
@@ -2615,7 +2637,7 @@ export component Settings inherits Window {
                                 }
                             }
                             AddRow {
-                                placeholder: "Nombre de carpeta, p. ej. dist";
+                                placeholder: I18n.en ? "Folder name, e.g. dist" : "Nombre de carpeta, p. ej. dist";
                                 add(text) => {
                                     root.files-add-ignore(text);
                                 }
@@ -2626,10 +2648,10 @@ export component Settings inherits Window {
                     // --- Ventanas ---
                     if root.tool-id == "windows": Card {
                         SettingRow {
-                            title: "Espacio entre ventanas";
-                            description: "Entre dos ventanas acomodadas una al lado de la otra.";
+                            title: I18n.en ? "Gap between windows" : "Espacio entre ventanas";
+                            description: I18n.en ? "Space between tiled side-by-side windows." : "Entre dos ventanas acomodadas una al lado de la otra.";
                             Segmented {
-                                options: ["Ninguno", "4 px", "8 px", "16 px"];
+                                options: [I18n.en ? "None" : "Ninguno", "4 px", "8 px", "16 px"];
                                 current: root.wm-gap;
                                 changed(i) => {
                                     root.wm-set-gap(i);
@@ -2638,10 +2660,10 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
-                            title: "Margen de la pantalla";
-                            description: "Entre las ventanas y el borde de la pantalla.";
+                            title: I18n.en ? "Screen margin" : "Margen de la pantalla";
+                            description: I18n.en ? "Space between windows and screen edges." : "Entre las ventanas y el borde de la pantalla.";
                             Segmented {
-                                options: ["Ninguno", "4 px", "8 px", "16 px"];
+                                options: [I18n.en ? "None" : "Ninguno", "4 px", "8 px", "16 px"];
                                 current: root.wm-screen-gap;
                                 changed(i) => {
                                     root.wm-set-screen-gap(i);
@@ -2650,8 +2672,8 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
-                            title: "Cambiar al repetir";
-                            description: "Repetir una mitad la pasa a ⅔ y después a ⅓.";
+                            title: I18n.en ? "Cycle on repeat" : "Cambiar al repetir";
+                            description: I18n.en ? "Repeating a half cycles to ⅔ and then ⅓." : "Repetir una mitad la pasa a ⅔ y después a ⅓.";
                             Toggle {
                                 checked <=> root.wm-cycle;
                                 toggled => {
@@ -2664,8 +2686,8 @@ export component Settings inherits Window {
                     // --- Colores ---
                     if root.tool-id == "colors": Card {
                         SettingRow {
-                            title: "Formato al copiar";
-                            description: "Enter y «Elegir color» copian así: " + root.colors-example;
+                            title: I18n.en ? "Copy format" : "Formato al copiar";
+                            description: (I18n.en ? "Enter and “Pick Color” copy as: " : "Enter y «Elegir color» copian así: ") + root.colors-example;
                             Dropdown {
                                 options: root.colors-formats;
                                 current: root.colors-format;
@@ -2676,10 +2698,10 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
-                            title: "Acción principal";
-                            description: "Lo que hace Enter en Organizar y Extraer colores.";
+                            title: I18n.en ? "Primary action" : "Acción principal";
+                            description: I18n.en ? "What Enter does in Organize and Extract Colors." : "Lo que hace Enter en Organizar y Extraer colores.";
                             Segmented {
-                                options: ["Copiar", "Pegar"];
+                                options: [I18n.en ? "Copy" : "Copiar", I18n.en ? "Paste" : "Pegar"];
                                 current: root.colors-paste;
                                 changed(i) => {
                                     root.colors-set-paste(i);
@@ -2688,8 +2710,8 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
-                            title: "Decir el nombre al elegir";
-                            description: "El aviso de «Elegir color» también dice cómo se llama.";
+                            title: I18n.en ? "Show color name when picking" : "Decir el nombre al elegir";
+                            description: I18n.en ? "The “Pick Color” toast also shows the color's name." : "El aviso de «Elegir color» también dice cómo se llama.";
                             Toggle {
                                 checked <=> root.colors-show-name;
                                 toggled => {
@@ -2699,10 +2721,10 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
-                            title: "Nombres por grupo";
-                            description: "Cuántos muestra cada grupo en Nombres de colores.";
+                            title: I18n.en ? "Names per group" : "Nombres por grupo";
+                            description: I18n.en ? "How many are shown per group in Color Names." : "Cuántos muestra cada grupo en Nombres de colores.";
                             Segmented {
-                                options: ["5", "10", "25", "Todos"];
+                                options: ["5", "10", "25", I18n.en ? "All" : "Todos"];
                                 current: root.colors-names;
                                 changed(i) => {
                                     root.colors-set-names(i);
@@ -2714,10 +2736,10 @@ export component Settings inherits Window {
                     // --- Scripts ---
                     if root.tool-id == "scripts": Card {
                         SettingRow {
-                            title: "Carpeta de scripts";
+                            title: I18n.en ? "Scripts folder" : "Carpeta de scripts";
                             description: root.scripts-folder;
                             SButton {
-                                text: "Abrir carpeta";
+                                text: I18n.en ? "Open folder" : "Abrir carpeta";
                                 clicked => {
                                     root.open-scripts-folder();
                                 }
@@ -2728,8 +2750,8 @@ export component Settings inherits Window {
                     // --- Traducir ---
                     if root.tool-id == "translate": Card {
                         SettingRow {
-                            title: "Idioma principal";
-                            description: "Al que se traduce.";
+                            title: I18n.en ? "Primary language" : "Idioma principal";
+                            description: I18n.en ? "Target language for translations." : "Al que se traduce.";
                             Dropdown {
                                 options: root.tr-languages;
                                 current: root.tr-lang1;
@@ -2740,8 +2762,8 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
-                            title: "Idioma secundario";
-                            description: "Si el texto ya está en el principal.";
+                            title: I18n.en ? "Secondary language" : "Idioma secundario";
+                            description: I18n.en ? "Used when the text is already in the primary language." : "Si el texto ya está en el principal.";
                             Dropdown {
                                 options: root.tr-languages;
                                 current: root.tr-lang2;
@@ -2752,10 +2774,10 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
-                            title: "Acción principal";
-                            description: "Lo que hace Enter.";
+                            title: I18n.en ? "Primary action" : "Acción principal";
+                            description: I18n.en ? "What Enter does." : "Lo que hace Enter.";
                             Segmented {
-                                options: ["Copiar", "Pegar"];
+                                options: [I18n.en ? "Copy" : "Copiar", I18n.en ? "Paste" : "Pegar"];
                                 current: root.tr-paste;
                                 changed(i) => {
                                     root.tr-set-paste(i);
@@ -2764,7 +2786,7 @@ export component Settings inherits Window {
                         }
                     }
                     if root.tool-id == "translate": SectionHeading {
-                        text: "Traducción rápida: traducir a";
+                        text: I18n.en ? "Quick Translate: translate to" : "Traducción rápida: traducir a";
                     }
                     if root.tool-id == "translate": Card {
                         for lang[i] in root.tr-quick: VerticalLayout {
@@ -2772,7 +2794,7 @@ export component Settings inherits Window {
                             SettingRow {
                                 title: lang;
                                 SButton {
-                                    text: "Quitar";
+                                    text: I18n.en ? "Remove" : "Quitar";
                                     enabled: root.tr-quick.length > 1;
                                     clicked => {
                                         root.tr-quick-remove(i);
@@ -2800,7 +2822,7 @@ export component Settings inherits Window {
                             VerticalLayout {
                                 alignment: center;
                                 SButton {
-                                    text: "Agregar";
+                                    text: I18n.en ? "Add" : "Agregar";
                                     primary: true;
                                     clicked => {
                                         root.tr-quick-add(root.tr-quick-new);
@@ -2815,7 +2837,7 @@ export component Settings inherits Window {
                         spacing: 12px;
                         Card {
                             SettingRow {
-                                title: "Guardar historial";
+                                title: I18n.en ? "Save history" : "Guardar historial";
                                 description: root.clip-summary;
                                 Toggle {
                                     checked <=> root.clip-enabled;
@@ -2826,8 +2848,8 @@ export component Settings inherits Window {
                             }
                             Divider { }
                             SettingRow {
-                                title: "Límite del historial";
-                                description: "Cantidad máxima de elementos guardados.";
+                                title: I18n.en ? "History limit" : "Límite del historial";
+                                description: I18n.en ? "Maximum number of saved items." : "Cantidad máxima de elementos guardados.";
                                 NumberStepper {
                                     minimum: 10;
                                     maximum: 2000;
@@ -2841,8 +2863,8 @@ export component Settings inherits Window {
                         }
                         Card {
                             SettingRow {
-                                title: "Apps ignoradas";
-                                description: "Su contenido copiado nunca se guarda.";
+                                title: I18n.en ? "Ignored apps" : "Apps ignoradas";
+                                description: I18n.en ? "Copied content from these apps is never saved." : "Su contenido copiado nunca se guarda.";
                             }
                             RemovableList {
                                 values: root.clip-ignore;
@@ -2851,7 +2873,7 @@ export component Settings inherits Window {
                                 }
                             }
                             AddRow {
-                                placeholder: "Ejecutable, p. ej. KeePassXC.exe";
+                                placeholder: I18n.en ? "Executable, e.g. KeePassXC.exe" : "Ejecutable, p. ej. KeePassXC.exe";
                                 add(text) => {
                                     root.clip-add-ignore(text);
                                 }
@@ -2862,10 +2884,10 @@ export component Settings inherits Window {
                     // --- Snippets ---
                     if root.tool-id == "snippets": Card {
                         SettingRow {
-                            title: "Tus snippets";
-                            description: "Usa {fecha} y {hora} para rellenado automático.";
+                            title: I18n.en ? "Your snippets" : "Tus snippets";
+                            description: I18n.en ? "Use {date} and {time} for automatic expansion." : "Usa {fecha} y {hora} para rellenado automático.";
                             SButton {
-                                text: "Nuevo snippet";
+                                text: I18n.en ? "New snippet" : "Nuevo snippet";
                                 primary: true;
                                 clicked => {
                                     root.snippet-new();
@@ -2880,7 +2902,7 @@ export component Settings inherits Window {
                                 HorizontalLayout {
                                     spacing: 10px;
                                     Text {
-                                        text: "Palabra";
+                                        text: I18n.en ? "Keyword" : "Palabra";
                                         width: 68px;
                                         font-size: 13px;
                                         color: Theme.dim;
@@ -2889,13 +2911,13 @@ export component Settings inherits Window {
                                     SInput {
                                         horizontal-stretch: 1;
                                         text <=> root.snippet-key;
-                                        placeholder-text: "p. ej. firma";
+                                        placeholder-text: I18n.en ? "e.g. sig" : "p. ej. firma";
                                     }
                                 }
                                 HorizontalLayout {
                                     spacing: 10px;
                                     Text {
-                                        text: "Texto";
+                                        text: I18n.en ? "Text" : "Texto";
                                         width: 68px;
                                         font-size: 13px;
                                         color: Theme.dim;
@@ -2916,13 +2938,13 @@ export component Settings inherits Window {
                                     alignment: end;
                                     spacing: 8px;
                                     SButton {
-                                        text: "Cancelar";
+                                        text: I18n.en ? "Cancel" : "Cancelar";
                                         clicked => {
                                             root.snippet-editing = false;
                                         }
                                     }
                                     SButton {
-                                        text: "Guardar";
+                                        text: I18n.en ? "Save" : "Guardar";
                                         primary: true;
                                         clicked => {
                                             root.snippet-save();
@@ -2957,7 +2979,7 @@ export component Settings inherits Window {
                                 VerticalLayout {
                                     alignment: center;
                                     SButton {
-                                        text: "Editar";
+                                        text: I18n.en ? "Edit" : "Editar";
                                         clicked => {
                                             root.snippet-edit(snippet.keyword);
                                         }
@@ -2966,7 +2988,9 @@ export component Settings inherits Window {
                                 VerticalLayout {
                                     alignment: center;
                                     SButton {
-                                        text: snippet-row.confirm ? "¿Borrar?" : "Borrar";
+                                        text: snippet-row.confirm
+                                            ? (I18n.en ? "Delete?" : "¿Borrar?")
+                                            : (I18n.en ? "Delete" : "Borrar");
                                         clicked => {
                                             if (snippet-row.confirm) {
                                                 root.snippet-delete(snippet.keyword);
@@ -3004,12 +3028,12 @@ export component Settings inherits Window {
                                     horizontal-stretch: 1;
                                     spacing: 4px;
                                     Text {
-                                        text: "Conectado a Spotify";
+                                        text: I18n.en ? "Connected to Spotify" : "Conectado a Spotify";
                                         font-size: 13px;
                                         color: Theme.text;
                                     }
                                     Text {
-                                        text: "Sesión activa como " + root.spotify-account;
+                                        text: (I18n.en ? "Signed in as " : "Sesión activa como ") + root.spotify-account;
                                         font-size: 11px;
                                         color: Theme.faint;
                                         overflow: elide;
@@ -3018,7 +3042,7 @@ export component Settings inherits Window {
                                 VerticalLayout {
                                     alignment: center;
                                     SButton {
-                                        text: "Cerrar sesión";
+                                        text: I18n.en ? "Sign out" : "Cerrar sesión";
                                         clicked => {
                                             root.spotify-disconnect();
                                         }
@@ -3029,16 +3053,18 @@ export component Settings inherits Window {
                         // Guía de una sola vez: Spotify pide que cada persona
                         // cree su propia "app" gratuita para usar su cuenta.
                         if !root.spotify-connected: SectionHeading {
-                            text: "Conéctalo en 3 pasos (una sola vez)";
+                            text: I18n.en ? "Connect in 3 steps (one-time setup)" : "Conéctalo en 3 pasos (una sola vez)";
                         }
                         if !root.spotify-connected: Card {
                             StepRow {
                                 number: "1";
-                                title: "Abre Spotify for Developers";
-                                description: "Inicia sesión con tu cuenta de Spotify (necesita Premium). Vermar copia por ti la dirección que te van a pedir.";
+                                title: I18n.en ? "Open Spotify for Developers" : "Abre Spotify for Developers";
+                                description: I18n.en
+                                    ? "Sign in with your Spotify account (requires Premium). Vermar automatically copies the Redirect URI you'll need."
+                                    : "Inicia sesión con tu cuenta de Spotify (necesita Premium). Vermar copia por ti la dirección que te van a pedir.";
                                 done: root.spotify-id-ok;
                                 SButton {
-                                    text: "Abrir";
+                                    text: I18n.en ? "Open" : "Abrir";
                                     primary: !root.spotify-id-ok;
                                     clicked => {
                                         root.spotify-open-dashboard();
@@ -3048,11 +3074,13 @@ export component Settings inherits Window {
                             Divider { }
                             StepRow {
                                 number: "2";
-                                title: "Crea la app";
-                                description: "Nombre y descripción: Vermar. En «Redirect URIs» pega con Ctrl+V y pulsa Add. Marca «Web API», acepta los términos y guarda.";
+                                title: I18n.en ? "Create the app" : "Crea la app";
+                                description: I18n.en
+                                    ? "Name and description: Vermar. In “Redirect URIs”, paste with Ctrl+V and click Add. Check “Web API”, accept the terms, and save."
+                                    : "Nombre y descripción: Vermar. En «Redirect URIs» pega con Ctrl+V y pulsa Add. Marca «Web API», acepta los términos y guarda.";
                                 done: root.spotify-id-ok;
                                 SButton {
-                                    text: "Copiar dirección";
+                                    text: I18n.en ? "Copy URI" : "Copiar dirección";
                                     clicked => {
                                         root.spotify-copy-redirect();
                                     }
@@ -3061,23 +3089,25 @@ export component Settings inherits Window {
                             Divider { }
                             StepRow {
                                 number: "3";
-                                title: "Copia el Client ID";
+                                title: I18n.en ? "Copy the Client ID" : "Copia el Client ID";
                                 description: root.spotify-connecting
-                                    ? "Acepta en la página de Spotify que se abrió y vuelve aquí."
+                                    ? (I18n.en ? "Approve on the Spotify page that opened, then return here." : "Acepta en la página de Spotify que se abrió y vuelve aquí.")
                                     : !root.spotify-id-ok
-                                    ? "Está en la página de tu app. Cópialo y Vermar lo detecta solo y te lleva a aceptar. Si lo pegas aquí, pulsa Conectar."
-                                    : "Client ID listo. Pulsa Conectar y acepta en el navegador.";
+                                    ? (I18n.en ? "It's on your app's page. Copy it and Vermar will detect it automatically and prompt you to approve. If you paste it here, click Connect." : "Está en la página de tu app. Cópialo y Vermar lo detecta solo y te lleva a aceptar. Si lo pegas aquí, pulsa Conectar.")
+                                    : (I18n.en ? "Client ID ready. Click Connect and approve in your browser." : "Client ID listo. Pulsa Conectar y acepta en el navegador.");
                                 done: false;
                                 SInput {
                                     width: 200px;
-                                    placeholder-text: "O pégalo aquí…";
+                                    placeholder-text: I18n.en ? "Or paste it here…" : "O pégalo aquí…";
                                     text <=> root.spotify-client-id;
                                     edited(text) => {
                                         root.spotify-set-client-id(text);
                                     }
                                 }
                                 SButton {
-                                    text: root.spotify-connecting ? "Esperando…" : "Conectar";
+                                    text: root.spotify-connecting
+                                        ? (I18n.en ? "Waiting…" : "Esperando…")
+                                        : (I18n.en ? "Connect" : "Conectar");
                                     primary: root.spotify-id-ok;
                                     enabled: !root.spotify-connecting && root.spotify-id-ok;
                                     clicked => {
@@ -3088,8 +3118,8 @@ export component Settings inherits Window {
                         }
                         Card {
                             SettingRow {
-                                title: "Cerrar al usar una acción";
-                                description: "Vermar se cierra al reproducir, pausar, agregar a la cola…";
+                                title: I18n.en ? "Close on action" : "Cerrar al usar una acción";
+                                description: I18n.en ? "Vermar closes after playing, pausing, adding to queue…" : "Vermar se cierra al reproducir, pausar, agregar a la cola…";
                                 Toggle {
                                     checked <=> root.spotify-close;
                                     toggled => {
@@ -3099,8 +3129,8 @@ export component Settings inherits Window {
                             }
                             Divider { }
                             SettingRow {
-                                title: "Solo música";
-                                description: "No muestra podcasts ni episodios al buscar.";
+                                title: I18n.en ? "Music only" : "Solo música";
+                                description: I18n.en ? "Hide podcasts and episodes when searching." : "No muestra podcasts ni episodios al buscar.";
                                 Toggle {
                                     checked <=> root.spotify-music-only;
                                     toggled => {
@@ -3110,8 +3140,8 @@ export component Settings inherits Window {
                             }
                             Divider { }
                             SettingRow {
-                                title: "Primero en la búsqueda";
-                                description: "Lo que sale arriba al buscar en Todo.";
+                                title: I18n.en ? "Show first in search" : "Primero en la búsqueda";
+                                description: I18n.en ? "What appears at the top when searching All." : "Lo que sale arriba al buscar en Todo.";
                                 Dropdown {
                                     options: root.spotify-tops;
                                     current: root.spotify-top;
@@ -3122,8 +3152,8 @@ export component Settings inherits Window {
                             }
                             Divider { }
                             SettingRow {
-                                title: "Vista inicial de Tu biblioteca";
-                                description: "Con qué filtro se abre.";
+                                title: I18n.en ? "Your Library default view" : "Vista inicial de Tu biblioteca";
+                                description: I18n.en ? "Filter selected when opening Your Library." : "Con qué filtro se abre.";
                                 Dropdown {
                                     options: root.spotify-libraries;
                                     current: root.spotify-library;
@@ -3137,7 +3167,7 @@ export component Settings inherits Window {
 
                     // --- Comandos (justo debajo, como en Raycast) ---
                     if root.tool-commands.length > 0: SectionHeading {
-                        text: "Comandos";
+                        text: I18n.en ? "Commands" : "Comandos";
                     }
                     if root.tool-commands.length > 0: ItemList {
                         items: root.tool-commands;
@@ -3146,7 +3176,6 @@ export component Settings inherits Window {
                             root.items-set-all("tool", on);
                         }
                         fit: true;
-                        visible-label: "Activo";
                         set-visible(key, on) => {
                             root.item-set-visible(key, on);
                         }
@@ -3186,7 +3215,7 @@ export component Settings inherits Window {
                             horizontal-alignment: center;
                         }
                         Text {
-                            text: "Versión " + root.version;
+                            text: (I18n.en ? "Version " : "Versión ") + root.version;
                             font-size: 13px;
                             color: Theme.faint;
                             horizontal-alignment: center;
@@ -3194,8 +3223,8 @@ export component Settings inherits Window {
                     }
                     Card {
                         SettingRow {
-                            title: "Uso de memoria";
-                            description: "Consumo actual de Vermar en segundo plano.";
+                            title: I18n.en ? "Memory usage" : "Uso de memoria";
+                            description: I18n.en ? "Current background memory usage of Vermar." : "Consumo actual de Vermar en segundo plano.";
                             Text {
                                 text: root.memory;
                                 font-size: 14px;
@@ -3206,16 +3235,16 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
-                            title: "Configuración";
+                            title: I18n.en ? "Configuration" : "Configuración";
                             description: root.config-folder;
                             SButton {
-                                text: "Abrir config.toml";
+                                text: I18n.en ? "Open config.toml" : "Abrir config.toml";
                                 clicked => {
                                     root.open-config-file();
                                 }
                             }
                             SButton {
-                                text: "Abrir carpeta";
+                                text: I18n.en ? "Open folder" : "Abrir carpeta";
                                 clicked => {
                                     root.open-config-folder();
                                 }
@@ -3382,7 +3411,7 @@ export component Settings inherits Window {
                         }
                         if !(root.rec-ctrl || root.rec-alt || root.rec-shift || root.rec-meta)
                             && root.hotkey-modal-taken.length == 0 && root.hotkey-modal-keys.length == 0: RecKey {
-                            text: "Sin atajo";
+                            text: I18n.en ? "No hotkey" : "Sin atajo";
                             ink: Theme.dim;
                         }
                     }
@@ -3435,8 +3464,8 @@ export component Settings inherits Window {
                         alignment: center;
                         Text {
                             text: root.hotkey-modal-keys.length > 0
-                                ? "Presiona teclas para cambiarlo"
-                                : "Presiona las teclas para el atajo";
+                                ? (I18n.en ? "Press keys to change" : "Presiona teclas para cambiarlo")
+                                : (I18n.en ? "Press keys to record hotkey" : "Presiona las teclas para el atajo");
                             font-size: 13px;
                             color: Theme.faint;
                             vertical-alignment: center;
@@ -3503,7 +3532,7 @@ export component Settings inherits Window {
 
                     if root.hotkey-modal-owner-kind == 1: FootAction {
                         y: (parent.height - self.height) / 2;
-                        text: "Reemplazar";
+                        text: I18n.en ? "Replace" : "Reemplazar";
                         key: "↵";
                         ink: Theme.notice-bad;
                         clicked => {
@@ -3512,7 +3541,7 @@ export component Settings inherits Window {
                     }
                     FootAction {
                         y: (parent.height - self.height) / 2;
-                        text: "Cerrar";
+                        text: I18n.en ? "Close" : "Cerrar";
                         key: "Esc";
                         key2: root.hotkey-modal-owner-kind == 1
                             || root.rec-ctrl || root.rec-alt || root.rec-shift || root.rec-meta ? "" : "↵";
@@ -3550,16 +3579,18 @@ export component Settings inherits Window {
                     padding-bottom: 8px;
                     spacing: 4px;
                     TipLine {
-                        label: "Combinación:";
-                        text: "Ctrl, Alt o Win junto con otra tecla";
+                        label: I18n.en ? "Shortcut:" : "Combinación:";
+                        text: I18n.en ? "Ctrl, Alt, or Win with another key" : "Ctrl, Alt o Win junto con otra tecla";
                     }
                     TipLine {
-                        label: "Tecla sola:";
-                        text: root.hotkey-modal-key == "" ? "F1 a F24 o la tecla Windows" : "F1 a F24";
+                        label: I18n.en ? "Single key:" : "Tecla sola:";
+                        text: root.hotkey-modal-key == ""
+                            ? (I18n.en ? "F1 to F24 or the Windows key" : "F1 a F24 o la tecla Windows")
+                            : (I18n.en ? "F1 to F24" : "F1 a F24");
                     }
                     TipLine {
-                        label: "Retroceso:";
-                        text: "quita el atajo";
+                        label: I18n.en ? "Backspace:" : "Retroceso:";
+                        text: I18n.en ? "clears the hotkey" : "quita el atajo";
                     }
                 }
             }

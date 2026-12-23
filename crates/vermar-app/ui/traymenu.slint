@@ -1,4 +1,4 @@
-import { Theme, ThemedScrollbar } from "common.slint";
+import { I18n, Theme, ThemedScrollbar } from "common.slint";
 
 // Una fila del menú: "item", "note" (gris, sin acción), "back" (el título de
 // un submenú, con la flecha para volver) o "line".
@@ -62,7 +62,7 @@ component MenuIcon inherits Image {
 // El menú del ícono junto al reloj, como el de Raycast: íconos de línea, filas
 // altas y fondo translúcido. Los submenús se abren en el mismo lugar.
 export component TrayMenuWindow inherits Window {
-    title: "Menú de Vermar";
+    title: I18n.en ? "Vermar Menu" : "Menú de Vermar";
     no-frame: true;
     always-on-top: true;
     // El alto lo pone Rust según las filas (ver traymenu.rs).

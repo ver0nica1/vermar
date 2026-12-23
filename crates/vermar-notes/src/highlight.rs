@@ -99,6 +99,9 @@ pub fn normalize(lang: &str) -> String {
 /// El nombre para mostrar («Auto» si no tiene; el id si no es conocido).
 pub fn label(lang: &str) -> String {
     let id = normalize(lang);
+    if id == "text" {
+        return vermar_core::t("Texto plano", "Plain text").to_string();
+    }
     LANGUAGES
         .iter()
         .find(|(i, _)| *i == id)
@@ -1373,6 +1376,12 @@ mod tests {
         assert_eq!(normalize("C++"), "cpp");
         assert_eq!(label("py"), "Python");
         assert_eq!(label(""), "Auto");
+        vermar_core::i18n::with_lang(vermar_core::Lang::Es, || {
+            assert_eq!(label("txt"), "Texto plano");
+        });
+        vermar_core::i18n::with_lang(vermar_core::Lang::En, || {
+            assert_eq!(label("txt"), "Plain text");
+        });
     }
 
     #[test]

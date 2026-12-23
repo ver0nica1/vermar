@@ -55,6 +55,15 @@ impl RateStore {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_rates(rates: Rates) -> Self {
+        Self {
+            rates: Arc::new(Mutex::new(Some(rates))),
+            fetching: Arc::new(AtomicBool::new(false)),
+            cache_file: None,
+        }
+    }
+
     /// Copia de las tasas actuales (clonar un mapa de ~160 monedas es trivial).
     pub fn get(&self) -> Option<Rates> {
         self.rates.lock().ok()?.clone()
@@ -126,20 +135,10 @@ pub fn normalize(name: &str) -> Option<String> {
     Some(code.to_string())
 }
 
-/// Fecha `dd/mm/aaaa` (UTC) para mostrar de cuándo es la tasa.
+/// Fecha corta (UTC) según el idioma activo (`dd/mm/aaaa` o `mm/dd/aaaa`).
 pub fn format_date(unix: u64) -> String {
-    // Algoritmo de días civiles de Howard Hinnant: evita depender de una
-    // crate de fechas solo para esto.
-    let days = (unix / 86_400) as i64 + 719_468;
-    let era = days.div_euclid(146_097);
-    let doe = days.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{day:02}/{month:02}/{year}")
+    let (year, month, day) = vermar_core::i18n::civil_from_days((unix / 86_400) as i64);
+    vermar_core::i18n::format_date(year, month, day)
 }
 
 #[cfg(test)]
@@ -148,8 +147,14 @@ mod tests {
 
     #[test]
     fn fecha() {
-        assert_eq!(format_date(0), "01/01/1970");
-        assert_eq!(format_date(1_763_251_200), "16/11/2025");
+        vermar_core::i18n::with_lang(vermar_core::Lang::Es, || {
+            assert_eq!(format_date(0), "01/01/1970");
+            assert_eq!(format_date(1_763_251_200), "16/11/2025");
+        });
+        vermar_core::i18n::with_lang(vermar_core::Lang::En, || {
+            assert_eq!(format_date(0), "01/01/1970");
+            assert_eq!(format_date(1_763_251_200), "11/16/2025");
+        });
     }
 
     #[test]

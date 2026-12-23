@@ -9,8 +9,10 @@
 use std::borrow::Cow;
 
 mod fuzzy;
+pub mod i18n;
 
 pub use fuzzy::Fuzzy;
+pub use i18n::{Lang, t};
 
 /// Lo que pasa al presionar Enter (o elegir una acción con Ctrl+K) sobre un resultado.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +50,49 @@ pub enum Icon {
     Image(String),
 }
 
+/// Estilo visual de una acción en el panel Ctrl+K (ícono, grupo de
+/// separadores y si es destructiva/roja). Declararlo aquí evita adivinarlo
+/// buscando palabras en el texto visible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ActionStyle {
+    /// Nombre del ícono de `ActionIcon` en `common.slint` (vacío = se deduce de `Action`).
+    pub icon: &'static str,
+    /// Grupo para dibujar separadores entre bloques de acciones.
+    pub group: u8,
+    /// Se pinta en rojo (borrar, forzar cierre, desinstalar, cerrar/salir).
+    pub destructive: bool,
+}
+
+impl ActionStyle {
+    pub const fn new(icon: &'static str, group: u8) -> Self {
+        Self {
+            icon,
+            group,
+            destructive: false,
+        }
+    }
+
+    pub const fn icon(icon: &'static str) -> Self {
+        Self {
+            icon,
+            group: 0,
+            destructive: false,
+        }
+    }
+
+    pub const fn danger(icon: &'static str, group: u8) -> Self {
+        Self {
+            icon,
+            group,
+            destructive: true,
+        }
+    }
+
+    pub const fn is_default(self) -> bool {
+        self.icon.is_empty() && self.group == 0 && !self.destructive
+    }
+}
+
 /// Una acción secundaria con nombre (se ven en el panel de Ctrl+K).
 #[derive(Debug, Clone)]
 pub struct NamedAction {
@@ -57,6 +102,8 @@ pub struct NamedAction {
     pub shortcut: &'static str,
     /// El submenú donde va ("Copiar como"), si va en uno.
     pub submenu: Option<Submenu>,
+    /// Ícono, grupo y tono destructivo en el panel Ctrl+K.
+    pub style: ActionStyle,
 }
 
 /// Un submenú del panel de Ctrl+K, como los de Raycast: se ve como una fila
@@ -66,6 +113,8 @@ pub struct Submenu {
     pub title: String,
     /// El atajo que lo abre, o vacío.
     pub shortcut: &'static str,
+    /// Ícono y grupo del submenú (y por defecto de sus acciones).
+    pub style: ActionStyle,
 }
 
 /// Un resultado que se muestra en la lista.
@@ -92,6 +141,13 @@ pub struct ResultItem {
     /// Nombre de la acción principal en el panel Ctrl+K. Si es `None` se
     /// deduce de `action` ("Abrir", "Copiar", "Pegar"...).
     pub primary_label: Option<&'static str>,
+    /// Estilo de la acción principal en el panel Ctrl+K.
+    pub primary_style: ActionStyle,
+    /// Título alternativo (el otro idioma) para el ranking de coincidencia
+    /// exacta en búsquedas bilingües.
+    pub alt_title: Option<Cow<'static, str>>,
+    /// Es un comando de herramienta (sin depender del texto visible de `kind`).
+    pub is_command: bool,
     /// Si cuenta para el ranking por uso. Se apaga en resultados efímeros
     /// (entradas del portapapeles, archivos) para no llenar `usage.toml`.
     pub track_usage: bool,
@@ -103,6 +159,10 @@ pub struct ResultItem {
     pub section: Cow<'static, str>,
     /// Texto gris a la derecha (p. ej. la duración de una canción).
     pub accessory: String,
+    /// Píldora accesoria a la derecha (RAM/CPU, editor, estado…).
+    pub badge: Option<Cow<'static, str>>,
+    /// Tono de la píldora (`""`, `"accent"`, `"warn"`, `"green"`).
+    pub badge_tone: &'static str,
     /// Ícono redondo (fotos de artistas, como en Raycast).
     pub round_icon: bool,
     /// Etiqueta a la derecha pintada de un color (`0xRRGGBB`), como las de
@@ -115,6 +175,8 @@ pub struct ResultItem {
     /// texto de ayuda («Volumen»). Enter lo ejecuta con
     /// [`Provider::run_argument`].
     pub argument: Option<&'static str>,
+    /// Si `argument` acepta solo un porcentaje numérico (0–100, como Volumen).
+    pub arg_numeric: bool,
 }
 
 impl ResultItem {
@@ -129,20 +191,61 @@ impl ResultItem {
             action,
             extra_actions: Vec::new(),
             primary_label: None,
+            primary_style: ActionStyle::default(),
+            alt_title: None,
+            is_command: false,
             track_usage: true,
             icon: Icon::None,
             provider: 0,
             section: Cow::Borrowed(""),
             accessory: String::new(),
+            badge: None,
+            badge_tone: "",
             round_icon: false,
             dim: false,
             tag: None,
             argument: None,
+            arg_numeric: false,
         }
     }
 
     pub fn argument(mut self, hint: &'static str) -> Self {
         self.argument = Some(hint);
+        self
+    }
+
+    /// Argumento numérico 0–100 (p. ej. el volumen de Spotify).
+    pub fn numeric_argument(mut self, hint: &'static str) -> Self {
+        self.argument = Some(hint);
+        self.arg_numeric = true;
+        self
+    }
+
+    pub fn alt_title(mut self, title: impl Into<Cow<'static, str>>) -> Self {
+        self.alt_title = Some(title.into());
+        self
+    }
+
+    /// Marca el resultado como comando y pone su etiqueta según el idioma activo.
+    pub fn command(mut self) -> Self {
+        self.is_command = true;
+        self.kind = crate::i18n::t("Comando", "Command");
+        self
+    }
+
+    pub fn primary_icon(mut self, icon: &'static str) -> Self {
+        self.primary_style = ActionStyle::icon(icon);
+        self
+    }
+
+    pub fn primary_style(mut self, style: ActionStyle) -> Self {
+        self.primary_style = style;
+        self
+    }
+
+    pub fn badge(mut self, text: impl Into<Cow<'static, str>>, tone: &'static str) -> Self {
+        self.badge = Some(text.into());
+        self.badge_tone = tone;
         self
     }
 
@@ -202,49 +305,64 @@ impl ResultItem {
         self
     }
 
-    pub fn extra(mut self, label: impl Into<String>, action: Action) -> Self {
+    pub fn extra_styled(
+        mut self,
+        label: impl Into<String>,
+        action: Action,
+        style: ActionStyle,
+    ) -> Self {
         self.extra_actions.push(NamedAction {
             label: label.into(),
             action,
             shortcut: "",
             submenu: None,
+            style,
         });
         self
     }
 
-    /// Un submenú ("Copiar como" ›) con sus acciones, en ese orden.
-    pub fn submenu(
+    /// Un submenú ("Copiar como" ›) con su estilo y sus acciones en orden
+    /// (cada acción interna puede declarar su propio estilo o dejarlo vacío
+    /// para heredar el del submenú).
+    pub fn submenu_styled(
         mut self,
         title: impl Into<String>,
         shortcut: &'static str,
-        actions: impl IntoIterator<Item = (String, Action)>,
+        submenu_style: ActionStyle,
+        actions: impl IntoIterator<Item = (String, Action, ActionStyle)>,
     ) -> Self {
         let submenu = Submenu {
             title: title.into(),
             shortcut,
+            style: submenu_style,
         };
-        self.extra_actions
-            .extend(actions.into_iter().map(|(label, action)| NamedAction {
-                label,
-                action,
-                shortcut: "",
-                submenu: Some(submenu.clone()),
-            }));
+        self.extra_actions.extend(
+            actions
+                .into_iter()
+                .map(|(label, action, style)| NamedAction {
+                    label,
+                    action,
+                    shortcut: "",
+                    submenu: Some(submenu.clone()),
+                    style,
+                }),
+        );
         self
     }
 
-    /// Como [`extra`](Self::extra), con un atajo de teclado ("Ctrl+L").
-    pub fn extra_key(
+    pub fn extra_key_styled(
         mut self,
         label: impl Into<String>,
         action: Action,
         shortcut: &'static str,
+        style: ActionStyle,
     ) -> Self {
         self.extra_actions.push(NamedAction {
             label: label.into(),
             action,
             shortcut,
             submenu: None,
+            style,
         });
         self
     }

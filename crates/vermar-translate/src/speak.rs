@@ -9,6 +9,8 @@ use std::io::Read;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use vermar_core::{i18n, t};
+
 /// Más largo que esto Google no lo lee de una vez.
 const CHUNK: usize = 200;
 /// Cada pedido nuevo corta el anterior.
@@ -70,19 +72,37 @@ pub fn speak(agent: &ureq::Agent, text: &str, lang: &str) -> Result<(), String> 
             .header("User-Agent", "Mozilla/5.0")
             .header("Referer", "https://translate.google.com/")
             .call()
-            .map_err(|_| "No se pudo bajar el audio de Google".to_string())?;
+            .map_err(|_| {
+                t(
+                    "No se pudo bajar el audio de Google",
+                    "Could not download audio from Google",
+                )
+                .to_string()
+            })?;
         let mut mp3 = Vec::new();
         response
             .body_mut()
             .as_reader()
             .take(4 * 1024 * 1024)
             .read_to_end(&mut mp3)
-            .map_err(|_| "No se pudo bajar el audio de Google".to_string())?;
+            .map_err(|_| {
+                t(
+                    "No se pudo bajar el audio de Google",
+                    "Could not download audio from Google",
+                )
+                .to_string()
+            })?;
         if TURN.load(Ordering::SeqCst) != turn {
             return Ok(());
         }
         let path = std::env::temp_dir().join(format!("vermar-voz-{}.mp3", std::process::id()));
-        std::fs::write(&path, &mp3).map_err(|e| format!("No se pudo guardar el audio: {e}"))?;
+        std::fs::write(&path, &mp3).map_err(|e| {
+            if i18n::is_en() {
+                format!("Could not save audio: {e}")
+            } else {
+                format!("No se pudo guardar el audio: {e}")
+            }
+        })?;
         let played = play(&path.to_string_lossy());
         let _ = std::fs::remove_file(&path);
         played?;
@@ -105,7 +125,11 @@ fn mci(command: &str) -> u32 {
 fn play(path: &str) -> Result<(), String> {
     mci(&format!("close {ALIAS}"));
     if mci(&format!("open \"{path}\" type mpegvideo alias {ALIAS}")) != 0 {
-        return Err("Windows no pudo reproducir el audio".into());
+        return Err(t(
+            "Windows no pudo reproducir el audio",
+            "Windows could not play the audio",
+        )
+        .into());
     }
     mci(&format!("play {ALIAS} wait"));
     mci(&format!("close {ALIAS}"));
@@ -120,7 +144,11 @@ pub fn stop() {
 
 #[cfg(not(windows))]
 fn play(_path: &str) -> Result<(), String> {
-    Err("Escuchar solo funciona en Windows".into())
+    Err(t(
+        "Escuchar solo funciona en Windows",
+        "Listen only works on Windows",
+    )
+    .into())
 }
 
 #[cfg(not(windows))]

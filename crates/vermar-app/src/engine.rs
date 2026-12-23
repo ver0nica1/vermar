@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use vermar_core::{Action, Fuzzy, Outcome, Provider, Query, ResultItem, score};
+use vermar_core::{Action, ActionStyle, Fuzzy, Outcome, Provider, Query, ResultItem, i18n, score, t};
 
 use crate::config::ItemConfig;
 
@@ -22,9 +22,15 @@ const MAX_VIEW: usize = 2500;
 const MAX_SUGGESTIONS: usize = 6;
 
 /// Títulos de las secciones de la pantalla inicial.
-pub const SUGGESTIONS: &str = "Sugerencias";
-pub const COMMANDS: &str = "Comandos";
-pub const APPS: &str = "Aplicaciones";
+fn suggestions_title() -> &'static str {
+    t("Sugerencias", "Suggestions")
+}
+fn commands_title() -> &'static str {
+    t("Comandos", "Commands")
+}
+fn apps_title() -> &'static str {
+    t("Aplicaciones", "Applications")
+}
 
 pub struct Engine {
     // `Box<dyn Provider>` = "un valor de cualquier tipo que implemente Provider".
@@ -232,10 +238,14 @@ impl Engine {
         // Primero cuenta cómo coincide el nombre con lo escrito ("spo" →
         // lo que empieza con "spo" va antes que "Intel Driver & Support"):
         // ver `match_bonus`. El uso solo ordena dentro de cada grupo.
-        let typed = fold(text.trim());
+        let typed = i18n::fold(text.trim());
         for item in self.results.iter_mut() {
             if item.score >= score::FUZZY_BASE && item.score < score::TOP {
-                item.score += match_bonus(&fold(&item.title), &typed);
+                let mut bonus = match_bonus(&i18n::fold(&item.title), &typed);
+                if let Some(alt) = &item.alt_title {
+                    bonus = bonus.max(match_bonus(&i18n::fold(alt), &typed));
+                }
+                item.score += bonus;
             }
         }
         // Ranking por uso: lo que más abres (y más recientemente) sube.
@@ -273,7 +283,7 @@ impl Engine {
             }
         }
         if !self.results.is_empty() {
-            self.sections.push((0, SUGGESTIONS));
+            self.sections.push((0, suggestions_title()));
         }
 
         // Comandos de todos los proveedores, sin repetir las sugerencias.
@@ -295,7 +305,7 @@ impl Engine {
             }
         }
         if self.results.len() > start {
-            self.sections.push((start, COMMANDS));
+            self.sections.push((start, commands_title()));
         }
 
         // Todo lo que se puede abrir (las apps), sin repetir lo de arriba.
@@ -319,7 +329,7 @@ impl Engine {
             }
         }
         if self.results.len() > start {
-            self.sections.push((start, APPS));
+            self.sections.push((start, apps_title()));
         }
     }
 
@@ -378,9 +388,26 @@ impl Engine {
         menus
     }
 
-    /// Título del resultado `index` (encabezado del panel Ctrl+K).
-    pub fn title_of(&self, index: usize) -> Option<&str> {
-        self.results.get(index).map(|r| r.title.as_str())
+    /// Estilos visuales (ícono, grupo, destructivo) de cada acción del
+    /// resultado `index`, en el mismo orden que [`action_labels`].
+    pub fn action_styles(&self, index: usize) -> Vec<ActionStyle> {
+        let Some(item) = self.results.get(index) else {
+            return Vec::new();
+        };
+        let primary = if item.primary_style.is_default() {
+            default_action_style(&item.action, 0)
+        } else {
+            item.primary_style
+        };
+        let mut styles = vec![primary];
+        styles.extend(item.extra_actions.iter().enumerate().map(|(i, a)| {
+            if a.style.is_default() && a.submenu.as_ref().is_none_or(|s| s.style.is_default()) {
+                default_action_style(&a.action, i + 1)
+            } else {
+                a.style
+            }
+        }));
+        styles
     }
 
     /// Avisa a los proveedores que la ventana se va a mostrar.
@@ -450,9 +477,13 @@ impl Engine {
     /// Ejecuta la acción principal del resultado de clave `key` (atajos por
     /// resultado). Error si ya no existe (p. ej. una app desinstalada).
     pub fn run_key(&mut self, key: &str) -> Result<Outcome, String> {
-        let item = self
-            .resolve(key)
-            .ok_or_else(|| format!("«{key}» ya no está disponible"))?;
+        let item = self.resolve(key).ok_or_else(|| {
+            if i18n::is_en() {
+                format!("“{key}” is no longer available")
+            } else {
+                format!("«{key}» ya no está disponible")
+            }
+        })?;
         self.execute(item, 0)
     }
 
@@ -511,7 +542,7 @@ impl Engine {
             self.usage.record_tool(&item.key);
         }
         if item.track_usage
-            && item.key != "calc"
+            && !item.key.starts_with("calc")
             && matches!(outcome, Outcome::Hide | Outcome::Paste)
         {
             self.usage.record(&item.key);
@@ -577,27 +608,22 @@ fn match_bonus(title: &str, typed: &str) -> u32 {
     tier * MATCH_STEP + 200 * t.min(n) / n
 }
 
-/// Minúsculas y sin tildes, para comparar títulos con lo escrito.
-fn fold(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            'á' | 'à' | 'ä' | 'â' | 'Á' | 'À' | 'Ä' | 'Â' => 'a',
-            'é' | 'è' | 'ë' | 'ê' | 'É' | 'È' | 'Ë' | 'Ê' => 'e',
-            'í' | 'ì' | 'ï' | 'î' | 'Í' | 'Ì' | 'Ï' | 'Î' => 'i',
-            'ó' | 'ò' | 'ö' | 'ô' | 'Ó' | 'Ò' | 'Ö' | 'Ô' => 'o',
-            'ú' | 'ù' | 'ü' | 'û' | 'Ú' | 'Ù' | 'Ü' | 'Û' => 'u',
-            c => c.to_lowercase().next().unwrap_or(c),
-        })
-        .collect()
+fn default_action_style(action: &Action, index: usize) -> ActionStyle {
+    let icon = match action {
+        Action::Open(_) => "app",
+        Action::Copy(_) | Action::Paste(_) => "clipboard",
+        Action::Custom(_) => "run",
+    };
+    ActionStyle::new(icon, u8::from(index > 0))
 }
 
 /// Nombre de la acción principal ("Abrir", "Copiar"...).
 pub fn label_of(item: &ResultItem) -> &'static str {
     item.primary_label.unwrap_or(match item.action {
-        Action::Open(_) => "Abrir",
-        Action::Copy(_) => "Copiar",
-        Action::Paste(_) => "Pegar",
-        Action::Custom(_) => "Ejecutar",
+        Action::Open(_) => t("Abrir", "Open"),
+        Action::Copy(_) => t("Copiar", "Copy"),
+        Action::Paste(_) => t("Pegar", "Paste"),
+        Action::Custom(_) => t("Ejecutar", "Run"),
     })
 }
 
@@ -627,5 +653,35 @@ mod tests {
         assert!(spotify > notas);
         // Entre dos que empiezan igual, el nombre corto gana si se usan igual.
         assert!(match_bonus("spotify", "spo") > match_bonus("spotify: reproducir o pausar", "spo"));
+    }
+
+    #[test]
+    fn alt_title_empata_el_ranking_bilingue() {
+        struct Stub;
+        impl Provider for Stub {
+            fn name(&self) -> &'static str {
+                "stub"
+            }
+            fn query(&mut self, query: &mut Query, out: &mut Vec<ResultItem>) {
+                if let Some(s) = query.fuzzy.best_score(["Bloquear", "Lock"]) {
+                    out.push(
+                        ResultItem::new("stub:lock", "Bloquear", Action::Custom(0))
+                            .alt_title("Lock")
+                            .score(score::FUZZY_BASE + s),
+                    );
+                }
+                if let Some(s) = query.fuzzy.best_score(["Bloqueo largo"]) {
+                    out.push(
+                        ResultItem::new("stub:other", "Bloqueo largo", Action::Custom(1))
+                            .score(score::FUZZY_BASE + s),
+                    );
+                }
+            }
+        }
+        let mut engine = Engine::new(vec![Box::new(Stub)], Usage::load(None));
+        let found = engine.search("lock");
+        assert_eq!(found[0].key, "stub:lock");
+        // Coincidencia exacta por `alt_title` debe obtener el bono máximo (tier 4).
+        assert!(found[0].score >= score::FUZZY_BASE + 4 * MATCH_STEP);
     }
 }

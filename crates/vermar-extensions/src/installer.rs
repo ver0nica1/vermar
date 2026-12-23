@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
+use vermar_core::{i18n, t};
 
 use crate::catalog::{BRANCH, REPO, encode_path, raw_url};
 use crate::manifest;
@@ -99,22 +100,46 @@ fn should_skip_path(rel: &str) -> bool {
 /// Bloquea el hilo actual: llamarla desde un hilo en segundo plano.
 pub fn install(slug: &str) -> Result<(), String> {
     if !is_valid_slug(slug) {
-        return Err("Nombre de extensión no válido.".into());
+        return Err(t("Nombre de extensión no válido.", "Invalid extension name.").into());
     }
-    let bridge = bridge_dir().ok_or("No encuentro el puente de extensiones (bridge\\install.js).")?;
+    let bridge = bridge_dir().ok_or_else(|| {
+        t(
+            "No encuentro el puente de extensiones (bridge\\install.js).",
+            "Extension bridge not found (bridge\\install.js).",
+        )
+        .to_string()
+    })?;
     let install_js = bridge.join("install.js");
     if !install_js.is_file() {
-        return Err("No encuentro bridge\\install.js.".into());
+        return Err(t(
+            "No encuentro bridge\\install.js.",
+            "bridge\\install.js not found.",
+        )
+        .into());
     }
-    let ext_root =
-        manifest::extensions_dir().ok_or("No encuentro la carpeta de extensiones de Vermar.")?;
-    std::fs::create_dir_all(&ext_root)
-        .map_err(|e| format!("No se pudo crear la carpeta de extensiones: {e}"))?;
+    let ext_root = manifest::extensions_dir().ok_or_else(|| {
+        t(
+            "No encuentro la carpeta de extensiones de Vermar.",
+            "Vermar extensions folder not found.",
+        )
+        .to_string()
+    })?;
+    std::fs::create_dir_all(&ext_root).map_err(|e| {
+        if i18n::is_en() {
+            format!("Could not create extensions folder: {e}")
+        } else {
+            format!("No se pudo crear la carpeta de extensiones: {e}")
+        }
+    })?;
 
     let agent = http_agent();
     let files = list_extension_files(&agent, slug)?;
     if !files.iter().any(|p| p == "package.json") {
-        return Err("La extensión en GitHub no tiene package.json.".into());
+        return Err(t(
+            "La extensión en GitHub no tiene package.json.",
+            "The extension on GitHub has no package.json.",
+        )
+        .into());
     }
 
     let stamp = SystemTime::now()
@@ -126,33 +151,58 @@ pub fn install(slug: &str) -> Result<(), String> {
     let build_dir = staging.join(format!("{slug}-out-{}-{stamp}", std::process::id()));
     let _cleanup = Cleanup(vec![download_dir.clone(), build_dir.clone()]);
 
-    std::fs::create_dir_all(&download_dir)
-        .map_err(|e| format!("No se pudo preparar la descarga: {e}"))?;
+    std::fs::create_dir_all(&download_dir).map_err(|e| {
+        if i18n::is_en() {
+            format!("Could not prepare download: {e}")
+        } else {
+            format!("No se pudo preparar la descarga: {e}")
+        }
+    })?;
 
     download_files(&agent, slug, &files, &download_dir)?;
     run_bridge_installer(&install_js, &download_dir, &build_dir)?;
 
     let final_dir = ext_root.join(slug);
     if final_dir.exists() {
-        std::fs::remove_dir_all(&final_dir)
-            .map_err(|e| format!("No se pudo reemplazar la versión anterior: {e}"))?;
+        std::fs::remove_dir_all(&final_dir).map_err(|e| {
+            if i18n::is_en() {
+                format!("Could not replace the previous version: {e}")
+            } else {
+                format!("No se pudo reemplazar la versión anterior: {e}")
+            }
+        })?;
     }
-    std::fs::rename(&build_dir, &final_dir)
-        .map_err(|e| format!("No se pudo terminar de instalar la extensión: {e}"))?;
+    std::fs::rename(&build_dir, &final_dir).map_err(|e| {
+        if i18n::is_en() {
+            format!("Could not finish installing the extension: {e}")
+        } else {
+            format!("No se pudo terminar de instalar la extensión: {e}")
+        }
+    })?;
     Ok(())
 }
 
 /// Desinstala la extensión `slug` y borra su caché y datos guardados.
 pub fn uninstall(slug: &str) -> Result<(), String> {
     if !is_valid_slug(slug) {
-        return Err("Nombre de extensión no válido.".into());
+        return Err(t("Nombre de extensión no válido.", "Invalid extension name.").into());
     }
-    let ext_root =
-        manifest::extensions_dir().ok_or("No encuentro la carpeta de extensiones de Vermar.")?;
+    let ext_root = manifest::extensions_dir().ok_or_else(|| {
+        t(
+            "No encuentro la carpeta de extensiones de Vermar.",
+            "Vermar extensions folder not found.",
+        )
+        .to_string()
+    })?;
     let dir = ext_root.join(slug);
     if dir.exists() {
-        std::fs::remove_dir_all(&dir)
-            .map_err(|e| format!("No se pudo borrar la extensión: {e}"))?;
+        std::fs::remove_dir_all(&dir).map_err(|e| {
+            if i18n::is_en() {
+                format!("Could not remove the extension: {e}")
+            } else {
+                format!("No se pudo borrar la extensión: {e}")
+            }
+        })?;
     }
     if let Some(data) = manifest::data_dir(slug)
         && data.exists()
@@ -172,25 +222,54 @@ fn list_extension_files(agent: &ureq::Agent, slug: &str) -> Result<Vec<String>, 
         .header("User-Agent", "vermar")
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|_| "Sin conexión con GitHub. Revisa tu internet.".to_string())?;
+        .map_err(|_| {
+            t(
+                "Sin conexión con GitHub. Revisa tu internet.",
+                "Could not connect to GitHub. Check your internet connection.",
+            )
+            .to_string()
+        })?;
     let status = response.status().as_u16();
     if status == 404 {
-        return Err("No encontré esa extensión en el repositorio.".into());
+        return Err(t(
+            "No encontré esa extensión en el repositorio.",
+            "Could not find that extension in the repository.",
+        )
+        .into());
     }
     if status == 403 || status == 429 {
-        return Err("GitHub limitó las descargas por ahora. Intenta en unos minutos.".into());
+        return Err(t(
+            "GitHub limitó las descargas por ahora. Intenta en unos minutos.",
+            "GitHub rate-limited downloads for now. Try again in a few minutes.",
+        )
+        .into());
     }
     if status >= 400 {
-        return Err(format!("GitHub devolvió un error ({status})."));
+        return Err(if i18n::is_en() {
+            format!("GitHub returned an error ({status}).")
+        } else {
+            format!("GitHub devolvió un error ({status}).")
+        });
     }
     let body = response
         .body_mut()
         .with_config()
         .limit(4 << 20)
         .read_to_string()
-        .map_err(|_| "No se pudo leer la respuesta de GitHub.".to_string())?;
-    let tree: GitTree = serde_json::from_str(&body)
-        .map_err(|_| "Respuesta inesperada de GitHub.".to_string())?;
+        .map_err(|_| {
+            t(
+                "No se pudo leer la respuesta de GitHub.",
+                "Could not read GitHub's response.",
+            )
+            .to_string()
+        })?;
+    let tree: GitTree = serde_json::from_str(&body).map_err(|_| {
+        t(
+            "Respuesta inesperada de GitHub.",
+            "Unexpected response from GitHub.",
+        )
+        .to_string()
+    })?;
     let files: Vec<String> = tree
         .tree
         .into_iter()
@@ -198,7 +277,11 @@ fn list_extension_files(agent: &ureq::Agent, slug: &str) -> Result<Vec<String>, 
         .map(|e| e.path)
         .collect();
     if files.is_empty() {
-        return Err("La carpeta de la extensión está vacía.".into());
+        return Err(t(
+            "La carpeta de la extensión está vacía.",
+            "The extension folder is empty.",
+        )
+        .into());
     }
     Ok(files)
 }
@@ -245,26 +328,53 @@ fn download_one(agent: &ureq::Agent, slug: &str, rel: &str, dest: &Path) -> Resu
         .get(&url)
         .header("User-Agent", "vermar")
         .call()
-        .map_err(|_| format!("No se pudo descargar {rel}."))?;
+        .map_err(|_| {
+            if i18n::is_en() {
+                format!("Could not download {rel}.")
+            } else {
+                format!("No se pudo descargar {rel}.")
+            }
+        })?;
     let status = response.status().as_u16();
     if status >= 400 {
-        return Err(format!("No se pudo descargar {rel} (HTTP {status})."));
+        return Err(if i18n::is_en() {
+            format!("Could not download {rel} (HTTP {status}).")
+        } else {
+            format!("No se pudo descargar {rel} (HTTP {status}).")
+        });
     }
     let bytes = response
         .body_mut()
         .with_config()
         .limit(16 << 20)
         .read_to_vec()
-        .map_err(|_| format!("Error al leer {rel}."))?;
+        .map_err(|_| {
+            if i18n::is_en() {
+                format!("Error reading {rel}.")
+            } else {
+                format!("Error al leer {rel}.")
+            }
+        })?;
     let mut out_path = dest.to_path_buf();
     for part in rel.split('/') {
         out_path.push(part);
     }
     if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("No se pudo crear carpeta para {rel}: {e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            if i18n::is_en() {
+                format!("Could not create folder for {rel}: {e}")
+            } else {
+                format!("No se pudo crear carpeta para {rel}: {e}")
+            }
+        })?;
     }
-    std::fs::write(&out_path, &bytes).map_err(|e| format!("No se pudo guardar {rel}: {e}"))?;
+    std::fs::write(&out_path, &bytes).map_err(|e| {
+        if i18n::is_en() {
+            format!("Could not save {rel}: {e}")
+        } else {
+            format!("No se pudo guardar {rel}: {e}")
+        }
+    })?;
     Ok(())
 }
 
@@ -284,7 +394,13 @@ fn run_bridge_installer(install_js: &Path, from: &Path, to: &Path) -> Result<(),
     }
     let output = cmd.output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            "Para instalar extensiones hace falta Node.js (nodejs.org).".to_string()
+            t(
+                "Para instalar extensiones hace falta Node.js (nodejs.org).",
+                "Installing extensions requires Node.js (nodejs.org).",
+            )
+            .to_string()
+        } else if i18n::is_en() {
+            format!("Could not run the installer: {e}")
         } else {
             format!("No se pudo correr el instalador: {e}")
         }
@@ -299,9 +415,13 @@ fn run_bridge_installer(install_js: &Path, from: &Path, to: &Path) -> Result<(),
         return if reply.ok {
             Ok(())
         } else {
-            Err(reply
-                .error
-                .unwrap_or_else(|| "No se pudo instalar la extensión.".into()))
+            Err(reply.error.unwrap_or_else(|| {
+                t(
+                    "No se pudo instalar la extensión.",
+                    "Could not install the extension.",
+                )
+                .into()
+            }))
         };
     }
 
@@ -313,7 +433,12 @@ fn run_bridge_installer(install_js: &Path, from: &Path, to: &Path) -> Result<(),
         .lines()
         .rev()
         .find(|l| !l.trim().is_empty())
-        .unwrap_or("No se pudo instalar la extensión.");
+        .unwrap_or_else(|| {
+            t(
+                "No se pudo instalar la extensión.",
+                "Could not install the extension.",
+            )
+        });
     Err(last.to_string())
 }
 
@@ -342,6 +467,18 @@ mod tests {
         assert!(!should_skip_path("package.json"));
         assert!(!should_skip_path("src/index.tsx"));
         assert!(!should_skip_path("assets/icon.png"));
+    }
+
+    #[test]
+    fn errores_de_instalador_en_ambos_idiomas() {
+        i18n::with_lang(vermar_core::Lang::Es, || {
+            assert_eq!(install("../bad").unwrap_err(), "Nombre de extensión no válido.");
+            assert_eq!(uninstall("../bad").unwrap_err(), "Nombre de extensión no válido.");
+        });
+        i18n::with_lang(vermar_core::Lang::En, || {
+            assert_eq!(install("../bad").unwrap_err(), "Invalid extension name.");
+            assert_eq!(uninstall("../bad").unwrap_err(), "Invalid extension name.");
+        });
     }
 
     #[test]

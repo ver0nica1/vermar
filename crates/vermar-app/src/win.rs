@@ -1077,6 +1077,19 @@ pub fn work_area_height(hwnd: HWND) -> f32 {
     }
 }
 
+/// Idioma de la interfaz de Windows. Si es español devuelve [`Lang::Es`];
+/// para inglés o cualquier otro idioma usa [`Lang::En`] como respaldo.
+pub fn system_language() -> vermar_core::Lang {
+    use windows::Win32::Globalization::GetUserDefaultUILanguage;
+    // PRIMARYLANGID son los 10 bits bajos (0x0A = español).
+    let primary = unsafe { GetUserDefaultUILanguage() } & 0x03FF;
+    if primary == 0x0A {
+        vermar_core::Lang::Es
+    } else {
+        vermar_core::Lang::En
+    }
+}
+
 /// Diálogo de Windows para elegir una imagen. `None` si se cancela.
 pub fn pick_image(owner: Option<HWND>) -> Option<String> {
     use windows::Win32::System::Com::{
@@ -1097,12 +1110,15 @@ pub fn pick_image(owner: Option<HWND>) -> Option<String> {
         dialog
             .SetOptions(options | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)
             .ok()?;
+        let filter_name = windows::core::HSTRING::from(vermar_core::t("Imágenes", "Images"));
+        let dialog_title =
+            windows::core::HSTRING::from(vermar_core::t("Insertar imagen", "Insert image"));
         let filters = [COMDLG_FILTERSPEC {
-            pszName: w!("Imágenes"),
+            pszName: windows::core::PCWSTR(filter_name.as_ptr()),
             pszSpec: w!("*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.svg;*.webp"),
         }];
         let _ = dialog.SetFileTypes(&filters);
-        let _ = dialog.SetTitle(w!("Insertar imagen"));
+        let _ = dialog.SetTitle(&dialog_title);
         dialog.Show(owner).ok()?;
         let item = dialog.GetResult().ok()?;
         let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;

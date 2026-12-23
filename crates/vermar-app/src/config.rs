@@ -28,6 +28,9 @@ start_at_login = true
 # Ícono junto al reloj (clic: abrir; clic derecho: menú).
 tray_icon = true
 
+# Idioma: "system" (el de Windows), "es" (español) o "en" (inglés).
+language = "system"
+
 # Modo: "system" (el de Windows), "light" o "dark".
 theme = "system"
 # Tema de color para cada modo (la lista está en Ajustes > General). Puedes
@@ -92,6 +95,35 @@ hoy = "{fecha}"
 #   hotkey = "Ctrl+Alt+C"  atajo global que lo abre directamente
 [items]
 "#;
+
+/// Idioma de la interfaz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    System,
+    Es,
+    En,
+}
+
+impl Language {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Language::System => "system",
+            Language::Es => "es",
+            Language::En => "en",
+        }
+    }
+
+    /// Idioma efectivo que usará la app (en `System` pregunta a Windows).
+    pub fn resolve(self) -> vermar_core::Lang {
+        match self {
+            Language::System => crate::win::system_language(),
+            Language::Es => vermar_core::Lang::Es,
+            Language::En => vermar_core::Lang::En,
+        }
+    }
+}
 
 /// Tema de la interfaz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -176,6 +208,7 @@ pub struct Config {
     /// `None` si el archivo no lo dice: entonces no se toca el registro.
     pub start_at_login: Option<bool>,
     pub tray_icon: bool,
+    pub language: Language,
     pub theme: Theme,
     /// Tema de color (su `id`) para el modo oscuro y para el claro.
     pub theme_dark: String,
@@ -488,6 +521,8 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
         #[serde(default = "default_true")]
         tray_icon: bool,
         #[serde(default)]
+        language: Language,
+        #[serde(default)]
         theme: Theme,
         #[serde(default = "default_theme_dark")]
         theme_dark: String,
@@ -601,6 +636,7 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
         hotkey: raw.hotkey,
         start_at_login: raw.start_at_login,
         tray_icon: raw.tray_icon,
+        language: raw.language,
         theme: raw.theme,
         theme_dark: raw.theme_dark.trim().to_string(),
         theme_light: raw.theme_light.trim().to_string(),
@@ -798,5 +834,19 @@ mod tests {
         // Un valor inválido no pasa la validación.
         set(&mut doc, None, "theme", "violeta");
         assert!(parse(&doc.to_string()).is_err());
+    }
+
+    #[test]
+    fn idioma_en_configuracion() {
+        assert_eq!(parse("").unwrap().language, Language::System);
+        assert_eq!(parse("language = \"system\"").unwrap().language, Language::System);
+        assert_eq!(parse("language = \"es\"").unwrap().language, Language::Es);
+        assert_eq!(parse("language = \"en\"").unwrap().language, Language::En);
+        assert!(parse("language = \"fr\"").is_err());
+        assert_eq!(Language::Es.resolve(), vermar_core::Lang::Es);
+        assert_eq!(Language::En.resolve(), vermar_core::Lang::En);
+        assert_eq!(Language::Es.as_str(), "es");
+        assert_eq!(Language::En.as_str(), "en");
+        assert_eq!(Language::System.as_str(), "system");
     }
 }

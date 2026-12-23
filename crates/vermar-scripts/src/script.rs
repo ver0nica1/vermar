@@ -12,6 +12,8 @@
 
 use std::path::{Path, PathBuf};
 
+use vermar_core::t;
+
 /// Cómo se ejecuta.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mode {
@@ -113,7 +115,7 @@ impl Script {
                 "keywords" | "palabras" => script.keywords = value.to_string(),
                 "argument" | "argumento" => {
                     script.argument = Some(if value.is_empty() {
-                        "argumento".to_string()
+                        t("argumento", "argument").to_string()
                     } else {
                         value.to_string()
                     });
@@ -188,5 +190,17 @@ mod tests {
         assert_eq!(s.mode, Mode::Terminal);
         assert_eq!(Kind::from_path(Path::new("x.CMD")), Some(Kind::Batch));
         assert_eq!(Kind::from_path(Path::new("x.txt")), None);
+    }
+
+    #[test]
+    fn argumento_por_defecto_segun_idioma() {
+        vermar_core::i18n::with_lang(vermar_core::Lang::Es, || {
+            let s = Script::parse(Path::new(r"C:\s\a.ps1"), Kind::PowerShell, "# @vermar.argument\n");
+            assert_eq!(s.argument.as_deref(), Some("argumento"));
+        });
+        vermar_core::i18n::with_lang(vermar_core::Lang::En, || {
+            let s = Script::parse(Path::new(r"C:\s\a.ps1"), Kind::PowerShell, "# @vermar.argument\n");
+            assert_eq!(s.argument.as_deref(), Some("argument"));
+        });
     }
 }

@@ -13,7 +13,8 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use vermar_core::{
-    Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix,
+    Action, ActionStyle, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, i18n, score,
+    strip_prefix, t,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
@@ -55,8 +56,13 @@ impl SnippetsProvider {
         .subtitle(preview(&text, 90))
         .icon(Icon::Builtin("text"))
         .kind("Snippet")
+        .primary_style(ActionStyle::new("clipboard", 0))
         .score(score)
-        .extra("Copiar", Action::Copy(text))
+        .extra_styled(
+            t("Copiar", "Copy"),
+            Action::Copy(text),
+            ActionStyle::new("clipboard", 1),
+        )
     }
 }
 
@@ -80,13 +86,13 @@ impl Provider for SnippetsProvider {
                     out.push(Self::item(snippet, score::FUZZY_BASE + s));
                 }
             }
-            if let Some(s) = query
-                .fuzzy
-                .best_score(["Snippets", "textos guardados plantillas"])
-            {
+            if let Some(s) = query.fuzzy.best_score([
+                "Snippets",
+                "textos guardados plantillas saved text templates",
+            ]) {
                 out.push(
                     snippets_open_item()
-                        .subtitle("Tus textos guardados")
+                        .subtitle(t("Tus textos guardados", "Your saved text snippets"))
                         .score(score::FUZZY_BASE + s),
                 );
             }
@@ -97,10 +103,13 @@ impl Provider for SnippetsProvider {
             out.push(
                 ResultItem::new(
                     "snippets:config",
-                    "Todavía no tienes snippets",
+                    t("Todavía no tienes snippets", "You have no snippets yet"),
                     Action::Open(self.config_file.clone()),
                 )
-                .subtitle("Enter abre config.toml: agrégalos en la sección [snippets]")
+                .subtitle(t(
+                    "Enter abre config.toml: agrégalos en la sección [snippets]",
+                    "Press Enter to open config.toml and add them under [snippets]",
+                ))
                 .icon(Icon::Builtin("info"))
                 .kind("Snippet")
                 .no_usage()
@@ -148,30 +157,43 @@ impl Provider for SnippetsProvider {
 fn snippets_open_item() -> ResultItem {
     ResultItem::new("snippets:open", "Snippets", Action::Custom(OPEN_MODE))
         .icon(Icon::Builtin("text"))
-        .kind("Comando")
-        .primary_label("Abrir")
+        .command()
+        .primary_label(t("Abrir", "Open"))
+        .primary_icon("app")
 }
 
 /// El comando "Buscar emoji" (escribe `e ` en la barra).
 fn emoji_open_item() -> ResultItem {
-    ResultItem::new("emoji:open", "Buscar emoji", Action::Custom(OPEN_MODE))
-        .icon(Icon::Builtin("emoji"))
-        .kind("Comando")
-        .primary_label("Abrir")
+    ResultItem::new(
+        "emoji:open",
+        t("Buscar emoji", "Search Emoji"),
+        Action::Custom(OPEN_MODE),
+    )
+    .alt_title(t("Search Emoji", "Buscar emoji"))
+    .icon(Icon::Builtin("emoji"))
+    .command()
+    .primary_label(t("Abrir", "Open"))
+    .primary_icon("app")
 }
 
-/// Reemplaza `{fecha}` (16/11/2026) y `{hora}` (14:05) por la fecha y hora actuales.
+/// Reemplaza `{fecha}`/`{date}` (formato según idioma) y `{hora}`/`{time}` (14:05)
+/// por la fecha y hora actuales.
 pub fn expand(text: &str) -> String {
     if !text.contains('{') {
         return text.to_string();
     }
     // SAFETY: GetLocalTime solo lee el reloj del sistema.
     let now = unsafe { GetLocalTime() };
-    text.replace(
-        "{fecha}",
-        &format!("{:02}/{:02}/{}", now.wDay, now.wMonth, now.wYear),
-    )
-    .replace("{hora}", &format!("{:02}:{:02}", now.wHour, now.wMinute))
+    let date = i18n::format_date(
+        i64::from(now.wYear),
+        u32::from(now.wMonth),
+        u32::from(now.wDay),
+    );
+    let time = format!("{:02}:{:02}", now.wHour, now.wMinute);
+    text.replace("{fecha}", &date)
+        .replace("{date}", &date)
+        .replace("{hora}", &time)
+        .replace("{time}", &time)
 }
 
 /// Vista previa de una línea: saltos de línea como `⏎`, recortada a `max`.
@@ -233,18 +255,18 @@ impl EmojiCategory {
         Self::Flags,
     ];
 
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::All => "Todas las categorías",
-            Self::Recent => "Usados recientemente",
-            Self::SmileysAndPeople => "Caras y personas",
-            Self::AnimalsAndNature => "Animales y naturaleza",
-            Self::FoodAndDrink => "Comida y bebida",
-            Self::TravelAndPlaces => "Viajes y lugares",
-            Self::Activities => "Actividades",
-            Self::Objects => "Objetos",
-            Self::Symbols => "Símbolos",
-            Self::Flags => "Banderas",
+            Self::All => t("Todas las categorías", "All Categories"),
+            Self::Recent => t("Usados recientemente", "Recently Used"),
+            Self::SmileysAndPeople => t("Caras y personas", "Smileys & People"),
+            Self::AnimalsAndNature => t("Animales y naturaleza", "Animals & Nature"),
+            Self::FoodAndDrink => t("Comida y bebida", "Food & Drink"),
+            Self::TravelAndPlaces => t("Viajes y lugares", "Travel & Places"),
+            Self::Activities => t("Actividades", "Activities"),
+            Self::Objects => t("Objetos", "Objects"),
+            Self::Symbols => t("Símbolos", "Symbols"),
+            Self::Flags => t("Banderas", "Flags"),
         }
     }
 
@@ -302,12 +324,19 @@ fn supported(emoji: &emojis::Emoji) -> bool {
     emoji.emoji_version() <= MAX_EMOJI_VERSION
 }
 
-fn entry_of(emoji: &'static emojis::Emoji) -> EmojiEntry {
-    let name = catalog()
+fn spanish_name(emoji: &'static emojis::Emoji) -> Option<&'static str> {
+    catalog()
         .by_emoji
         .get(emoji.as_str())
         .and_then(|(n, _)| n.split(',').next())
-        .unwrap_or_else(|| emoji.name());
+}
+
+fn entry_of(emoji: &'static emojis::Emoji) -> EmojiEntry {
+    let name = if i18n::is_en() {
+        emoji.name()
+    } else {
+        spanish_name(emoji).unwrap_or_else(|| emoji.name())
+    };
     EmojiEntry {
         emoji: emoji.as_str(),
         name,
@@ -394,7 +423,7 @@ pub fn emoji_sections(
         return Vec::new();
     }
     vec![EmojiSection {
-        title: "Resultados",
+        title: t("Resultados", "Results"),
         items: found.into_iter().map(|(_, _, e)| entry_of(e)).collect(),
     }]
 }
@@ -415,9 +444,24 @@ impl Default for EmojiProvider {
 impl EmojiProvider {
     fn item(&self, emoji: &'static emojis::Emoji, score: u32) -> ResultItem {
         let entry = entry_of(emoji);
-        let detail = match entry.shortcode {
-            Some(code) => format!(":{code}: · {}", entry.english),
-            None => entry.english.to_string(),
+        let detail = if i18n::is_en() {
+            match entry.shortcode {
+                Some(code) => format!(":{code}:"),
+                None => spanish_name(emoji)
+                    .filter(|&es| !es.eq_ignore_ascii_case(entry.name))
+                    .unwrap_or("")
+                    .to_string(),
+            }
+        } else if entry.name.eq_ignore_ascii_case(entry.english) {
+            entry
+                .shortcode
+                .map(|code| format!(":{code}:"))
+                .unwrap_or_default()
+        } else {
+            match entry.shortcode {
+                Some(code) => format!(":{code}: · {}", entry.english),
+                None => entry.english.to_string(),
+            }
         };
         ResultItem::new(
             format!("emoji:{}", entry.emoji),
@@ -427,8 +471,13 @@ impl EmojiProvider {
         .subtitle(detail)
         .icon(Icon::Text(entry.emoji.to_string()))
         .kind("Emoji")
+        .primary_style(ActionStyle::new("clipboard", 0))
         .score(score)
-        .extra("Copiar", Action::Copy(entry.emoji.to_string()))
+        .extra_styled(
+            t("Copiar", "Copy"),
+            Action::Copy(entry.emoji.to_string()),
+            ActionStyle::new("clipboard", 1),
+        )
     }
 }
 
@@ -444,13 +493,15 @@ impl Provider for EmojiProvider {
     fn query(&mut self, query: &mut Query, out: &mut Vec<ResultItem>) {
         let Some(filter) = strip_prefix(query.raw, EMOJI_PREFIX) else {
             if !query.text.is_empty()
-                && let Some(s) = query
-                    .fuzzy
-                    .best_score(["Buscar emoji", "emoji emoticones caritas"])
+                && let Some(s) = query.fuzzy.best_score([
+                    "Buscar emoji",
+                    "Search Emoji",
+                    "emoji emoticones caritas emoticons smileys",
+                ])
             {
                 out.push(
                     emoji_open_item()
-                        .subtitle("Busca y pega emojis")
+                        .subtitle(t("Busca y pega emojis", "Search and paste emojis"))
                         .score(score::FUZZY_BASE + s),
                 );
             }
@@ -574,5 +625,78 @@ mod tests {
         let found = emoji_sections("pizza", EmojiCategory::All, &recent);
         assert_eq!(found[0].title, "Resultados");
         assert_eq!(found[0].items[0].emoji, "🍕");
+    }
+
+    #[test]
+    fn textos_y_placeholders_en_ingles() {
+        use vermar_core::Lang;
+
+        i18n::with_lang(Lang::En, || {
+            let expanded = expand("Today is {date} at {time} ({fecha} {hora})");
+            assert!(!expanded.contains('{'));
+            assert_eq!(expand("{fecha}"), expand("{date}"));
+            assert_eq!(expand("{hora}"), expand("{time}"));
+
+            let recent = vec!["emoji:🍕".to_string()];
+            let all = emoji_sections("", EmojiCategory::All, &recent);
+            assert_eq!(all[0].title, "Recently Used");
+            assert_eq!(all[0].items[0].name, "pizza");
+            assert!(all.iter().any(|s| s.title == "Smileys & People"));
+
+            let flags = emoji_sections("", EmojiCategory::Flags, &recent);
+            assert_eq!(flags[0].title, "Flags");
+
+            let found = emoji_sections("corazon roto", EmojiCategory::All, &recent);
+            assert_eq!(found[0].title, "Results");
+            assert_eq!(found[0].items[0].emoji, "💔");
+            assert_eq!(found[0].items[0].name, "broken heart");
+
+            let mut ep = EmojiProvider::default();
+            let out = run(&mut ep, "e corazon roto");
+            assert_eq!(out[0].title, "broken heart");
+            assert_eq!(out[0].subtitle, ":broken_heart:");
+            assert_ne!(out[0].subtitle, out[0].title);
+            assert_eq!(out[0].primary_style, ActionStyle::new("clipboard", 0));
+            assert_eq!(out[0].extra_actions[0].label, "Copy");
+            assert_eq!(
+                out[0].extra_actions[0].style,
+                ActionStyle::new("clipboard", 1)
+            );
+
+            let cmd = run(&mut ep, "search emoji");
+            assert_eq!(cmd[0].title, "Search Emoji");
+            assert_eq!(cmd[0].alt_title.as_deref(), Some("Buscar emoji"));
+            assert_eq!(cmd[0].subtitle, "Search and paste emojis");
+            assert!(cmd[0].is_command);
+            assert_eq!(cmd[0].kind, "Command");
+            assert_eq!(cmd[0].primary_label, Some("Open"));
+            assert_eq!(cmd[0].primary_style, ActionStyle::icon("app"));
+
+            let mut empty = SnippetsProvider::new(Vec::new(), "config.toml".into());
+            let out = run(&mut empty, "s ");
+            assert_eq!(out[0].title, "You have no snippets yet");
+            assert!(out[0].subtitle.contains("[snippets]"));
+
+            let mut sp = SnippetsProvider::new(
+                vec![Snippet {
+                    keyword: "hi".into(),
+                    text: "Hello {date}".into(),
+                }],
+                String::new(),
+            );
+            let out = run(&mut sp, "hi");
+            assert_eq!(out[0].primary_style, ActionStyle::new("clipboard", 0));
+            assert_eq!(out[0].extra_actions[0].label, "Copy");
+            assert_eq!(
+                out[0].extra_actions[0].style,
+                ActionStyle::new("clipboard", 1)
+            );
+            let cmds = run(&mut sp, "snippets");
+            assert_eq!(cmds[0].title, "Snippets");
+            assert!(cmds[0].is_command);
+            assert_eq!(cmds[0].kind, "Command");
+            assert_eq!(cmds[0].primary_label, Some("Open"));
+            assert_eq!(cmds[0].primary_style, ActionStyle::icon("app"));
+        });
     }
 }

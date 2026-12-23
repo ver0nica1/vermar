@@ -10,7 +10,9 @@ pub use settings_pages::SettingsPagesProvider;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
-use vermar_core::{Action, Confirm, Icon, Outcome, Provider, Query, ResultItem, score};
+use vermar_core::{
+    Action, ActionStyle, Confirm, Icon, Outcome, Provider, Query, ResultItem, i18n, score, t,
+};
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::Shell::{SHERB_NOCONFIRMATION, SHERB_NOSOUND, SHEmptyRecycleBinW};
@@ -20,90 +22,132 @@ use windows::Win32::UI::Shell::{SHERB_NOCONFIRMATION, SHERB_NOSOUND, SHEmptyRecy
 struct SysCommand {
     id: u32,
     icon: &'static str,
-    title: &'static str,
-    subtitle: &'static str,
+    action_icon: &'static str,
+    title_es: &'static str,
+    title_en: &'static str,
+    subtitle_es: &'static str,
+    subtitle_en: &'static str,
     keywords: &'static [&'static str],
-    confirm: Option<&'static str>,
+    confirm: Option<(&'static str, &'static str)>,
 }
 
 const COMMANDS: &[SysCommand] = &[
     SysCommand {
         id: 0,
         icon: "lock",
-        title: "Bloquear",
-        subtitle: "Bloquea la sesión (como Win+L)",
-        keywords: &["lock", "bloquear pantalla"],
+        action_icon: "run",
+        title_es: "Bloquear",
+        title_en: "Lock",
+        subtitle_es: "Bloquea la sesión (como Win+L)",
+        subtitle_en: "Lock the session (like Win+L)",
+        keywords: &["lock screen", "bloquear pantalla"],
         confirm: None,
     },
     SysCommand {
         id: 1,
         icon: "moon",
-        title: "Suspender",
-        subtitle: "Pone el equipo en suspensión",
-        keywords: &["sleep", "dormir"],
+        action_icon: "run",
+        title_es: "Suspender",
+        title_en: "Sleep",
+        subtitle_es: "Pone el equipo en suspensión",
+        subtitle_en: "Put the PC to sleep",
+        keywords: &["suspend", "dormir"],
         confirm: None,
     },
     SysCommand {
         id: 2,
         icon: "power",
-        title: "Apagar",
-        subtitle: "Apaga el equipo",
-        keywords: &["shutdown", "apagar equipo"],
-        confirm: Some("¿Seguro que quieres apagar el equipo?"),
+        action_icon: "run",
+        title_es: "Apagar",
+        title_en: "Shut Down",
+        subtitle_es: "Apaga el equipo",
+        subtitle_en: "Shut down the PC",
+        keywords: &["shutdown", "power off", "apagar equipo"],
+        confirm: Some((
+            "¿Seguro que quieres apagar el equipo?",
+            "Are you sure you want to shut down the PC?",
+        )),
     },
     SysCommand {
         id: 3,
         icon: "restart",
-        title: "Reiniciar",
-        subtitle: "Reinicia el equipo",
-        keywords: &["restart", "reboot"],
-        confirm: Some("¿Seguro que quieres reiniciar el equipo?"),
+        action_icon: "restart",
+        title_es: "Reiniciar",
+        title_en: "Restart",
+        subtitle_es: "Reinicia el equipo",
+        subtitle_en: "Restart the PC",
+        keywords: &["reboot"],
+        confirm: Some((
+            "¿Seguro que quieres reiniciar el equipo?",
+            "Are you sure you want to restart the PC?",
+        )),
     },
     SysCommand {
         id: 4,
         icon: "logout",
-        title: "Cerrar sesión",
-        subtitle: "Cierra la sesión de Windows",
-        keywords: &["log out", "sign out", "logoff"],
-        confirm: Some("¿Seguro que quieres cerrar la sesión de Windows?"),
+        action_icon: "logout",
+        title_es: "Cerrar sesión",
+        title_en: "Sign Out",
+        subtitle_es: "Cierra la sesión de Windows",
+        subtitle_en: "Sign out of Windows",
+        keywords: &["log out", "logoff"],
+        confirm: Some((
+            "¿Seguro que quieres cerrar la sesión de Windows?",
+            "Are you sure you want to sign out of Windows?",
+        )),
     },
     SysCommand {
         id: 5,
         icon: "trash",
-        title: "Vaciar papelera",
-        subtitle: "Elimina definitivamente lo que hay en la papelera",
-        keywords: &["empty trash", "empty recycle bin", "papelera de reciclaje"],
-        confirm: Some("¿Seguro que quieres vaciar la papelera? No se puede deshacer."),
+        action_icon: "trash",
+        title_es: "Vaciar papelera",
+        title_en: "Empty Recycle Bin",
+        subtitle_es: "Elimina definitivamente lo que hay en la papelera",
+        subtitle_en: "Permanently delete everything in the Recycle Bin",
+        keywords: &["empty trash", "papelera de reciclaje"],
+        confirm: Some((
+            "¿Seguro que quieres vaciar la papelera? No se puede deshacer.",
+            "Are you sure you want to empty the Recycle Bin? This cannot be undone.",
+        )),
     },
     SysCommand {
         id: VOLUME_UP,
         icon: "vol-up",
-        title: "Subir volumen",
-        subtitle: "Sube el volumen del equipo",
-        keywords: &["volume up", "mas volumen", "sonido"],
+        action_icon: "volume-up",
+        title_es: "Subir volumen",
+        title_en: "Volume Up",
+        subtitle_es: "Sube el volumen del equipo",
+        subtitle_en: "Increase system volume",
+        keywords: &["mas volumen", "sonido", "sound"],
         confirm: None,
     },
     SysCommand {
         id: VOLUME_DOWN,
         icon: "vol-down",
-        title: "Bajar volumen",
-        subtitle: "Baja el volumen del equipo",
-        keywords: &["volume down", "menos volumen", "sonido"],
+        action_icon: "volume-down",
+        title_es: "Bajar volumen",
+        title_en: "Volume Down",
+        subtitle_es: "Baja el volumen del equipo",
+        subtitle_en: "Decrease system volume",
+        keywords: &["menos volumen", "sonido", "sound"],
         confirm: None,
     },
     SysCommand {
         id: MUTE,
         icon: "vol-mute",
-        title: "Silenciar",
-        subtitle: "Silencia el equipo o lo vuelve a activar",
-        keywords: &["mute", "unmute", "silencio", "activar sonido", "volumen"],
+        action_icon: "volume",
+        title_es: "Silenciar",
+        title_en: "Mute",
+        subtitle_es: "Silencia el equipo o lo vuelve a activar",
+        subtitle_en: "Mute or unmute system audio",
+        keywords: &["unmute", "silencio", "activar sonido", "volumen", "volume", "sound"],
         confirm: None,
     },
     // Sin el 0 %: para eso está "Silenciar" (y "volumen 0" también sirve).
-    level_command(25, "Volumen al 25 %"),
-    level_command(50, "Volumen al 50 %"),
-    level_command(75, "Volumen al 75 %"),
-    level_command(100, "Volumen al 100 %"),
+    level_command(25, "Volumen al 25 %", "Set Volume to 25%"),
+    level_command(50, "Volumen al 50 %", "Set Volume to 50%"),
+    level_command(75, "Volumen al 75 %", "Set Volume to 75%"),
+    level_command(100, "Volumen al 100 %", "Set Volume to 100%"),
 ];
 
 const VOLUME_UP: u32 = 6;
@@ -112,13 +156,16 @@ const MUTE: u32 = 8;
 /// Poner el volumen: este número más el porcentaje.
 const VOLUME_SET: u32 = 100;
 
-const fn level_command(level: u32, title: &'static str) -> SysCommand {
+const fn level_command(level: u32, title_es: &'static str, title_en: &'static str) -> SysCommand {
     SysCommand {
         id: VOLUME_SET + level,
         icon: "vol",
-        title,
-        subtitle: "Pone el volumen del equipo",
-        keywords: &["set volume", "sonido"],
+        action_icon: "volume",
+        title_es,
+        title_en,
+        subtitle_es: "Pone el volumen del equipo",
+        subtitle_en: "Set system volume",
+        keywords: &["set volume", "sonido", "sound"],
         confirm: None,
     }
 }
@@ -129,11 +176,14 @@ pub struct SystemProvider;
 fn command_item(cmd: &SysCommand) -> ResultItem {
     ResultItem::new(
         format!("system:{}", cmd.id),
-        cmd.title,
+        t(cmd.title_es, cmd.title_en),
         Action::Custom(cmd.id),
     )
+    .alt_title(t(cmd.title_en, cmd.title_es))
     .icon(Icon::Builtin(cmd.icon))
-    .kind("Comando")
+    .kind(t("Comando", "Command"))
+    .command()
+    .primary_style(ActionStyle::new(cmd.action_icon, 0))
 }
 
 impl Provider for SystemProvider {
@@ -149,18 +199,24 @@ impl Provider for SystemProvider {
         let level = volume::level_in(query.text);
         if let Some(level) = level {
             let now = match volume::get() {
-                Ok((_, true)) => "Ahora: silenciado".to_string(),
+                Ok((_, true)) => t("Ahora: silenciado", "Now: muted").to_string(),
+                Ok((now, false)) if i18n::is_en() => format!("Now: {now}%"),
                 Ok((now, false)) => format!("Ahora: {now} %"),
                 Err(e) => e,
             };
             let id = VOLUME_SET + level;
-            let title = format!("Volumen al {level} %");
+            let title = if i18n::is_en() {
+                format!("Set Volume to {level}%")
+            } else {
+                format!("Volumen al {level} %")
+            };
             let item = ResultItem::new(format!("system:{id}"), title, Action::Custom(id));
             out.push(
                 item.subtitle(now)
                     .icon(Icon::Builtin("vol"))
-                    .kind("Sistema")
-                    .primary_label("Poner")
+                    .kind(t("Sistema", "System"))
+                    .primary_label(t("Poner", "Set"))
+                    .primary_style(ActionStyle::new("volume", 0))
                     .no_usage()
                     .score(score::TOP - 1),
             );
@@ -169,11 +225,13 @@ impl Provider for SystemProvider {
             if level.is_some_and(|l| cmd.id == VOLUME_SET + l) {
                 continue; // ya está arriba
             }
-            let haystacks = std::iter::once(cmd.title).chain(cmd.keywords.iter().copied());
+            let haystacks = [cmd.title_es, cmd.title_en]
+                .into_iter()
+                .chain(cmd.keywords.iter().copied());
             if let Some(s) = query.fuzzy.best_score(haystacks) {
                 out.push(
                     command_item(cmd)
-                        .subtitle(cmd.subtitle)
+                        .subtitle(t(cmd.subtitle_es, cmd.subtitle_en))
                         .score(score::FUZZY_BASE + s),
                 );
             }
@@ -181,7 +239,11 @@ impl Provider for SystemProvider {
     }
 
     fn commands(&mut self, out: &mut Vec<ResultItem>) {
-        out.extend(COMMANDS.iter().map(|c| command_item(c).subtitle("Sistema")));
+        out.extend(
+            COMMANDS
+                .iter()
+                .map(|c| command_item(c).subtitle(t("Sistema", "System"))),
+        );
     }
 
     fn run_custom(&mut self, _item: &ResultItem, id: u32) -> Result<Outcome, String> {
@@ -191,8 +253,8 @@ impl Provider for SystemProvider {
             VOLUME_DOWN => Some(volume::step(false)?),
             MUTE => {
                 let text = match volume::toggle_mute()? {
-                    true => "Sonido silenciado",
-                    false => "Sonido activado",
+                    true => t("Sonido silenciado", "Sound muted"),
+                    false => t("Sonido activado", "Sound unmuted"),
                 };
                 return Ok(Outcome::Message(text.into()));
             }
@@ -201,18 +263,24 @@ impl Provider for SystemProvider {
         };
         if let Some(level) = level {
             // La lista se rehace: "Ahora: …" dice el nuevo.
-            return Ok(Outcome::Refresh(format!("Volumen al {level} %")));
+            let msg = if i18n::is_en() {
+                format!("Volume set to {level}%")
+            } else {
+                format!("Volumen al {level} %")
+            };
+            return Ok(Outcome::Refresh(msg));
         }
         let Some(cmd) = COMMANDS.iter().find(|c| c.id == id) else {
             return Ok(Outcome::Hide);
         };
         // Lo que no se puede deshacer pregunta antes, con un diálogo en medio
         // de la ventana (como "Shut Down" en Raycast).
-        if let Some(message) = cmd.confirm {
+        if let Some((msg_es, msg_en)) = cmd.confirm {
+            let title = t(cmd.title_es, cmd.title_en);
             return Ok(Outcome::Confirm(Confirm {
-                title: cmd.title.into(),
-                message: message.into(),
-                button: cmd.title.into(),
+                title: title.into(),
+                message: t(msg_es, msg_en).into(),
+                button: title.into(),
                 icon: cmd.icon,
             }));
         }
@@ -234,7 +302,7 @@ fn run(id: u32) -> Result<(), String> {
                 if SetSuspendState(false, false, false) {
                     Ok(())
                 } else {
-                    Err("no se pudo suspender".into())
+                    Err(t("no se pudo suspender", "could not sleep").into())
                 }
             }
             2 => shutdown(&["/s", "/t", "0"]),
@@ -268,9 +336,22 @@ mod tests {
 
     #[test]
     fn comandos_sin_repetir() {
+        use vermar_core::Lang;
         let mut ids: Vec<u32> = COMMANDS.iter().map(|c| c.id).collect();
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), COMMANDS.len());
+        i18n::with_lang(Lang::Es, || {
+            let item = command_item(&COMMANDS[0]);
+            assert_eq!(item.title, "Bloquear");
+            assert_eq!(item.alt_title.as_deref(), Some("Lock"));
+            assert!(item.is_command);
+        });
+        i18n::with_lang(Lang::En, || {
+            let item = command_item(&COMMANDS[0]);
+            assert_eq!(item.title, "Lock");
+            assert_eq!(item.alt_title.as_deref(), Some("Bloquear"));
+            assert!(item.is_command);
+        });
     }
 }

@@ -1,5 +1,10 @@
 // Componentes y colores compartidos por el launcher y la ventana de ajustes.
 
+// Idioma activo de la interfaz (Rust lo actualiza en todas las ventanas al
+// cambiar el idioma en Ajustes o en config.toml).
+export global I18n {
+    in-out property <bool> en: false;
+}
 
 // Colores del tema activo. Rust pone los colores con nombre (de themes.toml) y
 // los anima al cambiar de tema; los demás tonos salen de ellos. Los demás

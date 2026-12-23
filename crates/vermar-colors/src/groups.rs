@@ -4,6 +4,8 @@
 
 use std::cmp::Ordering;
 
+use vermar_core::t;
+
 use crate::Format;
 
 /// Un nombre escrito, ordenado: sin espacios de sobra ni partes vacías.
@@ -64,17 +66,28 @@ pub fn copies(colors: &[u32], format: Format) -> Vec<(String, String)> {
     // Ningún formato lleva comillas ni barras invertidas: no hay que escaparlas.
     let quoted: Vec<String> = texts.iter().map(|t| format!("    \"{t}\"")).collect();
     vec![
-        ("Copiar al portapapeles".into(), texts.join(";")),
         (
-            "Copiar colores como JSON".into(),
+            t("Copiar al portapapeles", "Copy to Clipboard").into(),
+            texts.join(";"),
+        ),
+        (
+            t("Copiar colores como JSON", "Copy Colors as JSON").into(),
             format!("{{\n  \"colors\": [\n{}\n  ]\n}}", quoted.join(",\n")),
         ),
         (
-            "Copiar colores como clases CSS".into(),
+            t(
+                "Copiar colores como clases CSS",
+                "Copy Colors as CSS Classes",
+            )
+            .into(),
             numbered(&|i, c| format!(".color-{i} {{\n  color: {c};\n}}"), "\n\n"),
         ),
         (
-            "Copiar colores como variables CSS".into(),
+            t(
+                "Copiar colores como variables CSS",
+                "Copy Colors as CSS Variables",
+            )
+            .into(),
             format!(
                 ":root {{\n{}\n}}",
                 numbered(&|i, c| format!("  --color-{i}: {c};"), "\n")
@@ -114,19 +127,33 @@ mod tests {
 
     #[test]
     fn copiar_varios() {
-        let all = copies(&[0xFF8800, 0x112233], Format::Hex);
-        assert_eq!(all[0].1, "#FF8800;#112233");
-        assert_eq!(
-            all[1].1,
-            "{\n  \"colors\": [\n    \"#FF8800\",\n    \"#112233\"\n  ]\n}"
-        );
-        assert_eq!(
-            all[2].1,
-            ".color-1 {\n  color: #FF8800;\n}\n\n.color-2 {\n  color: #112233;\n}"
-        );
-        assert_eq!(
-            all[3].1,
-            ":root {\n  --color-1: #FF8800;\n  --color-2: #112233;\n}"
-        );
+        use vermar_core::{Lang, i18n};
+        i18n::with_lang(Lang::Es, || {
+            let all = copies(&[0xFF8800, 0x112233], Format::Hex);
+            assert_eq!(all[0].0, "Copiar al portapapeles");
+            assert_eq!(all[1].0, "Copiar colores como JSON");
+            assert_eq!(all[2].0, "Copiar colores como clases CSS");
+            assert_eq!(all[3].0, "Copiar colores como variables CSS");
+            assert_eq!(all[0].1, "#FF8800;#112233");
+            assert_eq!(
+                all[1].1,
+                "{\n  \"colors\": [\n    \"#FF8800\",\n    \"#112233\"\n  ]\n}"
+            );
+            assert_eq!(
+                all[2].1,
+                ".color-1 {\n  color: #FF8800;\n}\n\n.color-2 {\n  color: #112233;\n}"
+            );
+            assert_eq!(
+                all[3].1,
+                ":root {\n  --color-1: #FF8800;\n  --color-2: #112233;\n}"
+            );
+        });
+        i18n::with_lang(Lang::En, || {
+            let all = copies(&[0xFF8800, 0x112233], Format::Hex);
+            assert_eq!(all[0].0, "Copy to Clipboard");
+            assert_eq!(all[1].0, "Copy Colors as JSON");
+            assert_eq!(all[2].0, "Copy Colors as CSS Classes");
+            assert_eq!(all[3].0, "Copy Colors as CSS Variables");
+        });
     }
 }

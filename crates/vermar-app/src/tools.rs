@@ -23,8 +23,10 @@ use crate::{APP, App, live, store};
 pub struct Tool {
     pub id: &'static str,
     pub name: &'static str,
+    pub name_en: &'static str,
     /// Lo que hace (en su página de Ajustes).
     pub description: &'static str,
+    pub description_en: &'static str,
     /// Ícono propio (ver `GlyphTile` en `ui/common.slint`).
     pub glyph: &'static str,
     /// Proveedores del motor que son de esta herramienta.
@@ -37,14 +39,20 @@ pub struct Tool {
     pub core: bool,
 }
 
+impl Tool {
+    pub fn title(&self) -> &'static str {
+        vermar_core::t(self.name, self.name_en)
+    }
+
+    pub fn desc(&self) -> &'static str {
+        vermar_core::t(self.description, self.description_en)
+    }
+}
+
 /// Lo que la Tienda muestra de una herramienta que se instala desde ahí.
 pub struct StoreInfo {
-    /// Una línea (debajo del nombre en la lista).
-    pub summary: &'static str,
     /// Índice en [`store::CATEGORIES`].
     pub category: usize,
-    /// (comando, cómo se usa) para la página de detalle.
-    pub commands: &'static [(&'static str, &'static str)],
     /// Palabras extra para encontrarla en la Tienda.
     pub keywords: &'static str,
 }
@@ -53,7 +61,9 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "apps",
         name: "Aplicaciones",
+        name_en: "Applications",
         description: "Busca y abre tus aplicaciones del menú Inicio, de la Microsoft Store y de las carpetas que elijas.",
+        description_en: "Search and open apps from the Start Menu, Microsoft Store, and any folders you choose.",
         glyph: "app",
         providers: &["apps"],
         keys: &[],
@@ -63,7 +73,9 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "calc",
         name: "Calculadora",
+        name_en: "Calculator",
         description: "Haz cuentas y convierte unidades y monedas mientras escribes; Enter copia el resultado.",
+        description_en: "Calculate expressions and convert units and currencies as you type; press Enter to copy.",
         glyph: "calculator",
         providers: &["calc"],
         keys: &[],
@@ -73,7 +85,9 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "system",
         name: "Sistema",
+        name_en: "System",
         description: "Cambia el volumen del equipo, lo bloquea, suspende, apaga o reinicia, cierra sesión y vacía la papelera.",
+        description_en: "Adjust system volume, lock, sleep, shut down, restart, sign out, and empty the Recycle Bin.",
         glyph: "power",
         providers: &["system"],
         keys: &[],
@@ -83,7 +97,9 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "web",
         name: "Búsqueda web",
+        name_en: "Web Search",
         description: "Busca en Google, YouTube, GitHub y otros sitios con un prefijo, o abre una dirección web.",
+        description_en: "Search Google, YouTube, GitHub, and other sites using a prefix, or open a URL directly.",
         glyph: "web",
         providers: &["web"],
         keys: &[],
@@ -93,7 +109,9 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "clipboard",
         name: "Portapapeles",
+        name_en: "Clipboard",
         description: "Guarda lo que copias, texto e imágenes, para buscarlo y pegarlo de nuevo cuando lo necesites.",
+        description_en: "Saves text and images you copy so you can search and paste them again whenever you need.",
         glyph: "clipboard",
         providers: &["clipboard"],
         keys: &[],
@@ -103,7 +121,9 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "files",
         name: "Buscar archivos",
+        name_en: "File Search",
         description: "Encuentra archivos por nombre en tus carpetas mientras escribes.",
+        description_en: "Find files by name across your folders as you type.",
         glyph: "folder",
         providers: &["files"],
         keys: &[],
@@ -113,7 +133,9 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "snippets",
         name: "Snippets",
+        name_en: "Snippets",
         description: "Guarda textos que usas mucho y pégalos escribiendo su palabra clave.",
+        description_en: "Save frequently used text and paste it by typing its keyword.",
         glyph: "text",
         providers: &["snippets"],
         keys: &[],
@@ -123,7 +145,9 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "emoji",
         name: "Emoji",
+        name_en: "Emoji",
         description: "Busca emojis por nombre, en español o en inglés, y pégalos con Enter.",
+        description_en: "Search emojis by name in Spanish or English and paste them with Enter.",
         glyph: "emoji",
         providers: &["emoji"],
         keys: &[],
@@ -133,7 +157,9 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "scripts",
         name: "Scripts propios",
+        name_en: "Script Commands",
         description: "Convierte tus scripts en comandos de Vermar, con su título, descripción y palabra clave.",
+        description_en: "Turn your scripts into Vermar commands with a custom title, description, and keyword.",
         glyph: "script",
         providers: &["scripts"],
         keys: &[],
@@ -143,22 +169,24 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "processes",
         name: "Cerrar procesos",
+        name_en: "Kill Process",
         description: "Mira cuánta memoria y CPU usa cada app abierta y ciérrala desde Vermar.",
+        description_en: "See how much memory and CPU each running app uses and close it from Vermar.",
         glyph: "process",
         providers: &["processes"],
         keys: &[],
         store: Some(StoreInfo {
-            summary: "Cierra apps abiertas",
             category: store::SYSTEM,
-            commands: &[("Cerrar procesos", "k")],
-            keywords: "procesos kill matar cerrar tareas memoria cpu",
+            keywords: "procesos kill matar cerrar tareas memoria cpu process tasks memory",
         }),
         core: false,
     },
     Tool {
         id: "winsettings",
         name: "Configuración",
+        name_en: "Windows Settings",
         description: "Abre cualquier página de Configuración de Windows: wifi, bluetooth, pantalla, sonido y más.",
+        description_en: "Open any Windows Settings page: Wi-Fi, Bluetooth, display, sound, and more.",
         glyph: "sliders",
         providers: &["winsettings"],
         keys: &[],
@@ -168,7 +196,9 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "windows",
         name: "Ventanas",
+        name_en: "Window Management",
         description: "Acomoda la ventana activa en mitades, tercios o cuartos, maximízala, céntrala o déjala encima.",
+        description_en: "Arrange the active window into halves, thirds, or quarters, maximize, center, or keep it on top.",
         glyph: "window",
         providers: &["wm"],
         keys: &[],
@@ -178,125 +208,99 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: "translate",
         name: "Traducir",
+        name_en: "Translate",
         description: "Traduce mientras escribes o lo que tengas seleccionado.",
+        description_en: "Translate as you type or translate your currently selected text.",
         glyph: "translate",
         providers: &["translate"],
         keys: &[],
         store: Some(StoreInfo {
-            summary: "Traduce mientras escribes",
             category: store::INTERNET,
-            commands: &[
-                ("Traducir", "tr"),
-                ("Traducir en formulario", "Comando"),
-                ("Traducción rápida", "Comando"),
-                ("Traducir y copiar", "Comando"),
-                ("Traducir y pegar", "Comando"),
-                ("Traducir y ver", "Comando"),
-            ],
-            keywords: "traducir traductor idiomas ingles google translate pronunciacion escuchar",
+            keywords: "traducir traductor idiomas ingles google translate pronunciation speak languages",
         }),
         core: false,
     },
     Tool {
         id: "projects",
         name: "Proyectos",
+        name_en: "Projects",
         description: "Abre tus proyectos recientes de VS Code, Cursor, Antigravity y otros editores.",
+        description_en: "Open your recent projects from VS Code, Cursor, Antigravity, and other editors.",
         glyph: "code",
         providers: &["projects"],
         keys: &[],
         store: Some(StoreInfo {
-            summary: "Abre tus proyectos recientes",
             category: store::DEVELOPMENT,
-            commands: &[("Proyectos recientes", "code")],
-            keywords: "vscode visual studio code cursor windsurf proyectos editor",
+            keywords: "vscode visual studio code cursor windsurf proyectos projects editor recent",
         }),
         core: false,
     },
     Tool {
         id: "colors",
         name: "Colores",
+        name_en: "Colors",
         description: "Elige un color de cualquier parte de la pantalla y cópialo en HEX, RGB, HSL, OKLCH, LCH, Display P3 y más. Guarda tus colores y tus favoritos, saca los de una imagen, convierte un color escrito a todos esos formatos y busca colores por su nombre.",
+        description_en: "Pick a color from anywhere on screen and copy it in HEX, RGB, HSL, OKLCH, LCH, Display P3, and more. Save colors and favorites, extract palettes from images, convert color formats, and browse named colors.",
         glyph: "eyedropper",
         providers: &["colors"],
         keys: &[],
         store: Some(StoreInfo {
-            summary: "Toma un color de la pantalla",
             category: store::DESIGN,
-            commands: &[
-                ("Elegir color", "Comando"),
-                ("Extraer colores de una imagen", "Comando"),
-                ("Organizar colores", "color"),
-                ("Colores favoritos", "Comando"),
-                ("Convertir color", "Comando"),
-                ("Nombres de colores", "Comando"),
-                ("Rueda de colores", "Comando"),
-            ],
-            keywords: "color colores picker gotero hex rgb hsl oklch lch p3 convertir nombre diseño",
+            keywords: "color colores colors picker gotero eyedropper hex rgb hsl oklch lch p3 convertir convert nombre name diseño design",
         }),
         core: false,
     },
     Tool {
         id: "svgl",
         name: "SVG Logos",
+        name_en: "SVG Logos",
         description: "Busca logos de marcas en svgl.app y copia su SVG, en versión clara u oscura.",
+        description_en: "Search brand logos on svgl.app and copy their light or dark SVG.",
         glyph: "svgl",
         providers: &["svgl"],
         keys: &[],
         store: Some(StoreInfo {
-            summary: "Logos de marcas en SVG",
             category: store::DESIGN,
-            commands: &[("SVG Logos", "svgl")],
-            keywords: "logos svg marcas iconos svgl",
+            keywords: "logos svg marcas brands iconos icons svgl",
         }),
         core: false,
     },
     Tool {
         id: "google-fonts",
         name: "Google Fonts",
+        name_en: "Google Fonts",
         description: "Explora las fuentes de Google Fonts con su vista previa y copia el código para tu página.",
+        description_en: "Browse Google Fonts with live previews and copy the embed code for your site.",
         glyph: "fonts",
         providers: &["google-fonts"],
         keys: &[],
         store: Some(StoreInfo {
-            summary: "Fuentes de Google Fonts con vista previa",
             category: store::DESIGN,
-            commands: &[("Buscar fuentes", "gf")],
-            keywords: "google fonts fuentes tipografia tipografías letras css link import web",
+            keywords: "google fonts fuentes tipografia tipografías typography letras css link import web",
         }),
         core: false,
     },
     Tool {
         id: "spotify",
         name: "Spotify",
+        name_en: "Spotify",
         description: "Controla la reproducción y el volumen de Spotify, busca canciones y mira tu biblioteca y la letra.",
+        description_en: "Control Spotify playback and volume, search songs, browse your library, and view lyrics.",
         glyph: "music",
         providers: &["spotify"],
         keys: &[],
         store: Some(StoreInfo {
-            summary: "Lo que suena y sus controles",
             category: store::MEDIA,
-            commands: &[
-                ("Ahora suena", "sp"),
-                ("Canción actual", "Comando"),
-                ("Solo reproducir", "Comando"),
-                ("Empezar DJ", "Comando"),
-                ("Buscar", "Comando"),
-                ("Tu biblioteca", "Comando"),
-                ("Cola de reproducción", "Comando"),
-                ("Elegir dispositivo", "Comando"),
-                ("Letra", "Comando"),
-                ("Agregar a una playlist", "Comando"),
-                ("Quitar de una playlist", "Comando"),
-                ("Poner volumen…", "Comando"),
-            ],
-            keywords: "spotify musica canciones reproductor player",
+            keywords: "spotify musica music canciones songs reproductor player lyrics",
         }),
         core: false,
     },
     Tool {
         id: "notes",
         name: "Notas",
+        name_en: "Notes",
         description: "Toma notas rápidas en una ventana flotante, con formato, listas, tareas e imágenes.",
+        description_en: "Take quick notes in a floating window with formatting, lists, tasks, and images.",
         glyph: "note",
         providers: &[],
         keys: &["vermar:notes", "vermar:notes-new", "vermar:notes-search"],
@@ -393,7 +397,7 @@ pub fn most_used(app: &App) -> Vec<(&'static Quick, &'static str)> {
             && (q.open.is_empty() || engine.available(q.open))
             && let Some(tool) = TOOLS.iter().find(|t| t.id == q.id)
         {
-            out.push((q, tool.name));
+            out.push((q, tool.title()));
         }
     }
     out
@@ -422,7 +426,7 @@ pub fn tool_name_of(provider: &str, key: &str) -> Option<&'static str> {
     // Comandos propios de una herramienta (p. ej. los de Notas, que vienen
     // del proveedor de Vermar).
     if let Some(tool) = TOOLS.iter().find(|t| t.keys.contains(&key)) {
-        return Some(tool.name);
+        return Some(tool.title());
     }
     if provider == "vermar" || provider == "store" {
         return Some("Vermar");
@@ -430,7 +434,7 @@ pub fn tool_name_of(provider: &str, key: &str) -> Option<&'static str> {
     TOOLS
         .iter()
         .find(|t| t.providers.contains(&provider))
-        .map(|t| t.name)
+        .map(Tool::title)
 }
 
 /// ¿Está prendida (o instalada, si es de la Tienda)? Las que son parte de
@@ -506,7 +510,6 @@ mod tests {
                     tool.id
                 );
                 assert!(info.category < store::CATEGORIES.len());
-                assert!(!info.commands.is_empty(), "{} sin comandos", tool.id);
             }
         }
     }

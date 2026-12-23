@@ -219,17 +219,29 @@ pub fn begin_connect(
 ) -> Result<String, String> {
     let client_id = client_id.trim().to_string();
     if client_id.len() < 16 || !client_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err("Escribe un Client ID válido de Spotify Developer".into());
+        return Err(vermar_core::t(
+            "Escribe un Client ID válido de Spotify Developer",
+            "Enter a valid Spotify Developer Client ID",
+        )
+        .into());
     }
     if CONNECTING.swap(true, Ordering::AcqRel) {
-        return Err("Ya hay una conexión en curso — revisa tu navegador".into());
+        return Err(vermar_core::t(
+            "Ya hay una conexión en curso — revisa tu navegador",
+            "A connection is already in progress — check your browser",
+        )
+        .into());
     }
 
     let listener = match TcpListener::bind(("127.0.0.1", CALLBACK_PORT)) {
         Ok(l) => l,
         Err(e) => {
             CONNECTING.store(false, Ordering::Release);
-            return Err(format!("Puerto {CALLBACK_PORT} ocupado: {e}"));
+            return Err(if vermar_core::i18n::is_en() {
+                format!("Port {CALLBACK_PORT} is busy: {e}")
+            } else {
+                format!("Puerto {CALLBACK_PORT} ocupado: {e}")
+            });
         }
     };
     let _ = listener.set_nonblocking(true);
@@ -256,7 +268,11 @@ pub fn begin_connect(
         });
     if let Err(e) = spawned {
         CONNECTING.store(false, Ordering::Release);
-        return Err(format!("No se pudo iniciar la espera de autorización: {e}"));
+        return Err(if vermar_core::i18n::is_en() {
+            format!("Couldn't start authorization listener: {e}")
+        } else {
+            format!("No se pudo iniciar la espera de autorización: {e}")
+        });
     }
 
     Ok(auth_url)
@@ -277,7 +293,12 @@ fn wait_and_exchange(
                     continue;
                 };
                 if !path.starts_with("/callback") {
-                    send_html(&mut stream, 404, "No encontrado", "Vuelve a Vermar.");
+                    send_html(
+                        &mut stream,
+                        404,
+                        vermar_core::t("No encontrado", "Not Found"),
+                        vermar_core::t("Vuelve a Vermar.", "Return to Vermar."),
+                    );
                     continue;
                 }
                 let params = parse_query(path.split_once('?').map(|(_, q)| q).unwrap_or(""));
@@ -285,28 +306,49 @@ fn wait_and_exchange(
                     send_html(
                         &mut stream,
                         200,
-                        "Autorización cancelada",
-                        "No se conectó Spotify. Puedes cerrar esta pestaña.",
+                        vermar_core::t("Autorización cancelada", "Authorization Canceled"),
+                        vermar_core::t(
+                            "No se conectó Spotify. Puedes cerrar esta pestaña.",
+                            "Spotify wasn't connected. You can close this tab.",
+                        ),
                     );
-                    return Err(format!("Spotify rechazó la autorización ({err})"));
+                    return Err(if vermar_core::i18n::is_en() {
+                        format!("Spotify denied authorization ({err})")
+                    } else {
+                        format!("Spotify rechazó la autorización ({err})")
+                    });
                 }
                 let Some(code) = params.get("code") else {
                     send_html(
                         &mut stream,
                         400,
-                        "Falta el código",
-                        "Respuesta incompleta de Spotify. Inténtalo de nuevo desde Vermar.",
+                        vermar_core::t("Falta el código", "Missing Code"),
+                        vermar_core::t(
+                            "Respuesta incompleta de Spotify. Inténtalo de nuevo desde Vermar.",
+                            "Incomplete response from Spotify. Please try again from Vermar.",
+                        ),
                     );
-                    return Err("Spotify no devolvió el código de autorización".into());
+                    return Err(vermar_core::t(
+                        "Spotify no devolvió el código de autorización",
+                        "Spotify didn't return an authorization code",
+                    )
+                    .into());
                 };
                 if params.get("state").map(String::as_str) != Some(expected_state) {
                     send_html(
                         &mut stream,
                         400,
-                        "Estado inválido",
-                        "La solicitud no coincide. Inténtalo de nuevo desde Vermar.",
+                        vermar_core::t("Estado inválido", "Invalid State"),
+                        vermar_core::t(
+                            "La solicitud no coincide. Inténtalo de nuevo desde Vermar.",
+                            "The request doesn't match. Please try again from Vermar.",
+                        ),
                     );
-                    return Err("La validación de seguridad (state) no coincidió".into());
+                    return Err(vermar_core::t(
+                        "La validación de seguridad (state) no coincidió",
+                        "Security validation (state) did not match",
+                    )
+                    .into());
                 }
 
                 let agent = make_agent();
@@ -318,8 +360,14 @@ fn wait_and_exchange(
                         send_html(
                             &mut stream,
                             200,
-                            "¡Spotify conectado con Vermar!",
-                            "Ya puedes cerrar esta pestaña y volver a Vermar.",
+                            vermar_core::t(
+                                "¡Spotify conectado con Vermar!",
+                                "Spotify connected to Vermar!",
+                            ),
+                            vermar_core::t(
+                                "Ya puedes cerrar esta pestaña y volver a Vermar.",
+                                "You can close this tab and return to Vermar.",
+                            ),
                         );
                         return Ok(if tokens.account_name.is_empty() {
                             "Spotify".into()
@@ -331,8 +379,14 @@ fn wait_and_exchange(
                         send_html(
                             &mut stream,
                             500,
-                            "No se pudo completar la conexión",
-                            "Vuelve a Vermar para ver el detalle e intentarlo de nuevo.",
+                            vermar_core::t(
+                                "No se pudo completar la conexión",
+                                "Couldn't complete connection",
+                            ),
+                            vermar_core::t(
+                                "Vuelve a Vermar para ver el detalle e intentarlo de nuevo.",
+                                "Return to Vermar for details and try again.",
+                            ),
                         );
                         return Err(e);
                     }
@@ -341,10 +395,20 @@ fn wait_and_exchange(
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(120));
             }
-            Err(e) => return Err(format!("Error escuchando la respuesta de Spotify: {e}")),
+            Err(e) => {
+                return Err(if vermar_core::i18n::is_en() {
+                    format!("Error listening for Spotify response: {e}")
+                } else {
+                    format!("Error escuchando la respuesta de Spotify: {e}")
+                });
+            }
         }
     }
-    Err("Se agotó el tiempo esperando la autorización en el navegador".into())
+    Err(vermar_core::t(
+        "Se agotó el tiempo esperando la autorización en el navegador",
+        "Timed out waiting for browser authorization",
+    )
+    .into())
 }
 
 fn read_request_path(stream: &mut TcpStream) -> Option<String> {
@@ -367,8 +431,9 @@ fn send_html(stream: &mut TcpStream, status: u16, heading: &str, body: &str) {
         404 => "Not Found",
         _ => "Error",
     };
+    let lang = vermar_core::t("es", "en");
     let html = format!(
-        "<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\"><title>{heading}</title>\
+        "<!doctype html><html lang=\"{lang}\"><head><meta charset=\"utf-8\"><title>{heading}</title>\
         <style>body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#14151a;color:#eef0f6;\
         font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;}}\
         .card{{max-width:420px;padding:32px 36px;border-radius:18px;background:#1d1f27;\
@@ -418,23 +483,39 @@ fn exchange_code(
         .post("https://accounts.spotify.com/api/token")
         .header("Content-Type", "application/x-www-form-urlencoded")
         .send(form.as_bytes())
-        .map_err(|e| format!("No se pudo contactar con Spotify: {e}"))?;
+        .map_err(|e| {
+            if vermar_core::i18n::is_en() {
+                format!("Couldn't reach Spotify: {e}")
+            } else {
+                format!("No se pudo contactar con Spotify: {e}")
+            }
+        })?;
     let status = resp.status().as_u16();
-    let json: serde_json::Value = resp
-        .body_mut()
-        .read_json()
-        .map_err(|e| format!("Respuesta inválida de Spotify ({status}): {e}"))?;
+    let json: serde_json::Value = resp.body_mut().read_json().map_err(|e| {
+        if vermar_core::i18n::is_en() {
+            format!("Invalid Spotify response ({status}): {e}")
+        } else {
+            format!("Respuesta inválida de Spotify ({status}): {e}")
+        }
+    })?;
     if status != 200 {
         let msg = json
             .get("error_description")
             .or_else(|| json.get("error"))
             .and_then(|v| v.as_str())
-            .unwrap_or("error de autenticación");
-        return Err(format!("Spotify rechazó el intercambio ({status}): {msg}"));
+            .unwrap_or(vermar_core::t(
+                "error de autenticación",
+                "authentication error",
+            ));
+        return Err(if vermar_core::i18n::is_en() {
+            format!("Spotify rejected token exchange ({status}): {msg}")
+        } else {
+            format!("Spotify rechazó el intercambio ({status}): {msg}")
+        });
     }
     let access_token = json["access_token"]
         .as_str()
-        .ok_or("Falta access_token")?
+        .ok_or(vermar_core::t("Falta access_token", "Missing access_token"))?
         .to_string();
     let refresh_token = json["refresh_token"].as_str().unwrap_or("").to_string();
     let expires_in = json["expires_in"].as_u64().unwrap_or(3600);
@@ -702,7 +783,13 @@ pub(crate) fn load_tokens(path: &Path) -> Option<Tokens> {
 
 fn save_tokens(path: &Path, tokens: &Tokens) -> Result<(), String> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("No se pudo crear carpeta: {e}"))?;
+        std::fs::create_dir_all(dir).map_err(|e| {
+            if vermar_core::i18n::is_en() {
+                format!("Couldn't create folder: {e}")
+            } else {
+                format!("No se pudo crear carpeta: {e}")
+            }
+        })?;
     }
     let json = serde_json::json!({
         "client_id": tokens.client_id,
@@ -711,8 +798,13 @@ fn save_tokens(path: &Path, tokens: &Tokens) -> Result<(), String> {
         "expires_at": tokens.expires_at,
         "account_name": tokens.account_name,
     });
-    vermar_secret::write(path, &json.to_string())
-        .map_err(|e| format!("No se pudo guardar la sesión de Spotify: {e}"))
+    vermar_secret::write(path, &json.to_string()).map_err(|e| {
+        if vermar_core::i18n::is_en() {
+            format!("Couldn't save Spotify session: {e}")
+        } else {
+            format!("No se pudo guardar la sesión de Spotify: {e}")
+        }
+    })
 }
 
 fn unix_now() -> u64 {

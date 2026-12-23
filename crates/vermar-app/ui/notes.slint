@@ -5,7 +5,7 @@
 // código, separadores e imágenes). El bloque donde está el cursor muestra su
 // Markdown para editarlo; los demás se ven con formato.
 
-import { Theme, Keycap, ActionIcon, ThemedScrollbar } from "common.slint";
+import { I18n, Theme, Keycap, ActionIcon, ThemedScrollbar } from "common.slint";
 
 // Un pedazo resaltado o con color: dónde está en el texto que se edita
 // (start..end) y en el que se ve con formato (view-start..view-end).
@@ -417,7 +417,7 @@ component ColorChip inherits Rectangle {
 
 export component NotesWindow inherits Window {
     // En la barra de tareas: "Compras — Notas".
-    title: root.note-title == "" ? "Notas" : root.note-title + " — Notas";
+    title: root.note-title == "" ? (I18n.en ? "Notes" : "Notas") : root.note-title + (I18n.en ? " — Notes" : " — Notas");
     no-frame: true;
     always-on-top: root.on-top;
     // Como Raycast: se puede ensanchar, pero no angostar tanto que la barra
@@ -435,7 +435,6 @@ export component NotesWindow inherits Window {
     // --- Datos que pone Rust ---
     in property <[NoteBlock]> blocks;
     in property <string> note-title;
-    in property <string> chars;
     in property <bool> on-top: true;
     in property <bool> show-toolbar: false;
     // Tipo del bloque donde está el cursor (marca el botón en la barra de formato).
@@ -1035,7 +1034,7 @@ export component NotesWindow inherits Window {
                     }
                 }
                 Text {
-                    text: root.note-title == "" ? "Sin título" : root.note-title;
+                    text: root.note-title == "" ? (I18n.en ? "Untitled" : "Sin título") : root.note-title;
                     font-size: 13.5px;
                     font-weight: 500;
                     color: Theme.faint;
@@ -1350,13 +1349,13 @@ export component NotesWindow inherits Window {
                         x: blk.pad-left;
                         y: blk.pad-top;
                         height: blk.line-h;
-                        text: root.blocks.length == 1 && block.kind == "p" ? "Empieza a escribir…"
-                            : block.kind == "h1" ? "Título 1"
-                            : block.kind == "h2" ? "Título 2"
-                            : block.kind == "h3" ? "Título 3"
-                            : block.kind == "code" ? "Código"
-                            : block.kind == "quote" ? "Cita"
-                            : "Lista";
+                        text: root.blocks.length == 1 && block.kind == "p" ? (I18n.en ? "Start typing…" : "Empieza a escribir…")
+                            : block.kind == "h1" ? (I18n.en ? "Heading 1" : "Título 1")
+                            : block.kind == "h2" ? (I18n.en ? "Heading 2" : "Título 2")
+                            : block.kind == "h3" ? (I18n.en ? "Heading 3" : "Título 3")
+                            : block.kind == "code" ? (I18n.en ? "Code" : "Código")
+                            : block.kind == "quote" ? (I18n.en ? "Quote" : "Cita")
+                            : (I18n.en ? "List" : "Lista");
                         font-size: blk.font;
                         font-weight: block.kind == "h1" || block.kind == "h2" || block.kind == "h3" ? 700 : 400;
                         color: Theme.faint.with-alpha(0.75);
@@ -1760,7 +1759,7 @@ export component NotesWindow inherits Window {
                 spacing: 2px;
                 MenuItem {
                     glyph: "H1";
-                    label: "Título 1";
+                    label: I18n.en ? "Heading 1" : "Título 1";
                     keys: ["Ctrl", "1"];
                     tip: "1";
                     show-tip: root.keytips;
@@ -1771,7 +1770,7 @@ export component NotesWindow inherits Window {
                 }
                 MenuItem {
                     glyph: "H2";
-                    label: "Título 2";
+                    label: I18n.en ? "Heading 2" : "Título 2";
                     keys: ["Ctrl", "2"];
                     tip: "2";
                     show-tip: root.keytips;
@@ -1782,7 +1781,7 @@ export component NotesWindow inherits Window {
                 }
                 MenuItem {
                     glyph: "H3";
-                    label: "Título 3";
+                    label: I18n.en ? "Heading 3" : "Título 3";
                     keys: ["Ctrl", "3"];
                     tip: "3";
                     show-tip: root.keytips;
@@ -1793,7 +1792,7 @@ export component NotesWindow inherits Window {
                 }
                 MenuItem {
                     glyph: "¶";
-                    label: "Texto normal";
+                    label: I18n.en ? "Normal text" : "Texto normal";
                     keys: ["Ctrl", "0"];
                     tip: "N";
                     show-tip: root.keytips;
@@ -1809,7 +1808,7 @@ export component NotesWindow inherits Window {
                 MenuItem {
                     glyph: "B";
                     glyph-bold: true;
-                    label: "Negrita";
+                    label: I18n.en ? "Bold" : "Negrita";
                     keys: ["Ctrl", "B"];
                     tip: "N";
                     show-tip: root.keytips;
@@ -1820,7 +1819,7 @@ export component NotesWindow inherits Window {
                 MenuItem {
                     glyph: "I";
                     glyph-italic: true;
-                    label: "Cursiva";
+                    label: I18n.en ? "Italic" : "Cursiva";
                     keys: ["Ctrl", "I"];
                     tip: "K";
                     show-tip: root.keytips;
@@ -1831,7 +1830,7 @@ export component NotesWindow inherits Window {
                 MenuItem {
                     glyph: "U";
                     glyph-underline: true;
-                    label: "Subrayado";
+                    label: I18n.en ? "Underline" : "Subrayado";
                     keys: ["Ctrl", "U"];
                     tip: "S";
                     show-tip: root.keytips;
@@ -1842,7 +1841,7 @@ export component NotesWindow inherits Window {
                 MenuItem {
                     glyph: "S";
                     glyph-strike: true;
-                    label: "Tachado";
+                    label: I18n.en ? "Strikethrough" : "Tachado";
                     keys: ["Ctrl", "Shift", "S"];
                     tip: "T";
                     show-tip: root.keytips;
@@ -1853,7 +1852,7 @@ export component NotesWindow inherits Window {
                 MenuItem {
                     has-icon: true;
                     icon: @image-url("icons/code.svg");
-                    label: "Código";
+                    label: I18n.en ? "Code" : "Código";
                     keys: ["Ctrl", "E"];
                     tip: "C";
                     show-tip: root.keytips;
@@ -1868,7 +1867,7 @@ export component NotesWindow inherits Window {
                 MenuItem {
                     has-icon: true;
                     icon: @image-url("icons/list-number.svg");
-                    label: "Lista numerada";
+                    label: I18n.en ? "Numbered list" : "Lista numerada";
                     keys: ["Ctrl", "Shift", "7"];
                     tip: "N";
                     show-tip: root.keytips;
@@ -1880,7 +1879,7 @@ export component NotesWindow inherits Window {
                 MenuItem {
                     has-icon: true;
                     icon: @image-url("icons/list-bullet.svg");
-                    label: "Lista con viñetas";
+                    label: I18n.en ? "Bulleted list" : "Lista con viñetas";
                     keys: ["Ctrl", "Shift", "8"];
                     tip: "V";
                     show-tip: root.keytips;
@@ -1892,7 +1891,7 @@ export component NotesWindow inherits Window {
                 MenuItem {
                     has-icon: true;
                     icon: @image-url("icons/list-task.svg");
-                    label: "Lista de tareas";
+                    label: I18n.en ? "Task list" : "Lista de tareas";
                     keys: ["Ctrl", "Shift", "9"];
                     tip: "T";
                     show-tip: root.keytips;
@@ -1911,7 +1910,7 @@ export component NotesWindow inherits Window {
                     padding-left: 6px;
                     padding-right: 6px;
                     Text {
-                        text: "Color de texto";
+                        text: I18n.en ? "Text color" : "Color de texto";
                         font-size: 11px;
                         font-weight: 500;
                         color: Theme.faint;
@@ -1995,7 +1994,7 @@ export component NotesWindow inherits Window {
                     padding-left: 6px;
                     padding-right: 6px;
                     Text {
-                        text: "Resaltador";
+                        text: I18n.en ? "Highlight" : "Resaltador";
                         font-size: 11px;
                         font-weight: 500;
                         color: Theme.faint;
@@ -2116,7 +2115,7 @@ export component NotesWindow inherits Window {
                 if lang-filter.text == "": Text {
                     x: 12px;
                     vertical-alignment: center;
-                    text: "Buscar lenguaje…";
+                    text: I18n.en ? "Search language…" : "Buscar lenguaje…";
                     font-size: 13px;
                     color: Theme.faint;
                 }
@@ -2161,7 +2160,7 @@ export component NotesWindow inherits Window {
                 y: 44px;
                 height: 32px;
                 x: 14px;
-                text: "Ningún lenguaje coincide";
+                text: I18n.en ? "No matching languages" : "Ningún lenguaje coincide";
                 font-size: 13px;
                 color: Theme.faint;
                 vertical-alignment: center;
@@ -2213,7 +2212,7 @@ export component NotesWindow inherits Window {
                 if browse-filter.text == "": Text {
                     x: 16px;
                     vertical-alignment: center;
-                    text: "Buscar notas…";
+                    text: I18n.en ? "Search notes…" : "Buscar notas…";
                     font-size: 14px;
                     color: Theme.faint;
                 }
@@ -2226,7 +2225,7 @@ export component NotesWindow inherits Window {
             Text {
                 x: 18px;
                 y: 52px;
-                text: "Notas";
+                text: I18n.en ? "Notes" : "Notas";
                 font-size: 11.5px;
                 font-weight: 600;
                 color: Theme.faint;
@@ -2315,7 +2314,7 @@ export component NotesWindow inherits Window {
                 y: 76px;
                 height: 54px;
                 x: 20px;
-                text: "Ninguna nota coincide";
+                text: I18n.en ? "No matching notes" : "Ninguna nota coincide";
                 font-size: 13px;
                 color: Theme.faint;
                 vertical-alignment: center;
@@ -2386,7 +2385,7 @@ export component NotesWindow inherits Window {
                 if actions-filter.text == "": Text {
                     x: 14px;
                     vertical-alignment: center;
-                    text: "Buscar acciones…";
+                    text: I18n.en ? "Search actions…" : "Buscar acciones…";
                     font-size: 13.5px;
                     color: Theme.faint;
                 }
@@ -2470,7 +2469,7 @@ export component NotesWindow inherits Window {
                         height: 36px;
                         Text {
                             x: 10px;
-                            text: "Ninguna acción coincide";
+                            text: I18n.en ? "No matching actions" : "Ninguna acción coincide";
                             font-size: 13px;
                             color: Theme.faint;
                             vertical-alignment: center;

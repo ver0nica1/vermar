@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use vermar_core::i18n;
+
 /// Convierte una imagen DIB (cabecera BITMAPINFOHEADER + píxeles) en PNG.
 /// Acepta 24 y 32 bits por píxel, que es lo que dejan las capturas y los
 /// navegadores en el portapapeles.
@@ -89,7 +91,13 @@ fn free_name(dir: &Path, ext: &str) -> PathBuf {
 pub fn save_png(assets: &Path, png: &[u8]) -> Result<String, String> {
     std::fs::create_dir_all(assets).map_err(|e| e.to_string())?;
     let path = free_name(assets, "png");
-    std::fs::write(&path, png).map_err(|e| format!("no se pudo guardar la imagen: {e}"))?;
+    std::fs::write(&path, png).map_err(|e| {
+        if i18n::is_en() {
+            format!("could not save image: {e}")
+        } else {
+            format!("no se pudo guardar la imagen: {e}")
+        }
+    })?;
     Ok(relative(&path))
 }
 
@@ -102,7 +110,13 @@ pub fn import_file(assets: &Path, file: &Path) -> Result<String, String> {
         .unwrap_or("png")
         .to_ascii_lowercase();
     let path = free_name(assets, &ext);
-    std::fs::copy(file, &path).map_err(|e| format!("no se pudo copiar la imagen: {e}"))?;
+    std::fs::copy(file, &path).map_err(|e| {
+        if i18n::is_en() {
+            format!("could not copy image: {e}")
+        } else {
+            format!("no se pudo copiar la imagen: {e}")
+        }
+    })?;
     Ok(relative(&path))
 }
 
@@ -294,5 +308,24 @@ mod tests {
             PathBuf::from("D:/x y.png")
         );
         assert!(is_remote("https://a.b/c.png"));
+    }
+
+    #[test]
+    fn errores_de_imagen_en_ambos_idiomas() {
+        let dir =
+            std::env::temp_dir().join(format!("vermar-notes-img-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let missing = dir.join("no-existe.png");
+
+        i18n::with_lang(vermar_core::Lang::Es, || {
+            let err = import_file(&dir, &missing).unwrap_err();
+            assert!(err.starts_with("no se pudo copiar la imagen: "), "{err}");
+        });
+        i18n::with_lang(vermar_core::Lang::En, || {
+            let err = import_file(&dir, &missing).unwrap_err();
+            assert!(err.starts_with("could not copy image: "), "{err}");
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

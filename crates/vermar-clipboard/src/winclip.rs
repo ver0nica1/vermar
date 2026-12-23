@@ -41,7 +41,11 @@ fn open() -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(15));
     }
-    Err("el portapapeles está ocupado por otra aplicación".into())
+    Err(vermar_core::t(
+        "el portapapeles está ocupado por otra aplicación",
+        "the clipboard is in use by another application",
+    )
+    .into())
 }
 
 /// Copia texto al portapapeles.
@@ -71,7 +75,11 @@ fn set_data(format: u32, bytes: &[u8]) -> Result<(), String> {
             let mem = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(|e| e.to_string())?;
             let ptr = GlobalLock(mem) as *mut u8;
             if ptr.is_null() {
-                return Err("no se pudo reservar memoria".to_string());
+                return Err(vermar_core::t(
+                    "no se pudo reservar memoria",
+                    "couldn't allocate memory",
+                )
+                .to_string());
             }
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
             let _ = GlobalUnlock(mem);

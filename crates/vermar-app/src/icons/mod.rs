@@ -797,6 +797,8 @@ pub struct RowSpec {
     pub avatar_vermar: bool,
     /// Texto de ayuda de su casilla, si pide un dato («Volumen»), o vacío.
     pub argument: &'static str,
+    /// Si el argumento solo acepta porcentaje numérico (0–100).
+    pub arg_numeric: bool,
 }
 
 /// Modelo de la lista que arma cada fila al pedirla Slint. Como `ListView`
@@ -936,7 +938,6 @@ impl Model for ResultsModel {
             action: spec.action.as_str().into(),
             shortcut: spec.shortcut.as_str().into(),
             accessory: spec.accessory.as_str().into(),
-            round: spec.round,
             dim: spec.dim,
             category: spec.category.into(),
             avatar,
@@ -949,6 +950,7 @@ impl Model for ResultsModel {
             ),
             avatar_vermar: spec.avatar_vermar,
             argument: spec.argument.into(),
+            arg_numeric: spec.arg_numeric,
             icon: icon.image,
             has_icon: icon.has_image,
             glyph: icon.glyph.into(),

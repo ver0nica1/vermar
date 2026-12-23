@@ -81,14 +81,15 @@ impl Format {
 
     /// Cómo se llama en la interfaz.
     pub fn label(self) -> &'static str {
+        use vermar_core::t;
         match self {
             Format::Hex => "HEX",
-            Format::HexLower => "HEX en minúsculas",
-            Format::HexNoPrefix => "HEX sin #",
+            Format::HexLower => t("HEX en minúsculas", "HEX lowercase"),
+            Format::HexNoPrefix => t("HEX sin #", "HEX without #"),
             Format::Rgb => "RGB",
-            Format::RgbPercent => "RGB en %",
+            Format::RgbPercent => t("RGB en %", "RGB in %"),
             Format::Rgba => "RGBA",
-            Format::RgbaPercent => "RGBA en %",
+            Format::RgbaPercent => t("RGBA en %", "RGBA in %"),
             Format::Hsl => "HSL",
             Format::Hsla => "HSLA",
             Format::Hsva => "HSVA",
@@ -535,6 +536,27 @@ mod tests {
         assert_eq!(Format::Hsva.apply(c), "hsva(32, 100%, 100%, 1)");
         assert_eq!(hsl(0x1E1E2E), (240, 21, 15));
         assert_eq!(hsv(0x000000), (0, 0, 0));
+    }
+
+    #[test]
+    fn etiquetas_en_ambos_idiomas() {
+        use vermar_core::{Lang, i18n};
+        i18n::with_lang(Lang::Es, || {
+            assert_eq!(Format::Hex.label(), "HEX");
+            assert_eq!(Format::HexLower.label(), "HEX en minúsculas");
+            assert_eq!(Format::HexNoPrefix.label(), "HEX sin #");
+            assert_eq!(Format::RgbPercent.label(), "RGB en %");
+            assert_eq!(Format::RgbaPercent.label(), "RGBA en %");
+            assert_eq!(Format::P3.label(), "Display P3");
+        });
+        i18n::with_lang(Lang::En, || {
+            assert_eq!(Format::Hex.label(), "HEX");
+            assert_eq!(Format::HexLower.label(), "HEX lowercase");
+            assert_eq!(Format::HexNoPrefix.label(), "HEX without #");
+            assert_eq!(Format::RgbPercent.label(), "RGB in %");
+            assert_eq!(Format::RgbaPercent.label(), "RGBA in %");
+            assert_eq!(Format::P3.label(), "Display P3");
+        });
     }
 
     #[test]

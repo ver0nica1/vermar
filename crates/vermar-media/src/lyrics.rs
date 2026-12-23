@@ -57,7 +57,13 @@ fn fetch_exact(title: &str, artist: &str, album: &str, seconds: u64) -> Result<V
             .get(url)
             .header("User-Agent", "Vermar (launcher para Windows)")
             .call()
-            .map_err(|e| format!("No se pudo buscar la letra: {e}"))?;
+            .map_err(|e| {
+                if vermar_core::i18n::is_en() {
+                    format!("Couldn't fetch lyrics: {e}")
+                } else {
+                    format!("No se pudo buscar la letra: {e}")
+                }
+            })?;
         if resp.status().as_u16() == 404 {
             return Ok(None);
         }

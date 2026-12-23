@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use slint::{ModelRc, SharedString, VecModel};
+use vermar_core::{i18n, t};
 use vermar_translate::{AUTO, MAX_CHARS, Pick, View, app as cmd};
 
 use crate::{APP, App, CategoryRow, Toast, config, live, settings, tools, win};
@@ -103,7 +104,10 @@ pub fn form_edited(app: &App, text: &str) {
         crate::toast(
             app,
             Toast::Warning,
-            "El texto puede tener hasta 5.000 caracteres",
+            t(
+                "El texto puede tener hasta 5.000 caracteres",
+                "Text can be up to 5,000 characters",
+            ),
         );
     }
     refresh(app, View::Form, "");
@@ -121,8 +125,16 @@ fn fill_form(app: &App, text: &str) {
             String::new(),
         ),
         Some(Err(e)) => (String::new(), String::new(), e.clone()),
-        None if text.trim().is_empty() => (String::new(), String::new(), "Traducción".into()),
-        None => (String::new(), String::new(), "Traduciendo…".into()),
+        None if text.trim().is_empty() => (
+            String::new(),
+            String::new(),
+            t("Traducción", "Translation").into(),
+        ),
+        None => (
+            String::new(),
+            String::new(),
+            t("Traduciendo…", "Translating…").into(),
+        ),
     };
     app.ui.set_form_result(result.into());
     app.ui.set_form_pron(pron.into());
@@ -352,27 +364,52 @@ fn instant(app: &App, what: Instant) {
     std::thread::spawn(move || {
         std::thread::sleep(wait);
         let Some(text) = vermar_clipboard::copy_selection(win::send_ctrl_c) else {
-            return crate::hud::show("No hay texto seleccionado", Duration::from_secs(2));
+            return crate::hud::show(
+                t("No hay texto seleccionado", "No text selected"),
+                Duration::from_secs(2),
+            );
         };
         let options = control.options();
         let targets = [options.lang1.clone(), options.lang2.clone()];
         let translation = match control.translate_now(text.trim(), &options.from, &targets) {
             Ok(t) => t,
             Err(e) => {
-                return crate::hud::show(format!("No se pudo traducir: {e}"), Duration::from_secs(3));
+                let msg = if i18n::is_en() {
+                    format!("Couldn't translate: {e}")
+                } else {
+                    format!("No se pudo traducir: {e}")
+                };
+                return crate::hud::show(msg, Duration::from_secs(3));
             }
         };
         match what {
             Instant::Copy => match vermar_clipboard::set_text(&translation.text) {
-                Ok(()) => crate::hud::show("✓ Copiado al portapapeles", Duration::from_secs(2)),
-                Err(e) => crate::hud::show(format!("No se pudo copiar: {e}"), Duration::from_secs(3)),
+                Ok(()) => crate::hud::show(
+                    t("✓ Copiado al portapapeles", "✓ Copied to clipboard"),
+                    Duration::from_secs(2),
+                ),
+                Err(e) => crate::hud::show(
+                    if i18n::is_en() {
+                        format!("Couldn't copy: {e}")
+                    } else {
+                        format!("No se pudo copiar: {e}")
+                    },
+                    Duration::from_secs(3),
+                ),
             },
             Instant::Paste => match vermar_clipboard::set_text(&translation.text) {
                 Ok(()) => {
                     win::send_ctrl_v();
-                    crate::hud::show("✓ Pegado", Duration::from_secs(2));
+                    crate::hud::show(t("✓ Pegado", "✓ Pasted"), Duration::from_secs(2));
                 }
-                Err(e) => crate::hud::show(format!("No se pudo pegar: {e}"), Duration::from_secs(3)),
+                Err(e) => crate::hud::show(
+                    if i18n::is_en() {
+                        format!("Couldn't paste: {e}")
+                    } else {
+                        format!("No se pudo pegar: {e}")
+                    },
+                    Duration::from_secs(3),
+                ),
             },
             Instant::View => {
                 let time = crate::hud::reading_time(&translation.text);
@@ -387,7 +424,7 @@ fn speak(app: &App) {
     let Some((text, lang)) = app.translate.take_speech() else {
         return;
     };
-    crate::toast(app, Toast::Success, "Escuchando…");
+    crate::toast(app, Toast::Success, t("Escuchando…", "Speaking…"));
     let agent = app.translate.agent();
     std::thread::spawn(move || {
         if let Err(e) = vermar_translate::speak::speak(&agent, &text, &lang) {

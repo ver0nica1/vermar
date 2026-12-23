@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use vermar_core::{
-    Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix,
+    Action, ActionStyle, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, i18n, score,
+    strip_prefix, t,
 };
 
 use history::{Data, Entry, History};
@@ -210,21 +211,35 @@ impl ClipboardProvider {
         };
         let (title, detail) = match &entry.data {
             Data::Text { text } => (one_line(text, 90), describe_text(text)),
-            Data::Image { width, height, .. } => {
-                (format!("Imagen {width}×{height}"), "imagen".to_string())
-            }
+            Data::Image { width, height, .. } => (
+                format!("{} {width}×{height}", t("Imagen", "Image")),
+                t("imagen", "image").to_string(),
+            ),
         };
         ResultItem::new(format!("clip:{}", entry.id), title, Action::Custom(PASTE))
-            .subtitle(format!("{} · {detail}", ago(entry.at)))
+            .subtitle(format!("{} · {detail}", i18n::ago(entry.at, history::now())))
             .icon(Icon::Builtin(icon))
-            .kind("Portapapeles")
-            .primary_label("Pegar")
+            .kind(t("Portapapeles", "Clipboard"))
+            .primary_label(t("Pegar", "Paste"))
+            .primary_style(ActionStyle::new("clipboard", 0))
             .no_usage()
             // Lo más reciente arriba.
             .score(score::TOP - rank as u32)
-            .extra("Copiar", Action::Custom(COPY))
-            .extra("Borrar del historial", Action::Custom(DELETE))
-            .extra("Borrar todo el historial", Action::Custom(CLEAR))
+            .extra_styled(
+                t("Copiar", "Copy"),
+                Action::Custom(COPY),
+                ActionStyle::new("clipboard", 1),
+            )
+            .extra_styled(
+                t("Borrar del historial", "Delete from History"),
+                Action::Custom(DELETE),
+                ActionStyle::danger("trash", 3),
+            )
+            .extra_styled(
+                t("Borrar todo el historial", "Clear History"),
+                Action::Custom(CLEAR),
+                ActionStyle::danger("trash", 3),
+            )
     }
 }
 
@@ -250,13 +265,15 @@ impl Provider for ClipboardProvider {
         let Some(filter) = strip_prefix(query.raw, PREFIX) else {
             // Fuera del modo historial solo ofrecemos el comando para entrar.
             if !query.text.is_empty()
-                && let Some(s) = query
-                    .fuzzy
-                    .best_score(["Historial del portapapeles", "clipboard history copiado"])
+                && let Some(s) = query.fuzzy.best_score([
+                    "Historial del portapapeles",
+                    "Clipboard History",
+                    "clipboard history copiado copied paste pegar",
+                ])
             {
                 out.push(
                     open_item()
-                        .subtitle("Lo que has copiado")
+                        .subtitle(t("Lo que has copiado", "Everything you've copied"))
                         .score(score::FUZZY_BASE + s),
                 );
             }
@@ -268,12 +285,15 @@ impl Provider for ClipboardProvider {
             out.push(
                 ResultItem::new(
                     "clipboard:empty",
-                    "El historial está vacío",
+                    t("El historial está vacío", "Clipboard history is empty"),
                     Action::Custom(NOTHING),
                 )
-                .subtitle("Copia algo con Ctrl+C y aparecerá aquí")
+                .subtitle(t(
+                    "Copia algo con Ctrl+C y aparecerá aquí",
+                    "Copy something with Ctrl+C and it will appear here",
+                ))
                 .icon(Icon::Builtin("info"))
-                .kind("Portapapeles")
+                .kind(t("Portapapeles", "Clipboard"))
                 .no_usage()
                 .score(score::TOP),
             );
@@ -294,12 +314,13 @@ impl Provider for ClipboardProvider {
 
     fn commands(&mut self, out: &mut Vec<ResultItem>) {
         if self.enabled() {
-            out.push(open_item().subtitle("Portapapeles"));
+            out.push(open_item().subtitle(t("Portapapeles", "Clipboard")));
         }
     }
 
     fn resolve(&mut self, key: &str) -> Option<ResultItem> {
-        (key == "clipboard:open" && self.enabled()).then(|| open_item().subtitle("Portapapeles"))
+        (key == "clipboard:open" && self.enabled())
+            .then(|| open_item().subtitle(t("Portapapeles", "Clipboard")))
     }
 
     fn run_custom(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {
@@ -314,7 +335,9 @@ impl Provider for ClipboardProvider {
                 // portapapeles: el hilo monitor lo necesitará al enterarse.
                 let (data, image) = {
                     let history = lock(&self.history);
-                    let entry = history.get(entry_id).ok_or("ya no está en el historial")?;
+                    let entry = history
+                        .get(entry_id)
+                        .ok_or(t("ya no está en el historial", "no longer in history"))?;
                     let image = match entry.data {
                         Data::Image { .. } => history.image_bytes(entry_id),
                         Data::Text { .. } => None,
@@ -323,9 +346,10 @@ impl Provider for ClipboardProvider {
                 };
                 match data {
                     Data::Text { text } => winclip::set_text(&text)?,
-                    Data::Image { .. } => {
-                        winclip::set_image(&image.ok_or("no se encontró el archivo de la imagen")?)?
-                    }
+                    Data::Image { .. } => winclip::set_image(&image.ok_or(t(
+                        "no se encontró el archivo de la imagen",
+                        "image file not found",
+                    ))?)?,
                 }
                 Ok(if id == PASTE {
                     Outcome::Paste
@@ -348,7 +372,11 @@ impl Provider for ClipboardProvider {
                 } else {
                     self.clear_requested = Some(Instant::now());
                     Ok(Outcome::Warn(
-                        "Elige «Borrar todo el historial» otra vez para confirmar".into(),
+                        t(
+                            "Elige «Borrar todo el historial» otra vez para confirmar",
+                            "Choose \"Clear History\" again to confirm",
+                        )
+                        .into(),
                     ))
                 }
             }
@@ -361,12 +389,14 @@ impl Provider for ClipboardProvider {
 fn open_item() -> ResultItem {
     ResultItem::new(
         "clipboard:open",
-        "Historial del portapapeles",
+        t("Historial del portapapeles", "Clipboard History"),
         Action::Custom(OPEN),
     )
+    .alt_title(t("Clipboard History", "Historial del portapapeles"))
     .icon(Icon::Builtin("clipboard"))
-    .kind("Comando")
-    .primary_label("Abrir")
+    .command()
+    .primary_label(t("Abrir", "Open"))
+    .primary_icon("app")
 }
 
 /// Primer renglón con texto, con los espacios compactados y recortado a `max` caracteres.
@@ -392,10 +422,20 @@ fn head(text: &str, n: usize) -> &str {
 fn describe_text(text: &str) -> String {
     let lines = text.trim_end().lines().count();
     if lines > 1 {
-        format!("{lines} líneas")
+        if i18n::is_en() {
+            format!("{lines} lines")
+        } else {
+            format!("{lines} líneas")
+        }
     } else {
         let chars = text.chars().count();
-        if chars == 1 {
+        if i18n::is_en() {
+            if chars == 1 {
+                "1 character".into()
+            } else {
+                format!("{chars} characters")
+            }
+        } else if chars == 1 {
             "1 carácter".into()
         } else {
             format!("{chars} caracteres")
@@ -403,27 +443,83 @@ fn describe_text(text: &str) -> String {
     }
 }
 
-/// "hace 5 min", "hace 2 h", "hace 3 días"...
-fn ago(at: u64) -> String {
-    let secs = history::now().saturating_sub(at);
-    match secs {
-        0..60 => "hace un momento".into(),
-        60..3600 => format!("hace {} min", secs / 60),
-        3600..86400 => format!("hace {} h", secs / 3600),
-        86400..172800 => "ayer".into(),
-        _ => format!("hace {} días", secs / 86400),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vermar_core::Lang;
 
     #[test]
     fn titulo_de_una_linea() {
         assert_eq!(one_line("\n  hola   mundo \notra", 90), "hola mundo");
         assert_eq!(one_line("abcdef", 4), "abc…");
-        assert_eq!(describe_text("a\nb\n"), "2 líneas");
         assert_eq!(head("canción", 5), "canci");
+        i18n::with_lang(Lang::Es, || {
+            assert_eq!(describe_text("a\nb\n"), "2 líneas");
+            assert_eq!(describe_text("a"), "1 carácter");
+            assert_eq!(describe_text("hola"), "4 caracteres");
+        });
+        i18n::with_lang(Lang::En, || {
+            assert_eq!(describe_text("a\nb\n"), "2 lines");
+            assert_eq!(describe_text("a"), "1 character");
+            assert_eq!(describe_text("hola"), "4 characters");
+        });
+    }
+
+    #[test]
+    fn items_y_estilos_en_ingles() {
+        let text_entry = Entry {
+            id: 7,
+            at: history::now(),
+            data: Data::Text {
+                text: "hello\nworld".into(),
+            },
+        };
+        let img_entry = Entry {
+            id: 8,
+            at: history::now(),
+            data: Data::Image {
+                width: 800,
+                height: 600,
+                hash: 1,
+            },
+        };
+
+        i18n::with_lang(Lang::En, || {
+            let cmd = open_item();
+            assert_eq!(cmd.title, "Clipboard History");
+            assert_eq!(cmd.alt_title.as_deref(), Some("Historial del portapapeles"));
+            assert!(cmd.is_command);
+            assert_eq!(cmd.kind, "Command");
+            assert_eq!(cmd.primary_label, Some("Open"));
+            assert_eq!(cmd.primary_style, ActionStyle::icon("app"));
+
+            let item = ClipboardProvider::entry_item(&text_entry, 0);
+            assert_eq!(item.title, "hello");
+            assert!(item.subtitle.contains("just now"));
+            assert!(item.subtitle.ends_with("2 lines"));
+            assert_eq!(item.kind, "Clipboard");
+            assert_eq!(item.primary_label, Some("Paste"));
+            assert_eq!(item.primary_style, ActionStyle::new("clipboard", 0));
+            assert_eq!(item.extra_actions.len(), 3);
+            assert_eq!(item.extra_actions[0].label, "Copy");
+            assert_eq!(
+                item.extra_actions[0].style,
+                ActionStyle::new("clipboard", 1)
+            );
+            assert_eq!(item.extra_actions[1].label, "Delete from History");
+            assert_eq!(
+                item.extra_actions[1].style,
+                ActionStyle::danger("trash", 3)
+            );
+            assert_eq!(item.extra_actions[2].label, "Clear History");
+            assert_eq!(
+                item.extra_actions[2].style,
+                ActionStyle::danger("trash", 3)
+            );
+
+            let img = ClipboardProvider::entry_item(&img_entry, 1);
+            assert_eq!(img.title, "Image 800×600");
+            assert!(img.subtitle.ends_with("image"));
+        });
     }
 }

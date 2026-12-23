@@ -20,11 +20,13 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 use vermar_core::{
-    Action, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, score, strip_prefix,
+    Action, ActionStyle, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, i18n, score,
+    strip_prefix, t,
 };
 
 pub const PREFIX: &str = "code";
 const LONG_PREFIX: &str = "proyectos";
+const EN_PREFIX: &str = "projects";
 /// La lista se vuelve a leer como mucho cada este tiempo.
 const FRESH_FOR: Duration = Duration::from_secs(10);
 /// En la búsqueda normal: cuántos proyectos como máximo y desde cuántas letras.
@@ -398,8 +400,9 @@ impl EditorsProvider {
             Action::Custom(OPEN_WITH + main.map_or(0, |e| e.id as u32)),
         )
         .subtitle(display_parent(&p.path, self.home.as_deref()))
-        .kind(main.map_or("Proyecto", |e| e.name))
-        .primary_label("Abrir")
+        .kind(main.map_or_else(|| t("Proyecto", "Project"), |e| e.name))
+        .primary_label(t("Abrir", "Open"))
+        .primary_icon("code")
         .icon(match main {
             Some(e) => Icon::File {
                 path: e.exe.to_string_lossy().into_owned(),
@@ -420,13 +423,27 @@ impl EditorsProvider {
             }
         }
         for e in others {
-            item = item.extra(
-                format!("Abrir en {}", e.name),
+            let label = if i18n::is_en() {
+                format!("Open in {}", e.name)
+            } else {
+                format!("Abrir en {}", e.name)
+            };
+            item = item.extra_styled(
+                label,
                 Action::Custom(OPEN_WITH + e.id as u32),
+                ActionStyle::new("app", 1),
             );
         }
-        item.extra("Abrir en el Explorador", Action::Open(p.path.clone()))
-            .extra("Copiar ruta", Action::Copy(p.path.clone()))
+        item.extra_styled(
+            t("Abrir en el Explorador", "Show in Explorer"),
+            Action::Open(p.path.clone()),
+            ActionStyle::new("folder", 2),
+        )
+        .extra_styled(
+            t("Copiar ruta", "Copy Path"),
+            Action::Copy(p.path.clone()),
+            ActionStyle::new("clipboard", 1),
+        )
     }
 
     fn find(&mut self, key: &str) -> Option<Project> {
@@ -442,7 +459,7 @@ impl EditorsProvider {
         ResultItem::new("projects:info", title, Action::Custom(NOTHING))
             .subtitle(subtitle)
             .icon(Icon::Builtin("info"))
-            .kind("Proyectos")
+            .kind(t("Proyectos", "Projects"))
             .no_usage()
             .score(score::TOP)
     }
@@ -451,16 +468,20 @@ impl EditorsProvider {
 fn open_item() -> ResultItem {
     ResultItem::new(
         "projects:open",
-        "Proyectos recientes",
+        t("Proyectos recientes", "Recent Projects"),
         Action::Custom(OPEN_MODE),
     )
+    .alt_title(t("Recent Projects", "Proyectos recientes"))
     .icon(Icon::Builtin("code"))
-    .kind("Comando")
-    .primary_label("Abrir")
+    .command()
+    .primary_label(t("Abrir", "Open"))
+    .primary_icon("code")
 }
 
 fn filter_of(raw: &str) -> Option<&str> {
-    strip_prefix(raw, LONG_PREFIX).or_else(|| strip_prefix(raw, PREFIX))
+    strip_prefix(raw, LONG_PREFIX)
+        .or_else(|| strip_prefix(raw, EN_PREFIX))
+        .or_else(|| strip_prefix(raw, PREFIX))
 }
 
 impl Provider for EditorsProvider {
@@ -484,11 +505,15 @@ impl Provider for EditorsProvider {
             }
             if let Some(s) = query.fuzzy.best_score([
                 "Proyectos recientes",
-                "vscode visual studio code editor cursor antigravity",
+                "Recent Projects",
+                "recent projects vscode visual studio code editor cursor antigravity",
             ]) {
                 out.push(
                     open_item()
-                        .subtitle("Abre tus proyectos recientes")
+                        .subtitle(t(
+                            "Abre tus proyectos recientes",
+                            "Open your recent projects",
+                        ))
                         .score(score::FUZZY_BASE + s),
                 );
             }
@@ -510,15 +535,21 @@ impl Provider for EditorsProvider {
         self.refresh();
         if self.scanned.is_none() {
             out.push(Self::info(
-                "Leyendo tus proyectos…",
-                "Vuelve a escribir en unos segundos",
+                t("Leyendo tus proyectos…", "Loading your projects…"),
+                t(
+                    "Vuelve a escribir en unos segundos",
+                    "Try typing again in a few seconds",
+                ),
             ));
             return;
         }
         if self.projects.is_empty() {
             out.push(Self::info(
-                "No hay proyectos recientes",
-                "Abre una carpeta en VS Code (o Antigravity, Cursor…) y aparecerá aquí",
+                t("No hay proyectos recientes", "No recent projects"),
+                t(
+                    "Abre una carpeta en VS Code (o Antigravity, Cursor…) y aparecerá aquí",
+                    "Open a folder in VS Code (or Antigravity, Cursor…) and it will appear here",
+                ),
             ));
             return;
         }
@@ -543,7 +574,7 @@ impl Provider for EditorsProvider {
     fn commands(&mut self, out: &mut Vec<ResultItem>) {
         self.receive();
         if !self.editors_ready || !self.editors.is_empty() {
-            out.push(open_item().subtitle("Editores"));
+            out.push(open_item().subtitle(t("Editores", "Editors")));
         }
     }
 
@@ -552,7 +583,7 @@ impl Provider for EditorsProvider {
         self.receive();
         if key == "projects:open" {
             return (!self.editors_ready || !self.editors.is_empty())
-                .then(|| open_item().subtitle("Editores"));
+                .then(|| open_item().subtitle(t("Editores", "Editors")));
         }
         let project = self.find(key)?;
         Some(self.item(&project))
@@ -564,17 +595,34 @@ impl Provider for EditorsProvider {
             NOTHING => return Ok(Outcome::Message(String::new())),
             _ => {}
         }
-        let editor_id = id.checked_sub(OPEN_WITH).ok_or("acción desconocida")? as usize;
-        let project = self
-            .find(&item.key)
-            .ok_or_else(|| format!("«{}» ya no existe", item.title))?;
-        let editor = self
-            .editor(editor_id)
-            .ok_or("ese editor ya no está instalado")?;
+        let editor_id = id
+            .checked_sub(OPEN_WITH)
+            .ok_or_else(|| t("acción desconocida", "unknown action").to_string())?
+            as usize;
+        let project = self.find(&item.key).ok_or_else(|| {
+            if i18n::is_en() {
+                format!("\"{}\" no longer exists", item.title)
+            } else {
+                format!("«{}» ya no existe", item.title)
+            }
+        })?;
+        let editor = self.editor(editor_id).ok_or_else(|| {
+            t(
+                "ese editor ya no está instalado",
+                "that editor is no longer installed",
+            )
+            .to_string()
+        })?;
         std::process::Command::new(&editor.exe)
             .arg(&project.path)
             .spawn()
-            .map_err(|e| format!("no se pudo abrir {}: {e}", editor.name))?;
+            .map_err(|e| {
+                if i18n::is_en() {
+                    format!("could not open {}: {e}", editor.name)
+                } else {
+                    format!("no se pudo abrir {}: {e}", editor.name)
+                }
+            })?;
         // La próxima vez, este editor es el más reciente para el proyecto.
         self.stale = true;
         Ok(Outcome::Hide)
@@ -715,7 +763,105 @@ mod tests {
         };
         assert!(p.claims("code vermar"));
         assert!(p.claims("proyectos "));
+        assert!(p.claims("projects "));
+        assert!(p.claims("projects vermar"));
         assert!(!p.claims("code"));
         assert!(!p.claims("codex"));
+    }
+
+    #[test]
+    fn localizacion_y_estilos_de_proyectos() {
+        let make_provider = || EditorsProvider {
+            editors: vec![
+                Editor {
+                    id: 0,
+                    name: "VS Code",
+                    exe: PathBuf::from("code.exe"),
+                    storage: PathBuf::new(),
+                },
+                Editor {
+                    id: 2,
+                    name: "Cursor",
+                    exe: PathBuf::from("cursor.exe"),
+                    storage: PathBuf::new(),
+                },
+            ],
+            editors_ready: true,
+            projects: vec![Project {
+                path: r"D:\Projects\vermar".into(),
+                name: "vermar".into(),
+                editors: vec![(0, SystemTime::UNIX_EPOCH)],
+            }],
+            scanned: Some(Instant::now()),
+            stale: false,
+            pending: None,
+            home: None,
+            fuzzy: Fuzzy::new(),
+        };
+
+        i18n::with_lang(vermar_core::Lang::Es, || {
+            let mut p = make_provider();
+            let mut cmds = Vec::new();
+            p.commands(&mut cmds);
+            assert_eq!(cmds[0].title, "Proyectos recientes");
+            assert_eq!(cmds[0].alt_title.as_deref(), Some("Recent Projects"));
+            assert_eq!(cmds[0].kind, "Comando");
+            assert!(cmds[0].is_command);
+            assert_eq!(cmds[0].subtitle, "Editores");
+            assert_eq!(cmds[0].primary_style, ActionStyle::icon("code"));
+
+            let item = p.item(&p.projects[0]);
+            assert_eq!(item.primary_label, Some("Abrir"));
+            assert_eq!(item.primary_style, ActionStyle::icon("code"));
+            assert_eq!(item.extra_actions[0].label, "Abrir en Cursor");
+            assert_eq!(item.extra_actions[0].style, ActionStyle::new("app", 1));
+            assert_eq!(item.extra_actions[1].label, "Abrir en el Explorador");
+            assert_eq!(item.extra_actions[1].style, ActionStyle::new("folder", 2));
+            assert_eq!(item.extra_actions[2].label, "Copiar ruta");
+            assert_eq!(item.extra_actions[2].style, ActionStyle::new("clipboard", 1));
+        });
+
+        i18n::with_lang(vermar_core::Lang::En, || {
+            let mut p = make_provider();
+            let mut fuzzy = Fuzzy::new();
+            fuzzy.set_query("recent projects");
+            let mut out = Vec::new();
+            p.query(
+                &mut Query {
+                    text: "recent projects",
+                    raw: "recent projects",
+                    fuzzy: &mut fuzzy,
+                },
+                &mut out,
+            );
+            assert_eq!(out[0].title, "Recent Projects");
+            assert_eq!(out[0].alt_title.as_deref(), Some("Proyectos recientes"));
+            assert_eq!(out[0].kind, "Command");
+            assert!(out[0].is_command);
+            assert_eq!(out[0].primary_label, Some("Open"));
+
+            let item = p.item(&p.projects[0]);
+            assert_eq!(item.primary_label, Some("Open"));
+            assert_eq!(item.extra_actions[0].label, "Open in Cursor");
+            assert_eq!(item.extra_actions[1].label, "Show in Explorer");
+            assert_eq!(item.extra_actions[2].label, "Copy Path");
+
+            p.projects.clear();
+            let mut empty = Vec::new();
+            fuzzy.set_query("projects ");
+            p.query(
+                &mut Query {
+                    text: "projects",
+                    raw: "projects ",
+                    fuzzy: &mut fuzzy,
+                },
+                &mut empty,
+            );
+            assert_eq!(empty[0].title, "No recent projects");
+            assert_eq!(empty[0].kind, "Projects");
+
+            let err = p.run_custom(&item, OPEN_WITH + 99).unwrap_err();
+            assert_eq!(err, "\"vermar\" no longer exists");
+        });
     }
 }

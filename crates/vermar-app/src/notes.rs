@@ -204,6 +204,21 @@ pub fn set_dark(dark: bool) {
     }
 }
 
+/// Actualiza el idioma en la ventana de notas si está abierta.
+pub fn set_lang() {
+    if let Some(ed) = editor() {
+        crate::i18n::apply!(ed.window);
+        if ed.window.get_browse_open() {
+            let f = ed.browse_filter.borrow().clone();
+            ed.filter_browse(&f);
+        }
+        if ed.window.get_actions_open() {
+            let f = ed.actions_filter.borrow().clone();
+            ed.filter_actions(&f);
+        }
+    }
+}
+
 /// El comando «Notas»: abre la ventana o, si ya está al frente, la cierra.
 pub fn toggle() {
     if let (Some(h), Some(fg)) = (hwnd(), win::foreground_window())
@@ -263,6 +278,7 @@ pub fn open(mode: Mode) {
     if let Some(app) = APP.with(|a| a.borrow().clone()) {
         theme::set_colors!(window, app.colors.get());
     }
+    crate::i18n::apply!(window);
     let model = Rc::new(VecModel::default());
     window.set_blocks(ModelRc::from(model.clone()));
     let ed = Rc::new(Editor {
@@ -668,7 +684,13 @@ fn mark_spans(b: &Block, dark: bool) -> (SharedString, Vec<MarkSpan>, Vec<MarkSp
 }
 
 fn chars_label(n: usize) -> String {
-    if n == 1 {
+    if vermar_core::i18n::is_en() {
+        if n == 1 {
+            "1 character".into()
+        } else {
+            format!("{n} characters")
+        }
+    } else if n == 1 {
         "1 carácter".into()
     } else {
         format!("{n} caracteres")
@@ -756,9 +778,9 @@ impl Editor {
                         self.start_polling();
                     }
                     let note = if failed {
-                        "No se pudo bajar la imagen"
+                        vermar_core::t("No se pudo bajar la imagen", "Couldn't download image")
                     } else {
-                        "Bajando la imagen…"
+                        vermar_core::t("Bajando la imagen…", "Downloading image…")
                     };
                     return (slint::Image::default(), false, note.into());
                 }
@@ -783,7 +805,7 @@ impl Editor {
             None => (
                 slint::Image::default(),
                 false,
-                "No se encontró la imagen".into(),
+                vermar_core::t("No se encontró la imagen", "Image not found").into(),
             ),
         }
     }
@@ -921,8 +943,6 @@ impl Editor {
         {
             let blocks = self.blocks.borrow();
             self.window.set_note_title(blocks::title(&blocks).into());
-            self.window
-                .set_chars(chars_label(blocks::char_count(&blocks)).into());
         }
         self.dirty.set(true);
         self.save_timer.start(
@@ -1831,7 +1851,10 @@ impl Editor {
                 Some(url) => {
                     let _ = actions::open(&url);
                 }
-                None => self.toast("No hay ningún enlace en esta línea"),
+                None => self.toast(vermar_core::t(
+                    "No hay ningún enlace en esta línea",
+                    "No link on this line",
+                )),
             },
             "image" => {
                 // El diálogo de Windows tiene su propio bucle de mensajes: mejor
@@ -1851,15 +1874,6 @@ impl Editor {
                         Err(e) => ed.toast(&e),
                     }
                 });
-            }
-            "heading" => {
-                let next = match b.kind {
-                    Kind::Heading1 => Kind::Heading2,
-                    Kind::Heading2 => Kind::Heading3,
-                    Kind::Heading3 => Kind::Paragraph,
-                    _ => Kind::Heading1,
-                };
-                self.set_kind(i, next, a, c);
             }
             "h1" | "h2" | "h3" | "p" | "bullet" | "number" | "task" | "quote" | "codeblock" => {
                 let target = match kind {
@@ -2001,9 +2015,9 @@ impl Editor {
         drop(blocks);
         match vermar_clipboard::set_text(&text) {
             Ok(()) => self.toast(if plain {
-                "Copiada como texto"
+                vermar_core::t("Copiada como texto", "Copied as plain text")
             } else {
-                "Nota copiada"
+                vermar_core::t("Nota copiada", "Note copied")
             }),
             Err(e) => self.toast(&e),
         }
@@ -2031,7 +2045,7 @@ impl Editor {
             return;
         };
         match vermar_clipboard::set_text(&code) {
-            Ok(()) => self.toast("Código copiado"),
+            Ok(()) => self.toast(vermar_core::t("Código copiado", "Code copied")),
             Err(e) => self.toast(&e),
         }
     }
@@ -2085,16 +2099,21 @@ impl Editor {
             .iter()
             .map(|n| NoteRow {
                 title: if n.title.is_empty() {
-                    "Sin título".into()
+                    vermar_core::t("Sin título", "Untitled").into()
                 } else {
                     n.title.as_str().into()
                 },
                 // Como en Raycast: "Actual · 0 caracteres" o "Abierta hace 4 h · …".
                 subtitle: if n.id == current {
-                    format!("Actual · {}", chars_label(n.chars))
+                    format!(
+                        "{} · {}",
+                        vermar_core::t("Actual", "Current"),
+                        chars_label(n.chars)
+                    )
                 } else {
                     format!(
-                        "Abierta {} · {}",
+                        "{} {} · {}",
+                        vermar_core::t("Abierta", "Opened"),
                         vermar_notes::ago(n.opened, now),
                         chars_label(n.chars)
                     )
@@ -2149,12 +2168,16 @@ impl Editor {
         let confirmed = self.pending_delete.borrow().as_deref() == Some(note.id.as_str());
         if !confirmed {
             let title = if note.title.is_empty() {
-                "Sin título"
+                vermar_core::t("Sin título", "Untitled")
             } else {
                 &note.title
             };
-            self.window
-                .set_browse_hint(format!("Ctrl+Shift+D otra vez para borrar «{title}»").into());
+            let hint = if vermar_core::i18n::is_en() {
+                format!("Press Ctrl+Shift+D again to delete “{title}”")
+            } else {
+                format!("Ctrl+Shift+D otra vez para borrar «{title}»")
+            };
+            self.window.set_browse_hint(hint.into());
             *self.pending_delete.borrow_mut() = Some(note.id);
             return;
         }
@@ -2163,8 +2186,13 @@ impl Editor {
         let count = self.shown_notes.borrow().len() as i32;
         self.window
             .set_browse_selected(j.min(count.max(1) as usize - 1) as i32);
-        self.window
-            .set_browse_hint("Nota borrada (está en la papelera)".into());
+        self.window.set_browse_hint(
+            vermar_core::t(
+                "Nota borrada (está en la papelera)",
+                "Note deleted (moved to trash)",
+            )
+            .into(),
+        );
     }
 
     /// Borra una nota (a la papelera). Si era la abierta, abre otra.
@@ -2199,13 +2227,14 @@ impl Editor {
             .borrow()
             .get(active)
             .is_some_and(|b| link_at(&b.text, 0).is_some());
+        use vermar_core::t;
         // (etiqueta, ícono, teclas, grupo, destructiva, acción)
         let mut list = vec![
             (
                 if pinned {
-                    "Desfijar nota"
+                    t("Desfijar nota", "Unpin Note")
                 } else {
-                    "Fijar nota"
+                    t("Fijar nota", "Pin Note")
                 }
                 .to_string(),
                 "pin",
@@ -2215,7 +2244,7 @@ impl Editor {
                 Act::Pin,
             ),
             (
-                "Buscar notas".to_string(),
+                t("Buscar notas", "Browse Notes").to_string(),
                 "notes-list",
                 vec!["Ctrl", "P"],
                 0,
@@ -2223,7 +2252,7 @@ impl Editor {
                 Act::Browse,
             ),
             (
-                "Nueva nota".to_string(),
+                t("Nueva nota", "New Note").to_string(),
                 "plus",
                 vec!["Ctrl", "N"],
                 0,
@@ -2231,7 +2260,7 @@ impl Editor {
                 Act::New,
             ),
             (
-                "Copiar nota (Markdown)".to_string(),
+                t("Copiar nota (Markdown)", "Copy Note (Markdown)").to_string(),
                 "clipboard",
                 vec!["Ctrl", "Shift", "C"],
                 1,
@@ -2239,7 +2268,7 @@ impl Editor {
                 Act::CopyMarkdown,
             ),
             (
-                "Copiar como texto".to_string(),
+                t("Copiar como texto", "Copy as Plain Text").to_string(),
                 "paragraph",
                 vec![],
                 1,
@@ -2247,7 +2276,7 @@ impl Editor {
                 Act::CopyText,
             ),
             (
-                "Duplicar nota".to_string(),
+                t("Duplicar nota", "Duplicate Note").to_string(),
                 "note",
                 vec![],
                 1,
@@ -2257,7 +2286,7 @@ impl Editor {
         ];
         if has_link {
             list.push((
-                "Abrir enlace".to_string(),
+                t("Abrir enlace", "Open Link").to_string(),
                 "link",
                 vec!["Ctrl", "↵"],
                 1,
@@ -2268,9 +2297,9 @@ impl Editor {
         list.extend([
             (
                 if prefs.toolbar {
-                    "Ocultar barra de formato"
+                    t("Ocultar barra de formato", "Hide Formatting Toolbar")
                 } else {
-                    "Mostrar barra de formato"
+                    t("Mostrar barra de formato", "Show Formatting Toolbar")
                 }
                 .to_string(),
                 "text",
@@ -2281,9 +2310,9 @@ impl Editor {
             ),
             (
                 if prefs.on_top {
-                    "Dejar de mostrar siempre encima"
+                    t("Dejar de mostrar siempre encima", "Disable Always on Top")
                 } else {
-                    "Mostrar siempre encima"
+                    t("Mostrar siempre encima", "Keep Always on Top")
                 }
                 .to_string(),
                 "app",
@@ -2295,7 +2324,7 @@ impl Editor {
         ]);
         if !prefs.auto_height {
             list.push((
-                "Ajustar el alto a la nota".to_string(),
+                t("Ajustar el alto a la nota", "Fit Height to Note").to_string(),
                 "reset",
                 vec![],
                 2,
@@ -2304,7 +2333,7 @@ impl Editor {
             ));
         }
         list.push((
-            "Abrir la carpeta de notas".to_string(),
+            t("Abrir la carpeta de notas", "Open Notes Folder").to_string(),
             "folder",
             vec![],
             2,
@@ -2313,9 +2342,13 @@ impl Editor {
         ));
         list.push((
             if self.confirm_delete.get() {
-                "Borrar nota: Enter otra vez para confirmar".to_string()
+                t(
+                    "Borrar nota: Enter otra vez para confirmar",
+                    "Delete Note: Press Enter again to confirm",
+                )
+                .to_string()
             } else {
-                "Borrar nota".to_string()
+                t("Borrar nota", "Delete Note").to_string()
             },
             "trash",
             vec![],
@@ -2332,9 +2365,9 @@ impl Editor {
         let pinned = !self.store.borrow().is_pinned(&id);
         self.store.borrow_mut().set_pinned(&id, pinned);
         self.toast(if pinned {
-            "Nota fijada"
+            vermar_core::t("Nota fijada", "Note pinned")
         } else {
-            "Nota desfijada"
+            vermar_core::t("Nota desfijada", "Note unpinned")
         });
     }
 
@@ -2407,7 +2440,7 @@ impl Editor {
                 match result {
                     Ok(new) => {
                         self.load(&new);
-                        self.toast("Nota duplicada");
+                        self.toast(vermar_core::t("Nota duplicada", "Note duplicated"));
                     }
                     Err(e) => self.toast(&e),
                 }
@@ -2418,9 +2451,9 @@ impl Editor {
                 let pinned = !self.store.borrow().is_pinned(&id);
                 self.store.borrow_mut().set_pinned(&id, pinned);
                 self.toast(if pinned {
-                    "Nota fijada"
+                    vermar_core::t("Nota fijada", "Note pinned")
                 } else {
-                    "Nota desfijada"
+                    vermar_core::t("Nota desfijada", "Note unpinned")
                 });
                 refocus(self);
             }
@@ -2461,7 +2494,10 @@ impl Editor {
                 self.confirm_delete.set(false);
                 let id = self.id.borrow().clone();
                 self.delete_note(&id);
-                self.toast("Nota borrada (está en la papelera)");
+                self.toast(vermar_core::t(
+                    "Nota borrada (está en la papelera)",
+                    "Note deleted (moved to trash)",
+                ));
             }
         }
     }
