@@ -8,7 +8,7 @@ import { Palette, ListView } from "std-widgets.slint";
 import "fonts/InterVariable.ttf";
 import { I18n, Theme, Keycap, Pill, GlyphTile, ActionIcon, ThemedScrollbar } from "common.slint";
 import { Toast } from "toast.slint";
-import { Settings } from "settings.slint";
+import { Settings, Picker } from "settings.slint";
 import { WelcomeWindow } from "welcome.slint";
 import { NotesWindow, NoteBlock, NoteRow, NoteAction } from "notes.slint";
 import { TrayMenuWindow, TrayRow } from "traymenu.slint";
@@ -16,7 +16,7 @@ import { TrayMenuWindow, TrayRow } from "traymenu.slint";
 // Las ventanas de ajustes y de notas se compilan junto con el launcher, pero
 // se crean solo cuando se abren (ver settings.rs y notes.rs). `Theme` se exporta para que Rust ponga
 // los colores del tema en las dos ventanas.
-export { Settings, WelcomeWindow, I18n, Theme, NotesWindow, NoteBlock, NoteRow, NoteAction, TrayMenuWindow, TrayRow }
+export { Settings, Picker, WelcomeWindow, I18n, Theme, NotesWindow, NoteBlock, NoteRow, NoteAction, TrayMenuWindow, TrayRow }
 
 // Un renglón de la lista. Rust lo arma cuando Slint lo pide (solo los visibles).
 export struct ResultRow {

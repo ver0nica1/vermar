@@ -18,7 +18,7 @@ impl BuiltinProvider {
     fn items(&self) -> [(ResultItem, &'static str); 6] {
         let autostart_on = autostart::cached_enabled();
         let (autostart_es, autostart_en) = if autostart_on {
-            ("Desactivar inicio con Windows", "Disable Launch at Login")
+            ("Quitar inicio con Windows", "Disable Launch at Login")
         } else {
             ("Iniciar Vermar con Windows", "Launch Vermar at Login")
         };

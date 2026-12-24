@@ -104,8 +104,8 @@ pub fn maximize_axis(work: Rect, current: Rect, gaps: Gaps, vertical: bool) -> R
     }
 }
 
-/// La misma posición relativa en otra pantalla (para "Mover a la siguiente
-/// pantalla"): lo que ocupaba la mitad izquierda de una, ocupa la mitad
+/// La misma posición relativa en otra pantalla (para "Mover a pantalla
+/// siguiente"): lo que ocupaba la mitad izquierda de una, ocupa la mitad
 /// izquierda de la otra.
 pub fn move_between(current: Rect, from: Rect, to: Rect) -> Rect {
     let fx = |v: i32| (v - from.left) as f32 / from.width().max(1) as f32;

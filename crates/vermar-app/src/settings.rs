@@ -46,6 +46,8 @@ thread_local! {
     static TICK: slint::Timer = slint::Timer::default();
     /// Palabra original del snippet que se está editando ("" = nuevo).
     static SNIPPET_ORIGINAL: RefCell<String> = const { RefCell::new(String::new()) };
+    /// Los códigos de moneda en el orden en que se ven en "Moneda base".
+    static CURRENCY_CODES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// Última escala DPI aplicada al logo e ícono de la ventana de ajustes.
     static LAST_LOGO_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     // El parpadeo al cambiar el tamaño de la interfaz.
@@ -196,6 +198,12 @@ const ENTRIES: &[(&str, &str, &str, &str)] = &[
         "general",
     ),
     (
+        "Moneda base",
+        "Base currency",
+        "moneda divisa calculadora convertir dolar peso euro cop usd currency calculator convert dollar",
+        "general",
+    ),
+    (
         "Atajo global",
         "Global hotkey",
         "atajo vermar hotkey shortcut teclas combinacion abrir alt espacio space win windows",
@@ -250,7 +258,7 @@ const ENTRIES: &[(&str, &str, &str, &str)] = &[
         "apps",
     ),
     (
-        "Reescanear aplicaciones",
+        "Actualizar aplicaciones",
         "Rescan applications",
         "reescanear actualizar apps nuevas rescan refresh scan",
         "apps",
@@ -371,12 +379,6 @@ const ENTRIES: &[(&str, &str, &str, &str)] = &[
     ),
     ("Versión", "Version", "version acerca about", "about"),
     ("Uso de memoria", "Memory usage", "ram memoria memory usage", "about"),
-    (
-        "Carpeta de configuración",
-        "Configuration folder",
-        "config toml carpeta configuration folder settings",
-        "about",
-    ),
 ];
 
 /// Cuántos comandos muestra como mucho el buscador.
@@ -679,6 +681,7 @@ pub fn hwnd() -> Option<windows::Win32::Foundation::HWND> {
 
 /// Colores del tema en la ventana (si está abierta).
 pub fn set_colors(colors: theme::Colors) {
+    let colors = theme::for_settings(colors);
     WINDOW.with(|w| {
         if let Some(window) = &*w.borrow() {
             theme::set_colors!(window, colors);
@@ -792,6 +795,9 @@ pub fn open() {
         return;
     };
     crate::i18n::apply!(window);
+    window.global::<crate::Picker>().on_filter(|options, query| {
+        ModelRc::new(VecModel::from(matching(options.iter(), &query)))
+    });
     if let Some(app) = APP.with(|a| a.borrow().clone()) {
         let model = Rc::new(ItemsModel::new(app.icons.clone()));
         window.set_apps(ModelRc::from(model.clone()));
@@ -808,7 +814,7 @@ pub fn open() {
     window.set_version(env!("CARGO_PKG_VERSION").into());
     // Los colores que se ven ahora en el launcher (el tema activo).
     if let Some(app) = APP.with(|a| a.borrow().clone()) {
-        theme::set_colors!(window, app.colors.get());
+        theme::set_colors!(window, theme::for_settings(app.colors.get()));
         window.invoke_set_dark(theme::active(&app.config.borrow()).dark);
     }
     let (_, _, init_scale) = win::placement_near_cursor(SETTINGS_WIDTH, SETTINGS_HEIGHT);
@@ -882,25 +888,24 @@ fn finish_when_ready(attempt: u32) {
     }
 }
 
-/// Las fichas del selector de temas (oscuros o claros), con el elegido marcado.
-fn theme_tiles(themes: &[theme::ThemeDef], dark: bool, current: &str) -> ModelRc<ThemeTile> {
+/// Los temas del selector (oscuros o claros) y la posición del elegido.
+fn theme_tiles(
+    themes: &[theme::ThemeDef],
+    dark: bool,
+    current: &str,
+) -> (ModelRc<ThemeTile>, i32) {
+    let themes: Vec<_> = themes.iter().filter(|t| t.dark == dark).collect();
+    let index = themes.iter().position(|t| t.id == current);
     let tiles: Vec<ThemeTile> = themes
         .iter()
-        .filter(|t| t.dark == dark)
         .map(|t| ThemeTile {
             id: t.id.as_str().into(),
             name: t.name.as_str().into(),
-            background: theme::slint_color(t.colors.background),
-            background_secondary: theme::slint_color(t.colors.background_secondary),
-            selection: theme::slint_color(t.colors.selection),
-            text: theme::slint_color(t.colors.text),
-            text_secondary: theme::slint_color(t.colors.text_secondary),
-            accent: theme::slint_color(t.colors.accent),
-            border: theme::slint_color(t.colors.border),
-            current: t.id == current,
+            vivid: theme::slint_color(theme::vivid(t.colors.background, dark)),
+            vivid_secondary: theme::slint_color(theme::vivid(t.colors.background_secondary, dark)),
         })
         .collect();
-    ModelRc::new(VecModel::from(tiles))
+    (ModelRc::new(VecModel::from(tiles)), index.map_or(-1, |i| i as i32))
 }
 
 /// Actualiza el idioma en la ventana de ajustes si está abierta.
@@ -964,8 +969,12 @@ pub fn refresh() {
     };
     let dark_id = current(&cfg.theme_dark, true, theme::DEFAULT_DARK);
     let light_id = current(&cfg.theme_light, false, theme::DEFAULT_LIGHT);
-    window.set_dark_themes(theme_tiles(&themes, true, &dark_id));
-    window.set_light_themes(theme_tiles(&themes, false, &light_id));
+    let (tiles, current) = theme_tiles(&themes, true, &dark_id);
+    window.set_dark_themes(tiles);
+    window.set_dark_theme(current);
+    let (tiles, current) = theme_tiles(&themes, false, &light_id);
+    window.set_light_themes(tiles);
+    window.set_light_theme(current);
     window.set_themes_error(
         errors
             .first()
@@ -1016,12 +1025,7 @@ pub fn refresh() {
             .unwrap_or_default()
             .into(),
     );
-    window.set_config_folder(
-        config::config_dir()
-            .map(|d| d.to_string_lossy().into_owned())
-            .unwrap_or_default()
-            .into(),
-    );
+    set_currencies(&window, &cfg.base_currency);
     refresh_live(&window);
 }
 
@@ -1067,7 +1071,7 @@ fn refresh_live(window: &Settings) {
                         m => format!("{m} min ago"),
                     })
                     .unwrap_or_else(|| "never".into());
-                format!("{n} indexed items · updated {age}")
+                format!("{n} items · updated {age}")
             } else {
                 let age = status
                     .age
@@ -1076,7 +1080,7 @@ fn refresh_live(window: &Settings) {
                         m => format!("hace {m} min"),
                     })
                     .unwrap_or_else(|| "nunca".into());
-                format!("{n} elementos indexados · actualizado {age}")
+                format!("{n} elementos · actualizado {age}")
             }
         }
         .into(),
@@ -1085,15 +1089,11 @@ fn refresh_live(window: &Settings) {
     let clip_n = i18n::format_int(clip_count as u64);
     window.set_clip_summary(
         if i18n::is_en() {
-            if clip_count == 1 {
-                format!("Type “cb” in the launcher. {clip_n} saved item.")
-            } else {
-                format!("Type “cb” in the launcher. {clip_n} saved items.")
-            }
+            format!("Type “cb” to open it · {clip_n} saved")
         } else if clip_count == 1 {
-            format!("Escribe «cb» en el launcher. Hay {clip_n} elemento guardado.")
+            format!("Escribe «cb» para verlo · {clip_n} guardado")
         } else {
-            format!("Escribe «cb» en el launcher. Hay {clip_n} elementos guardados.")
+            format!("Escribe «cb» para verlo · {clip_n} guardados")
         }
         .into(),
     );
@@ -1129,6 +1129,23 @@ fn strings(items: impl IntoIterator<Item = String>) -> ModelRc<SharedString> {
     ))
 }
 
+/// Los primeros `max` nombres sin repetir, y cuántos más hay: "Escritorio,
+/// Documentos, Imágenes y 4 más".
+fn short_list(names: &[String], max: usize) -> String {
+    let mut unique: Vec<&str> = Vec::new();
+    for name in names {
+        if !unique.contains(&name.as_str()) {
+            unique.push(name);
+        }
+    }
+    let rest = unique.len().saturating_sub(max);
+    let shown = unique[..unique.len().min(max)].join(", ");
+    match rest {
+        0 => shown,
+        n => format!("{shown} {} {n} {}", t("y", "and"), t("más", "more")),
+    }
+}
+
 fn refresh_files(window: &Settings, cfg: &config::Config) {
     let Some(app) = APP.with(|a| a.borrow().clone()) else {
         return;
@@ -1140,7 +1157,7 @@ fn refresh_files(window: &Settings, cfg: &config::Config) {
         .iter()
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect();
-    window.set_files_defaults(defaults.join(", ").into());
+    window.set_files_defaults(short_list(&defaults, 3).into());
     window.set_files_folders(strings(
         cfg.files
             .folders
@@ -1360,21 +1377,21 @@ fn refresh_apps(window: &Settings) {
                 .apps
                 .age()
                 .map(|d| match d.as_secs() / 60 {
-                    0 => "just now".to_string(),
-                    m => format!("{m} min ago"),
+                    0 => " · updated just now".to_string(),
+                    m => format!(" · updated {m} min ago"),
                 })
                 .unwrap_or_default();
-            format!("{total} apps found ({hidden} hidden) · last scan {age}")
+            format!("{total} apps · {hidden} hidden{age}")
         } else {
             let age = app
                 .apps
                 .age()
                 .map(|d| match d.as_secs() / 60 {
-                    0 => "hace un momento".to_string(),
-                    m => format!("hace {m} min"),
+                    0 => " · actualizado hace un momento".to_string(),
+                    m => format!(" · actualizado hace {m} min"),
                 })
                 .unwrap_or_default();
-            format!("{total} apps encontradas ({hidden} ocultas) · última búsqueda {age}")
+            format!("{total} apps · {hidden} ocultas{age}")
         }
         .into(),
     );
@@ -2088,22 +2105,6 @@ fn wire(window: &Settings) {
         }
     });
 
-    // --- Acerca de ---
-    window.on_open_config_folder(|| {
-        if let Some(dir) = config::config_dir()
-            && let Err(e) = actions::open(&dir.to_string_lossy())
-        {
-            show_status(&e, true);
-        }
-    });
-    window.on_open_config_file(|| {
-        if let Some(path) = config::path()
-            && let Err(e) = actions::open(&path.to_string_lossy())
-        {
-            show_status(&e, true);
-        }
-    });
-
     // --- Ajustes por resultado (apps y comandos) ---
     window.on_item_set_visible(|key, on| {
         let value = (!on).then(|| toml_edit::Value::from(true));
@@ -2229,6 +2230,12 @@ fn wire(window: &Settings) {
             _ => config::Language::System,
         };
         save(|doc| config::set(doc, None, "language", lang.as_str()));
+    });
+    window.on_set_currency(|i| {
+        let code = CURRENCY_CODES.with(|c| c.borrow().get(i.max(0) as usize).cloned());
+        if let Some(code) = code {
+            save(|doc| config::set(doc, None, "base_currency", code.as_str()));
+        }
     });
     window.on_pick_theme(|id, dark| {
         let key = if dark { "theme_dark" } else { "theme_light" };
@@ -2499,6 +2506,62 @@ fn translate_options() -> vermar_translate::Options {
         .unwrap_or_default()
 }
 
+/// Monedas de "Moneda base": código, nombre en español y en inglés (por código).
+const CURRENCIES: &[(&str, &str, &str)] = &[
+    ("ARS", "Peso argentino", "Argentine peso"),
+    ("AUD", "Dólar australiano", "Australian dollar"),
+    ("BOB", "Boliviano", "Bolivian boliviano"),
+    ("BRL", "Real brasileño", "Brazilian real"),
+    ("CAD", "Dólar canadiense", "Canadian dollar"),
+    ("CHF", "Franco suizo", "Swiss franc"),
+    ("CLP", "Peso chileno", "Chilean peso"),
+    ("CNY", "Yuan chino", "Chinese yuan"),
+    ("COP", "Peso colombiano", "Colombian peso"),
+    ("CRC", "Colón costarricense", "Costa Rican colón"),
+    ("DOP", "Peso dominicano", "Dominican peso"),
+    ("EUR", "Euro", "Euro"),
+    ("GBP", "Libra esterlina", "British pound"),
+    ("GTQ", "Quetzal guatemalteco", "Guatemalan quetzal"),
+    ("HNL", "Lempira hondureño", "Honduran lempira"),
+    ("JPY", "Yen japonés", "Japanese yen"),
+    ("MXN", "Peso mexicano", "Mexican peso"),
+    ("NIO", "Córdoba nicaragüense", "Nicaraguan córdoba"),
+    ("PAB", "Balboa panameño", "Panamanian balboa"),
+    ("PEN", "Sol peruano", "Peruvian sol"),
+    ("PYG", "Guaraní paraguayo", "Paraguayan guaraní"),
+    ("USD", "Dólar estadounidense", "US dollar"),
+    ("UYU", "Peso uruguayo", "Uruguayan peso"),
+];
+
+/// Las posiciones de las opciones que contienen lo escrito en el buscador de
+/// una lista desplegable, sin importar tildes ni mayúsculas.
+fn matching(options: impl Iterator<Item = SharedString>, query: &str) -> Vec<i32> {
+    let query = i18n::fold(query.trim());
+    (0..)
+        .zip(options)
+        .filter(|(_, option)| i18n::fold(option).contains(&query))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// La lista de "Moneda base" con la actual marcada. Si config.toml tiene una
+/// moneda que no está en la lista, se agrega al final para no perderla.
+fn set_currencies(window: &Settings, current: &str) {
+    let mut codes: Vec<String> = CURRENCIES.iter().map(|(c, _, _)| (*c).to_string()).collect();
+    let mut labels: Vec<SharedString> = CURRENCIES
+        .iter()
+        .map(|(code, es, en)| format!("{code} · {}", t(es, en)).into())
+        .collect();
+    if !current.is_empty() && !codes.iter().any(|c| c == current) {
+        codes.push(current.to_string());
+        labels.push(current.into());
+    }
+    let index = codes.iter().position(|c| c == current).unwrap_or(0);
+    window.set_currencies(ModelRc::new(VecModel::from(labels)));
+    window.set_currency(index as i32);
+    CURRENCY_CODES.with(|c| *c.borrow_mut() = codes);
+}
+
 /// El idioma `i` de la lista (sin "Detectar idioma").
 fn language_code(i: i32) -> &'static str {
     let languages = vermar_translate::languages();
@@ -2530,6 +2593,28 @@ fn set_translate_options(window: &Settings, t: &vermar_translate::Options) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_lista_corta_no_repite_y_cuenta_los_demas() {
+        let names = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        i18n::with_lang(i18n::Lang::Es, || {
+            assert_eq!(short_list(&names(&["A", "B", "A"]), 3), "A, B");
+            assert_eq!(short_list(&names(&["A", "B", "C", "B", "D", "E"]), 3), "A, B, C y 2 más");
+        });
+        assert_eq!(short_list(&[], 3), "");
+    }
+
+    #[test]
+    fn el_buscador_de_las_listas_ignora_tildes_y_mayusculas() {
+        let find = |query| {
+            let options = ["HEX", "HEX en minúsculas", "RGB"];
+            matching(options.into_iter().map(SharedString::from), query)
+        };
+        assert_eq!(find(""), [0, 1, 2]);
+        assert_eq!(find(" MINUS "), [1]);
+        assert_eq!(find("hex"), [0, 1]);
+        assert!(find("xyz").is_empty());
+    }
 
     #[test]
     fn busca_por_palabras() {

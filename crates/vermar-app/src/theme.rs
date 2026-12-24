@@ -407,6 +407,43 @@ fn pick(themes: &[ThemeDef], config: &Config, dark: bool) -> ThemeDef {
         .expect("los temas de fábrica existen")
 }
 
+/// El color de fondo como lo escribe el tema, sin suavizar (al revés de lo
+/// que hace [`derive`]): para la muestra de cada tema en Ajustes.
+pub fn vivid(c: Rgba, dark: bool) -> Rgba {
+    let base = if dark { BASE_DARK } else { BASE_LIGHT };
+    std::array::from_fn(|i| {
+        ((c[i] - base[i] * (1.0 - BACKGROUND_ALPHA)) / BACKGROUND_ALPHA).clamp(0.0, 1.0)
+    })
+}
+
+/// Los colores para la ventana de Ajustes. En los temas claros Raycast la
+/// pinta sobre blanco, no sobre el gris del buscador ([`BASE_LIGHT`]): queda
+/// más clara y la página elegida resalta. Medido en Dawn: de #fbf6fb arriba a
+/// #ebe6fe abajo.
+pub fn for_settings(mut c: Colors) -> Colors {
+    let luminance =
+        c.background[0] * 0.299 + c.background[1] * 0.587 + c.background[2] * 0.114;
+    // Gradual, para que no salte al pasar de un tema oscuro a uno claro.
+    let light = ((luminance - 0.4) / 0.4).clamp(0.0, 1.0);
+    for bg in [&mut c.background, &mut c.background_secondary] {
+        for i in 0..3 {
+            let extra = (1.0 - BASE_LIGHT[i]) * (1.0 - BACKGROUND_ALPHA);
+            bg[i] = (bg[i] + extra * light).min(1.0);
+        }
+    }
+    c
+}
+
+/// El color propio del tema: el de selección (morado en Dawn, azul lavanda
+/// en Sky…). Si es gris, blanco o negro (los temas de Raycast), el acento.
+pub fn brand(c: &Colors) -> Rgba {
+    let [r, g, b, _] = c.tint;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let saturation = if max > 0.0 { (max - min) / max } else { 0.0 };
+    if saturation >= 0.25 { c.tint } else { c.accent }
+}
+
 /// Color de Slint a partir de un `Rgba`.
 pub fn slint_color(c: Rgba) -> slint::Color {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -430,6 +467,7 @@ macro_rules! set_colors {
         g.set_border(crate::theme::slint_color(c.border));
         g.set_shadow(crate::theme::slint_color(c.shadow));
         g.set_danger(crate::theme::slint_color(c.danger));
+        g.set_brand(crate::theme::slint_color(crate::theme::brand(&c)));
     }};
 }
 pub(crate) use set_colors;
@@ -473,6 +511,45 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), themes.len());
+    }
+
+    #[test]
+    fn el_color_propio_es_el_de_seleccion_y_si_es_gris_el_acento() {
+        let themes = parse(BUILTIN, &mut Vec::new());
+        let get = |id: &str| themes.iter().find(|t| t.id == id).unwrap().colors;
+        let dawn = get("dawn");
+        assert_eq!(brand(&dawn), dawn.tint);
+        assert_eq!(brand(&dawn), parse_color("#602aff").unwrap());
+        for id in [DEFAULT_DARK, DEFAULT_LIGHT] {
+            let c = get(id);
+            assert_eq!(brand(&c), c.accent, "{id}");
+        }
+    }
+
+    #[test]
+    fn el_fondo_vivo_es_el_que_escribe_el_tema() {
+        for (id, top) in [("dawn", "#fff1f7"), ("sunset", "#451a08"), ("raycast-dark", "#000000")] {
+            let t = builtin_themes().iter().find(|t| t.id == id).unwrap();
+            let (got, want) = (vivid(t.colors.background, t.dark), parse_color(top).unwrap());
+            for i in 0..4 {
+                assert!((got[i] - want[i]).abs() < 0.005, "{id}: {got:?} {want:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn ajustes_usa_el_fondo_claro_de_raycast() {
+        let themes = parse(BUILTIN, &mut Vec::new());
+        let get = |id: &str| themes.iter().find(|t| t.id == id).unwrap().colors;
+        let near = |c: Rgba, hex: &str| {
+            let want = parse_color(hex).unwrap();
+            (0..3).all(|i| (c[i] - want[i]).abs() < 5.0 / 255.0)
+        };
+        let dawn = for_settings(get("dawn"));
+        assert!(near(dawn.background, "#fbf6fb"), "{:?}", dawn.background);
+        assert!(near(dawn.background_secondary, "#ebe6fe"));
+        // Los oscuros no cambian.
+        assert_eq!(for_settings(get("sky")), get("sky"));
     }
 
     #[test]

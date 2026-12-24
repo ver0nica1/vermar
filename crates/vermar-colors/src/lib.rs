@@ -107,7 +107,7 @@ const COMMANDS: &[ColorCommand] = &[
     },
     ColorCommand {
         key: "colors:extract",
-        title_es: "Extraer colores de una imagen",
+        title_es: "Extraer colores de imagen",
         title_en: "Extract Colors from Image",
         id: OPEN_EXTRACT,
         label_es: "Abrir",
@@ -261,7 +261,7 @@ fn from_hsl(h: f64, s: f64, l: f64) -> u32 {
 /// Lo que pasa en otro hilo y la ventana tiene que saber.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// Terminó "Extraer colores de una imagen".
+    /// Terminó "Extraer colores de imagen".
     Extracted,
     /// Se eligió un color de la rueda (ya está copiado).
     WheelPicked,
@@ -901,7 +901,7 @@ pub enum View {
     Names,
     /// "Ponerle nombre" a un color guardado.
     Title(u32),
-    /// "Extraer colores de una imagen": la elegida en el Explorador.
+    /// "Extraer colores de imagen": la elegida en el Explorador.
     Extract,
     /// "Rueda de colores": todos los tonos, para elegir uno con la lupa.
     Wheel,
@@ -935,7 +935,7 @@ impl View {
             View::Convert => t("Convertir color", "Convert Color"),
             View::Names => t("Nombres de colores", "Color Names"),
             View::Title(_) => t("Editar nombre", "Edit Title"),
-            View::Extract => t("Extraer colores de una imagen", "Extract Colors from Image"),
+            View::Extract => t("Extraer colores de imagen", "Extract Colors from Image"),
             View::Wheel => t("Rueda de colores", "Color Wheel"),
             View::NewGroup => t("Nuevo grupo", "New Group"),
             View::RenameGroup => t("Renombrar grupo", "Rename Group"),
@@ -1422,7 +1422,7 @@ fn organize_view(
     }
 }
 
-/// "Extraer colores de una imagen" (`color extraer `): los de la imagen
+/// "Extraer colores de imagen" (`color extraer `): los de la imagen
 /// elegida en el Explorador, del más usado al menos usado.
 fn extract_view(
     progress: Progress,

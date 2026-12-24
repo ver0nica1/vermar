@@ -1,4 +1,4 @@
-//! "Extraer colores de una imagen" (como "Extract Color from Selected Image"
+//! "Extraer colores de imagen" (como "Extract Color from Selected Image"
 //! de Raycast): los colores de la imagen elegida en el Explorador.
 //!
 //! La imagen elegida se le pregunta al Explorador (o al escritorio) y se lee

@@ -231,18 +231,12 @@ component FootAction inherits Rectangle {
     }
 }
 
-// Un tema en el selector de Apariencia, con sus colores para la vista previa.
+// Un tema en el selector de Apariencia, con sus dos colores de fondo.
 export struct ThemeTile {
     id: string,
     name: string,
-    background: color,
-    background-secondary: color,
-    selection: color,
-    text: color,
-    text-secondary: color,
-    accent: color,
-    border: color,
-    current: bool,
+    vivid: color,
+    vivid-secondary: color,
 }
 
 // Un snippet en la lista de Snippets.
@@ -262,16 +256,16 @@ component SButton inherits Rectangle {
     border-radius: 7px;
     opacity: root.enabled ? 1 : 0.45;
     background: root.primary
-        ? (area.pressed ? Theme.accent.darker(0.1) : area.has-hover ? Theme.accent.brighter(0.06) : Theme.accent)
+        ? (area.pressed ? Theme.brand-strong.darker(0.1) : area.has-hover ? Theme.brand-strong.brighter(0.06) : Theme.brand-strong)
         : (area.pressed ? Theme.selected : area.has-hover ? Theme.text.with-alpha(0.11) : Theme.text.with-alpha(0.065));
     border-width: root.primary ? 0px : 1px;
     border-color: Theme.line.with-alpha(0.8);
-    animate background { duration: 100ms; }
+    animate background { duration: 150ms; }
     lbl := Text {
         text: root.text;
         font-size: 12px;
         font-weight: root.primary ? 500 : 400;
-        color: root.primary ? Theme.on-accent : Theme.text;
+        color: root.primary ? Theme.on-brand : Theme.text;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -298,7 +292,7 @@ component SInput inherits Rectangle {
     opacity: root.enabled ? 1 : 0.5;
     background: field.has-focus ? Theme.background : Theme.text.with-alpha(0.055);
     border-width: 1px;
-    border-color: field.has-focus ? Theme.accent : Theme.line.with-alpha(0.75);
+    border-color: field.has-focus ? Theme.brand-strong : Theme.line.with-alpha(0.75);
     animate border-color { duration: 100ms; }
 
     TouchArea {
@@ -318,7 +312,7 @@ component SInput inherits Rectangle {
         enabled: root.enabled;
         font-size: 13px;
         color: Theme.text;
-        selection-background-color: Theme.accent.with-alpha(0.35);
+        selection-background-color: Theme.brand-strong.with-alpha(0.35);
         vertical-alignment: center;
         single-line: true;
         edited => {
@@ -351,7 +345,7 @@ component SearchBox inherits Rectangle {
     border-radius: 8px;
     background: box.has-focus ? Theme.background : Theme.text.with-alpha(0.06);
     border-width: 1px;
-    border-color: box.has-focus ? Theme.accent : Theme.line.with-alpha(0.7);
+    border-color: box.has-focus ? Theme.brand-strong : Theme.line.with-alpha(0.7);
     animate border-color { duration: 100ms; }
 
     TouchArea {
@@ -377,7 +371,7 @@ component SearchBox inherits Rectangle {
         text <=> root.text;
         font-size: 13px;
         color: Theme.text;
-        selection-background-color: Theme.accent.with-alpha(0.35);
+        selection-background-color: Theme.brand-strong.with-alpha(0.35);
         vertical-alignment: center;
         single-line: true;
         edited => {
@@ -496,29 +490,29 @@ component NumberStepper inherits Rectangle {
     }
 }
 
-// Interruptor estilo Apple/Raycast.
+// Interruptor pequeño (28 × 16, bolita de 10 a 3 px del borde). La bolita
+// se desliza con un pequeño rebote, como en macOS, y se estira un poco
+// mientras se mantiene presionado.
 component Toggle inherits Rectangle {
     in-out property <bool> checked;
     in property <bool> enabled: true;
     callback toggled();
-    // Igual al de Raycast en Windows: 28 × 16, bolita de 10 a 3 px del
-    // borde, sin sombra.
     width: 28px;
     height: 16px;
     border-radius: 8px;
-    background: root.checked ? Theme.accent : Theme.text.with-alpha(0.2);
+    background: root.checked ? Theme.brand-strong : Theme.text.with-alpha(0.2);
     opacity: root.enabled ? 1 : 0.4;
-    animate background { duration: 140ms; }
+    animate background { duration: 220ms; easing: ease-in-out; }
     Rectangle {
         y: 3px;
-        x: root.checked ? root.width - self.width - 3px : 3px;
-        width: 10px;
+        width: toggle-area.pressed && root.enabled ? 13px : 10px;
         height: 10px;
+        x: root.checked ? root.width - self.width - 3px : 3px;
         border-radius: 5px;
         background: root.checked ? #fffffff2 : #ffffffe6;
-        animate x { duration: 140ms; easing: ease-out; }
+        animate x, width { duration: 280ms; easing: cubic-bezier(0.3, 1.25, 0.6, 1); }
     }
-    TouchArea {
+    toggle-area := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => {
@@ -528,135 +522,52 @@ component Toggle inherits Rectangle {
     }
 }
 
-// Cuadrícula de temas con vista previa de sus colores.
+// Los temas, un círculo con los colores de cada uno, como el color de
+// énfasis en los Ajustes de Apple. El elegido lleva un anillo.
 component ThemePicker inherits Rectangle {
     in property <[ThemeTile]> themes;
+    in property <int> current;
     callback picked(string);
-    property <length> gap: 12px;
-    property <length> tile-min: 96px;
-    property <int> cols: max(1, floor((self.width + self.gap) / (self.tile-min + self.gap)));
-    property <length> tile-w: (self.width - (self.cols - 1) * self.gap) / self.cols;
-    property <length> shot-h: self.tile-w * 0.64;
-    property <length> tile-h: self.shot-h + 32px;
-    height: ceil(root.themes.length / root.cols) * (self.tile-h + self.gap) - self.gap;
+    // El que se señala con el mouse, o -1.
+    out property <int> hovered: -1;
+    property <length> step: 38px;
+    property <int> cols: min(6, root.themes.length);
+    width: root.cols * root.step - 6px;
+    height: ceil(root.themes.length / 6) * root.step - 6px;
     for t[i] in root.themes: Rectangle {
-        x: Math.mod(i, root.cols) * (root.tile-w + root.gap);
-        y: floor(i / root.cols) * (root.tile-h + root.gap);
-        width: root.tile-w;
-        height: root.tile-h;
+        x: Math.mod(i, 6) * root.step;
+        y: floor(i / 6) * root.step;
+        width: 32px;
+        height: 32px;
         area := TouchArea {
             mouse-cursor: pointer;
+            changed has-hover => {
+                if (self.has-hover) {
+                    root.hovered = i;
+                } else if (root.hovered == i) {
+                    root.hovered = -1;
+                }
+            }
             clicked => {
                 root.picked(t.id);
             }
         }
-        // La ventanita del buscador con los colores del tema: barra de
-        // búsqueda, la fila elegida, dos filas más y la barra de abajo.
-        shot := Rectangle {
-            property <length> w: self.width;
-            property <length> h: self.height;
-            x: 0px;
-            y: 0px;
-            width: parent.width;
-            height: root.shot-h;
-            border-radius: 9px;
-            border-width: t.current ? 2px : 1px;
-            border-color: t.current ? Theme.accent : area.has-hover ? Theme.dim.with-alpha(0.6) : Theme.line;
-            background: @linear-gradient(180deg, t.background 0%, t.background-secondary 100%);
-            clip: true;
-            // Barra de búsqueda: logo y el texto de ayuda.
-            Rectangle {
-                x: shot.w * 0.07;
-                y: shot.h * 0.09;
-                width: shot.h * 0.1;
-                height: self.width;
-                border-radius: 2px;
-                background: t.accent;
-            }
-            Rectangle {
-                x: shot.w * 0.07 + shot.h * 0.16;
-                y: shot.h * 0.115;
-                width: shot.w * 0.42;
-                height: shot.h * 0.05;
-                border-radius: 2px;
-                background: t.text-secondary;
-            }
-            Rectangle {
-                y: shot.h * 0.27;
-                height: 1px;
-                background: t.border;
-            }
-            // La fila elegida.
-            Rectangle {
-                x: shot.w * 0.04;
-                y: shot.h * 0.32;
-                width: shot.w * 0.92;
-                height: shot.h * 0.15;
-                border-radius: 3px;
-                background: t.selection;
-            }
-            for r in [0, 1, 2]: Rectangle {
-                x: 0px;
-                y: shot.h * (0.345 + r * 0.17);
-                width: shot.w;
-                height: shot.h * 0.1;
-                Rectangle {
-                    x: shot.w * 0.07;
-                    width: self.height;
-                    height: shot.h * 0.1;
-                    border-radius: 2px;
-                    background: r == 0 ? t.accent : t.text-secondary.with-alpha(0.55);
-                }
-                Rectangle {
-                    x: shot.w * 0.07 + shot.h * 0.16;
-                    y: shot.h * 0.025;
-                    width: shot.w * (r == 1 ? 0.3 : 0.38);
-                    height: shot.h * 0.05;
-                    border-radius: 2px;
-                    background: t.text;
-                }
-                Rectangle {
-                    x: shot.w * (r == 1 ? 0.45 : 0.53) + shot.h * 0.16;
-                    y: shot.h * 0.025;
-                    width: shot.w * 0.2;
-                    height: shot.h * 0.05;
-                    border-radius: 2px;
-                    background: t.text-secondary;
-                }
-            }
-            // Barra de abajo.
-            Rectangle {
-                y: shot.h * 0.84;
-                height: 1px;
-                background: t.border;
-            }
-            Rectangle {
-                x: shot.w * 0.68;
-                y: shot.h * 0.9;
-                width: shot.w * 0.25;
-                height: shot.h * 0.045;
-                border-radius: 2px;
-                background: t.text-secondary;
-            }
+        // El anillo, separado del círculo.
+        Rectangle {
+            border-radius: self.width / 2;
+            border-width: 2px;
+            border-color: Theme.brand-strong;
+            opacity: i == root.current ? 1 : 0;
+            animate opacity { duration: 180ms; easing: ease-out; }
         }
-        // El nombre, resaltado si es el elegido (como en "Modo de ventana").
-        HorizontalLayout {
-            y: root.shot-h + 7px;
-            height: 22px;
-            alignment: center;
-            Rectangle {
-                width: name.preferred-width + 18px;
-                border-radius: 6px;
-                background: t.current ? Theme.selected : transparent;
-                name := Text {
-                    text: t.name;
-                    font-size: 12px;
-                    color: t.current ? Theme.text : Theme.dim;
-                    font-weight: t.current ? 500 : 400;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
+        Rectangle {
+            width: 24px;
+            height: 24px;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.text.with-alpha(area.has-hover ? 0.35 : 0.16);
+            background: @linear-gradient(160deg, t.vivid 0%, t.vivid-secondary 100%);
+            animate border-color { duration: 150ms; }
         }
     }
 }
@@ -672,11 +583,12 @@ component Card inherits Rectangle {
     }
 }
 
-// Separación entre dos opciones de un grupo: una línea del color de la
-// ventana de lado a lado, así cada opción se ve como una franja aparte.
+// Separación entre dos opciones de un grupo: una línea fina de lado a lado,
+// como en Raycast. Es de 1 píxel real (1phx): con la pantalla al 125 % una
+// de 1 px a veces ocupaba dos y se veía más gruesa que las demás.
 component Divider inherits Rectangle {
-    height: 1px;
-    background: Theme.window-solid;
+    height: 1phx;
+    background: Theme.text.with-alpha(0.06);
 }
 
 // Título de subsección ("Apariencia", "Comandos"…), estilo Raycast.
@@ -697,16 +609,21 @@ component SettingRow inherits HorizontalLayout {
     in property <string> title;
     in property <string> description;
     in property <bool> description-error: false;
-    min-height: 46px;
+    // Las descripciones van cortas, en una línea. Si alguna no cabe (un error,
+    // una carpeta) pasa a la siguiente, y la fila crece: Slint no la agranda
+    // solo, así que se calcula con el largo del texto (unos 5,5 px por letra).
+    property <int> description-lines: root.description == "" ? 0
+        : max(1, ceil(root.description.character-count * 5.5px / max(1px, info.width)));
+    min-height: max(46px, 38px + root.description-lines * 14px);
     padding-left: 12px;
     padding-right: 12px;
     padding-top: 8px;
     padding-bottom: 8px;
     spacing: 12px;
-    VerticalLayout {
+    info := VerticalLayout {
         alignment: center;
         horizontal-stretch: 1;
-        spacing: 4px;
+        spacing: 3px;
         Text {
             text: root.title;
             color: Theme.text;
@@ -714,9 +631,9 @@ component SettingRow inherits HorizontalLayout {
         }
         if root.description != "": Text {
             text: root.description;
-            color: root.description-error ? Theme.danger : Theme.faint;
+            color: root.description-error ? Theme.danger : Theme.dim;
             font-size: 11px;
-            overflow: elide;
+            wrap: word-wrap;
         }
     }
     VerticalLayout {
@@ -728,6 +645,21 @@ component SettingRow inherits HorizontalLayout {
     }
 }
 
+// La fila de un tema: el nombre del que se señala (o del elegido) y los círculos.
+component ThemeRow inherits SettingRow {
+    in property <[ThemeTile]> themes;
+    in property <int> current;
+    callback picked(string);
+    description: root.themes[picker.hovered >= 0 ? picker.hovered : root.current].name;
+    picker := ThemePicker {
+        themes: root.themes;
+        current: root.current;
+        picked(id) => {
+            root.picked(id);
+        }
+    }
+}
+
 // Un paso de una guía: número (o ✓ si ya está hecho), título, descripción
 // que puede ocupar varias líneas y controles a la derecha.
 component StepRow inherits VerticalLayout {
@@ -735,8 +667,8 @@ component StepRow inherits VerticalLayout {
     in property <string> title;
     in property <string> description;
     in property <bool> done: false;
-    padding-left: 16px;
-    padding-right: 16px;
+    padding-left: 12px;
+    padding-right: 12px;
     padding-top: 10px;
     padding-bottom: 11px;
     spacing: 2px;
@@ -790,6 +722,10 @@ component WindowModeCard inherits VerticalLayout {
     in property <string> label;
     in property <bool> compact;
     in property <bool> selected;
+    // El tema activo: sus colores van de fondo. Los de un solo color (Light y
+    // Dark) se tiñen un poco, para que la ventana del dibujo resalte.
+    in property <ThemeTile> theme;
+    property <float> tinted: root.theme.vivid == root.theme.vivid-secondary ? 0.14 : 0;
     callback clicked();
     spacing: 8px;
     Rectangle {
@@ -797,9 +733,11 @@ component WindowModeCard inherits VerticalLayout {
         height: 90px;
         border-radius: 8px;
         border-width: root.selected ? 2px : 1px;
-        border-color: root.selected ? Theme.accent : Theme.line;
+        border-color: root.selected ? Theme.brand-strong : Theme.line;
         clip: true;
-        background: @linear-gradient(135deg, #3b4a6b 0%, #1d2436 55%, #2c1f3f 100%);
+        background: @linear-gradient(135deg,
+            Theme.tint.mix(root.theme.vivid, root.tinted) 0%,
+            Theme.tint.mix(root.theme.vivid-secondary, root.tinted) 100%);
         // La ventana del buscador.
         Rectangle {
             x: 22px;
@@ -807,9 +745,9 @@ component WindowModeCard inherits VerticalLayout {
             width: parent.width - 44px;
             height: root.compact ? 16px : 58px;
             border-radius: 5px;
-            background: #ffffff38;
+            background: Theme.background.with-alpha(0.75);
             border-width: 1px;
-            border-color: #ffffff40;
+            border-color: Theme.text.with-alpha(0.18);
             // La barra de búsqueda (y, si es expandida, unas filas).
             Rectangle {
                 x: 6px;
@@ -817,14 +755,14 @@ component WindowModeCard inherits VerticalLayout {
                 width: 5px;
                 height: 4px;
                 border-radius: 1px;
-                background: #ffffffb0;
+                background: Theme.brand-strong;
             }
             if !root.compact: Rectangle {
                 x: 0px;
                 y: 15px;
                 width: parent.width;
                 height: 1px;
-                background: #ffffff30;
+                background: Theme.text.with-alpha(0.14);
             }
             for i in (root.compact ? 0 : 4): Rectangle {
                 x: 6px;
@@ -832,7 +770,7 @@ component WindowModeCard inherits VerticalLayout {
                 width: parent.width * (i == 0 ? 0.55 : 0.4);
                 height: 4px;
                 border-radius: 2px;
-                background: #ffffff50;
+                background: Theme.text.with-alpha(0.28);
             }
         }
         TouchArea {
@@ -947,21 +885,59 @@ component Segmented inherits Rectangle {
     in property <int> current;
     in property <bool> enabled: true;
     callback changed(int);
+    // Dónde está la opción elegida: la pastilla blanca se desliza hasta ahí,
+    // como en los controles segmentados de macOS.
+    property <length> pill-x;
+    property <length> pill-w;
+    // Al abrir la ventana la pastilla aparece ya en su sitio; se anima
+    // desde el primer cambio.
+    property <bool> animated: false;
     height: 30px;
     border-radius: 8px;
     background: Theme.text.with-alpha(0.06);
     border-width: 1px;
     border-color: Theme.line.with-alpha(0.55);
     opacity: root.enabled ? 1 : 0.45;
+    Rectangle {
+        x: root.pill-x;
+        y: 3px;
+        width: root.pill-w;
+        height: root.height - 6px;
+        border-radius: 6px;
+        background: Theme.background;
+        drop-shadow-blur: 3px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: Theme.shadow-subtle;
+        animate x, width { duration: root.animated ? 260ms : 0ms; easing: cubic-bezier(0.25, 0.9, 0.3, 1); }
+    }
     HorizontalLayout {
         padding: 3px;
         spacing: 2px;
         for option[i] in root.options: Rectangle {
+            property <bool> on: i == root.current;
             min-width: label.preferred-width + 22px;
-            border-radius: 6px;
-            background: i == root.current ? Theme.background : transparent;
-            drop-shadow-blur: i == root.current ? 3px : 0;
-            drop-shadow-color: Theme.shadow-subtle;
+            init => {
+                if (self.on) {
+                    root.pill-x = self.x;
+                    root.pill-w = self.width;
+                }
+            }
+            changed on => {
+                if (self.on) {
+                    root.pill-x = self.x;
+                    root.pill-w = self.width;
+                }
+            }
+            changed x => {
+                if (self.on) {
+                    root.pill-x = self.x;
+                }
+            }
+            changed width => {
+                if (self.on) {
+                    root.pill-w = self.width;
+                }
+            }
             label := Text {
                 text: option;
                 font-size: 12px;
@@ -969,11 +945,13 @@ component Segmented inherits Rectangle {
                 color: i == root.current ? Theme.text : Theme.dim;
                 horizontal-alignment: center;
                 vertical-alignment: center;
+                animate color { duration: 200ms; }
             }
             TouchArea {
                 enabled: root.enabled;
                 mouse-cursor: pointer;
                 clicked => {
+                    root.animated = true;
                     root.changed(i);
                 }
             }
@@ -983,27 +961,40 @@ component Segmented inherits Rectangle {
 
 // Tamaño de la interfaz como en Raycast: tres "Aa" de menor a mayor; el
 // elegido lleva fondo.
-component SizePicker inherits HorizontalLayout {
+// El fondo del elegido se desliza de uno a otro.
+component SizePicker inherits Rectangle {
     in property <int> current;
     callback changed(int);
-    spacing: 4px;
-    for size[i] in [11px, 14px, 18px]: Rectangle {
+    width: 3 * 36px + 2 * 4px;
+    height: 32px;
+    Rectangle {
+        x: root.current * 40px;
         width: 36px;
         height: 32px;
-        border-radius: 6px;
-        background: i == root.current ? Theme.text.with-alpha(0.08)
-            : size-area.has-hover ? Theme.text.with-alpha(0.04) : transparent;
-        Text {
-            text: "Aa";
-            font-size: size;
-            color: i == root.current ? Theme.text : Theme.dim;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-        size-area := TouchArea {
-            mouse-cursor: pointer;
-            clicked => {
-                root.changed(i);
+        border-radius: 7px;
+        background: Theme.text.with-alpha(0.08);
+        animate x { duration: 260ms; easing: cubic-bezier(0.25, 0.9, 0.3, 1); }
+    }
+    HorizontalLayout {
+        spacing: 4px;
+        for size[i] in [11px, 14px, 18px]: Rectangle {
+            width: 36px;
+            height: 32px;
+            border-radius: 7px;
+            background: i != root.current && size-area.has-hover ? Theme.text.with-alpha(0.04) : transparent;
+            Text {
+                text: "Aa";
+                font-size: size;
+                color: i == root.current ? Theme.text : Theme.dim;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                animate color { duration: 200ms; }
+            }
+            size-area := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.changed(i);
+                }
             }
         }
     }
@@ -1038,39 +1029,65 @@ component MenuRow inherits Rectangle {
     in property <bool> danger;
     // La opción elegida (en una lista desplegable).
     in property <bool> current;
+    // La que se señala: con el mouse o, en las listas, también con las flechas.
+    in property <bool> active: ta.has-hover;
     callback clicked();
+    callback hovered();
     height: 32px;
     border-radius: 7px;
-    background: ta.has-hover ? Theme.selected : transparent;
+    background: root.current ? Theme.pick-current : root.active ? Theme.pick : transparent;
     Text {
         x: 10px;
+        width: parent.width - 20px;
         text: root.text;
         font-size: 13px;
-        font-weight: root.current ? 600 : 400;
-        color: root.danger ? Theme.danger : root.current ? Theme.accent : Theme.text;
+        color: root.danger ? Theme.danger : Theme.text;
         vertical-alignment: center;
         height: parent.height;
+        overflow: elide;
     }
     ta := TouchArea {
         mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.move) {
+                root.hovered();
+            }
+        }
         clicked => {
             root.clicked();
         }
     }
 }
 
-// Una lista desplegable: muestra la opción elegida y, al tocarla, todas.
+// El buscador de las listas desplegables: qué opciones (sus posiciones)
+// contienen lo escrito, sin importar tildes ni mayúsculas. Lo pone Rust.
+export global Picker {
+    pure callback filter([string], string) -> [int];
+}
+
+// Una lista desplegable: muestra la opción elegida y, al tocarla, la lista
+// con su buscador, pegada al recuadro sin taparlo.
 component Dropdown inherits Rectangle {
     in property <[string]> options;
     in property <int> current;
     callback changed(int);
+    // Hasta 6 opciones caben enteras; con más, se ven 5 y el resto se
+    // desplaza. Abre hacia abajo, o hacia arriba si abajo casi no hay
+    // espacio, sin salirse de la ventana (de tamaño fijo: el contenido mide
+    // unos 514 px, con 48 px de barra de título).
+    property <int> rows: root.options.length <= 6 ? root.options.length : 5;
+    property <length> below: 514px - root.absolute-position.y - root.height - 16px;
+    property <length> above: root.absolute-position.y - 48px - 8px;
+    property <bool> up: root.below < 175px && root.above > root.below;
+    property <length> list-height: min(39px + 8px + root.rows * 32px,
+        root.up ? root.above : root.below);
     height: 30px;
     width: 190px;
     border-radius: 7px;
-    background: area.pressed ? Theme.selected : area.has-hover ? Theme.text.with-alpha(0.11) : Theme.text.with-alpha(0.065);
+    background: Theme.text.with-alpha(area.pressed || area.has-hover || popup.is-open ? 0.11 : 0.065);
     border-width: 1px;
     border-color: Theme.line.with-alpha(0.8);
-    animate background { duration: 100ms; }
+    animate background { duration: 150ms; }
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
@@ -1083,12 +1100,12 @@ component Dropdown inherits Rectangle {
             horizontal-stretch: 1;
             overflow: elide;
         }
-        // Flecha hacia abajo.
+        // Flecha hacia abajo; hacia arriba con la lista abierta.
         Path {
             y: (parent.height - self.height) / 2;
             width: 9px;
             height: 5px;
-            commands: "M 0 0 L 4.5 4.5 L 9 0";
+            commands: popup.is-open ? "M 0 4.5 L 4.5 0 L 9 4.5" : "M 0 0 L 4.5 4.5 L 9 0";
             stroke: Theme.dim;
             stroke-width: 1.4px;
         }
@@ -1100,31 +1117,138 @@ component Dropdown inherits Rectangle {
         }
     }
     popup := PopupWindow {
-        x: 0;
-        y: root.height + 4px;
-        width: root.width;
-        height: min(292px, root.options.length * 32px + 10px);
-        Rectangle {
-            background: Theme.background;
-            border-radius: 10px;
+        // Alineada a la derecha del recuadro; a la izquierda si está de ese lado.
+        x: root.absolute-position.x < 400px ? 0px : root.width - self.width;
+        y: root.up ? -self.height - 4px : root.height + 4px;
+        width: 240px;
+        height: root.list-height;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        // Lo que sobra cuando la búsqueda deja pocas opciones: tocarlo cierra.
+        TouchArea {
+            clicked => {
+                popup.close();
+            }
+        }
+        panel := Rectangle {
+            y: 0px;
+            height: root.up ? parent.height
+                : min(parent.height, 39px + 8px + max(1, self.matches.length) * 32px);
+            property <[int]> matches: Picker.filter(root.options, query.text);
+            property <int> active: root.current;
+            background: Theme.menu;
+            border-radius: 8px;
             border-width: 1px;
             border-color: Theme.line;
             drop-shadow-blur: 18px;
             drop-shadow-offset-y: 6px;
             drop-shadow-color: Theme.shadow-panel;
             clip: true;
-            Flickable {
-                content-height: options-list.preferred-height;
-                options-list := VerticalLayout {
-                    padding: 5px;
-                    for option[i] in root.options: MenuRow {
-                        text: option;
-                        current: i == root.current;
-                        clicked => {
-                            root.changed(i);
+
+            function choose(option: int) {
+                root.changed(option);
+                popup.close();
+            }
+            // Señala la opción `i` y la deja a la vista.
+            function point(i: int) {
+                self.active = Math.clamp(i, 0, max(0, self.matches.length - 1));
+                if (self.active * 32px < -list.content-y) {
+                    list.content-y = -self.active * 32px;
+                } else if ((self.active + 1) * 32px + 8px > list.height - list.content-y) {
+                    list.content-y = list.height - (self.active + 1) * 32px - 8px;
+                }
+            }
+            init => {
+                query.focus();
+                self.point(root.current);
+            }
+
+            FocusScope {
+                height: 38px;
+                y: 0px;
+                capture-key-pressed(event) => {
+                    if (event.text == Key.DownArrow) {
+                        panel.point(panel.active + 1);
+                        return accept;
+                    }
+                    if (event.text == Key.UpArrow) {
+                        panel.point(panel.active - 1);
+                        return accept;
+                    }
+                    if (event.text == Key.Return) {
+                        if (panel.matches.length > 0) {
+                            panel.choose(panel.matches[panel.active]);
                         }
+                        return accept;
+                    }
+                    if (event.text == Key.Escape) {
+                        popup.close();
+                        return accept;
+                    }
+                    reject
+                }
+                query := TextInput {
+                    x: 14px;
+                    width: parent.width - 28px;
+                    height: parent.height;
+                    font-size: 13px;
+                    color: Theme.text;
+                    selection-background-color: Theme.brand-strong.with-alpha(0.35);
+                    vertical-alignment: center;
+                    single-line: true;
+                    edited => {
+                        list.content-y = 0px;
+                        panel.active = 0;
                     }
                 }
+                if query.text == "": Text {
+                    x: 14px;
+                    height: parent.height;
+                    text: I18n.en ? "Search…" : "Buscar…";
+                    font-size: 13px;
+                    color: Theme.faint;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle {
+                y: 38px;
+                height: 1phx;
+                background: Theme.text.with-alpha(0.1);
+            }
+            list := Flickable {
+                y: 39px;
+                height: parent.height - 39px;
+                content-height: panel.matches.length * 32px + 8px;
+                for option[i] in panel.matches: MenuRow {
+                    x: 4px;
+                    y: 4px + i * 32px;
+                    width: list.width - (list.content-height > list.height + 1px ? 18px : 8px);
+                    text: root.options[option];
+                    current: option == root.current;
+                    active: i == panel.active;
+                    hovered => {
+                        panel.active = i;
+                    }
+                    clicked => {
+                        panel.choose(option);
+                    }
+                }
+            }
+            if panel.matches.length == 0: Text {
+                y: 39px;
+                height: 40px;
+                text: I18n.en ? "No results" : "Sin resultados";
+                font-size: 13px;
+                color: Theme.faint;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
+            ThemedScrollbar {
+                x: parent.width - self.width;
+                y: 39px;
+                height: parent.height - 39px;
+                content-height: list.content-height;
+                visible-height: list.height;
+                content-y <=> list.content-y;
             }
         }
     }
@@ -1179,20 +1303,20 @@ component Tick inherits Rectangle {
     width: 18px;
     height: 18px;
     border-radius: 5px;
-    background: root.filled ? Theme.accent : box-area.has-hover ? Theme.text.with-alpha(0.08) : transparent;
+    background: root.filled ? Theme.brand-strong : box-area.has-hover ? Theme.text.with-alpha(0.08) : transparent;
     border-width: root.filled ? 0px : 1.5px;
     border-color: Theme.dim.with-alpha(0.7);
     if root.on: Image {
         width: 11px;
         height: 11px;
         source: @image-url("icons/check.svg");
-        colorize: Theme.on-accent;
+        colorize: Theme.on-brand;
     }
     if !root.on && root.some: Rectangle {
         width: 9px;
         height: 2px;
         border-radius: 1px;
-        background: Theme.on-accent;
+        background: Theme.on-brand;
     }
     box-area := TouchArea {
         mouse-cursor: pointer;
@@ -1212,137 +1336,146 @@ component CommandRow inherits Rectangle {
     callback open-hotkey(ItemSetting, length, length, length, length);
     callback clear-hotkey(string);
 
-    // Como las filas de Raycast: 40 px y una línea del color de la ventana
-    // entre una y otra.
+    // Columnas fijas, contadas desde la derecha: la casilla, el atajo y el
+    // alias quedan siempre en el mismo sitio y el nombre usa lo que sobra
+    // (si no cabe, se corta él). Con un layout, un nombre largo empujaba lo
+    // demás y la lista se podía correr de lado.
+    property <length> tick-x: root.width - 12px - 18px;
+    property <length> hotkey-x: root.tick-x - 10px - 162px;
+    property <length> alias-x: root.hotkey-x - 10px - 78px;
+    property <length> name-x: 12px + 24px + 8px;
+    property <length> name-room: root.alias-x - 6px - root.name-x;
+
     height: 40px;
     background: row-area.has-hover ? Theme.text.with-alpha(0.03) : transparent;
+    animate background { duration: 120ms; }
     row-area := TouchArea { }
 
-    if !root.last: Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        background: Theme.window-solid;
+    if !root.last: Divider {
+        y: parent.height - self.height;
+        width: parent.width;
     }
 
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        spacing: 12px;
-        HorizontalLayout {
-            horizontal-stretch: 1;
-            spacing: 8px;
-            opacity: root.item.visible ? 1 : 0.42;
-            ItemIcon {
-                y: (parent.height - self.height) / 2;
-                data: root.item;
-            }
-            // El nombre se ve entero; si falta espacio se corta primero el detalle.
-            Text {
-                text: root.item.name;
-                font-size: 13px;
-                color: Theme.text;
-                vertical-alignment: center;
-                overflow: elide;
-                min-width: min(self.preferred-width, 140px);
-                horizontal-stretch: 0;
-            }
-            if root.show-detail: Text {
-                text: root.item.detail;
-                font-size: 11px;
-                color: Theme.faint;
-                vertical-alignment: center;
-                overflow: elide;
-                min-width: 0px;
-                horizontal-stretch: 1;
+    ItemIcon {
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        opacity: root.item.visible ? 1 : 0.42;
+        data: root.item;
+    }
+    name := Text {
+        x: root.name-x;
+        width: min(self.preferred-width, root.name-room);
+        height: parent.height;
+        text: root.item.name;
+        font-size: 13px;
+        color: Theme.text;
+        opacity: root.item.visible ? 1 : 0.42;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    // De qué herramienta es: solo si cabe entero y no repite el nombre.
+    detail := Text {
+        x: name.x + name.width + 8px;
+        width: self.preferred-width;
+        height: parent.height;
+        visible: root.show-detail && root.item.detail != root.item.name
+            && name.preferred-width + 8px + self.preferred-width <= root.name-room;
+        text: root.item.detail;
+        font-size: 11px;
+        color: Theme.faint;
+        opacity: root.item.visible ? 1 : 0.42;
+        vertical-alignment: center;
+    }
+    // Alias inline.
+    Rectangle {
+        x: root.alias-x;
+        width: 78px;
+        height: 28px;
+        y: (parent.height - self.height) / 2;
+        border-radius: 7px;
+        border-width: alias.has-focus ? 1px : 0px;
+        border-color: Theme.brand-strong;
+        background: alias.has-focus ? Theme.background : alias-area.has-hover ? Theme.text.with-alpha(0.06) : transparent;
+        opacity: root.item.visible ? 1 : 0.42;
+        alias-area := TouchArea {
+            mouse-cursor: text;
+            clicked => {
+                alias.focus();
             }
         }
-        // Alias inline.
-        Rectangle {
-            width: 90px;
-            height: 28px;
-            y: (parent.height - self.height) / 2;
-            border-radius: 7px;
-            border-width: alias.has-focus ? 1px : 0px;
-            border-color: Theme.accent;
-            background: alias.has-focus ? Theme.background : alias-area.has-hover ? Theme.text.with-alpha(0.06) : transparent;
-            opacity: root.item.visible ? 1 : 0.42;
-            alias-area := TouchArea {
-                mouse-cursor: text;
-                clicked => {
-                    alias.focus();
-                }
+        alias := TextInput {
+            x: 8px;
+            width: parent.width - 16px;
+            text: root.item.alias;
+            font-size: 12px;
+            color: Theme.text;
+            vertical-alignment: center;
+            single-line: true;
+            accepted => {
+                root.set-alias(root.item.key, self.text);
             }
-            alias := TextInput {
-                x: 8px;
-                width: parent.width - 16px;
-                text: root.item.alias;
-                font-size: 12px;
-                color: Theme.text;
-                vertical-alignment: center;
-                single-line: true;
-                accepted => {
+            changed has-focus => {
+                if (!self.has-focus && self.text != root.item.alias) {
                     root.set-alias(root.item.key, self.text);
                 }
-                changed has-focus => {
-                    if (!self.has-focus && self.text != root.item.alias) {
-                        root.set-alias(root.item.key, self.text);
-                    }
+            }
+        }
+        if alias.text == "": Text {
+            x: 8px;
+            text: "Alias";
+            font-size: 12px;
+            color: Theme.faint;
+            vertical-alignment: center;
+        }
+    }
+    // Atajo: abre el popover flotante estilo Raycast justo encima de este recuadro.
+    hotkey-cell := HorizontalLayout {
+        x: root.hotkey-x;
+        width: 162px;
+        height: parent.height;
+        spacing: 2px;
+        opacity: root.item.visible ? 1 : 0.42;
+        VerticalLayout {
+            alignment: center;
+            hotkey-btn := HotkeyRowTrigger {
+                width: 136px;
+                empty-text: I18n.en ? "Add hotkey" : "Agregar atajo";
+                keys: root.item.hotkey-keys;
+                clicked => {
+                    root.open-hotkey(
+                        root.item,
+                        hotkey-btn.absolute-position.x,
+                        hotkey-btn.absolute-position.y,
+                        hotkey-cell.width,
+                        hotkey-btn.height,
+                    );
                 }
             }
-            if alias.text == "": Text {
-                x: 8px;
-                text: "Alias";
-                font-size: 12px;
-                color: Theme.faint;
+        }
+        if root.item.hotkey-keys.length > 0: Rectangle {
+            width: 24px;
+            Text {
+                text: "×";
+                font-size: 15px;
+                color: clear-area.has-hover ? Theme.text : Theme.faint;
+                horizontal-alignment: center;
                 vertical-alignment: center;
             }
-        }
-        // Atajo: abre el popover flotante estilo Raycast justo encima de este recuadro.
-        hotkey-cell := HorizontalLayout {
-            width: 162px;
-            spacing: 2px;
-            opacity: root.item.visible ? 1 : 0.42;
-            VerticalLayout {
-                alignment: center;
-                hotkey-btn := HotkeyRowTrigger {
-                    width: 136px;
-                    empty-text: I18n.en ? "Add hotkey" : "Agregar atajo";
-                    keys: root.item.hotkey-keys;
-                    clicked => {
-                        root.open-hotkey(
-                            root.item,
-                            hotkey-btn.absolute-position.x,
-                            hotkey-btn.absolute-position.y,
-                            hotkey-cell.width,
-                            hotkey-btn.height,
-                        );
-                    }
-                }
-            }
-            if root.item.hotkey-keys.length > 0: Rectangle {
-                width: 24px;
-                Text {
-                    text: "×";
-                    font-size: 15px;
-                    color: clear-area.has-hover ? Theme.text : Theme.faint;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-                clear-area := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.clear-hotkey(root.item.key);
-                    }
+            clear-area := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.clear-hotkey(root.item.key);
                 }
             }
         }
-        // Casilla de activación.
-        Tick {
-            y: (parent.height - self.height) / 2;
-            on: root.item.visible;
-            clicked => {
-                root.set-visible(root.item.key, !root.item.visible);
-            }
+    }
+    // Casilla de activación.
+    Tick {
+        x: root.tick-x;
+        y: (parent.height - self.height) / 2;
+        on: root.item.visible;
+        clicked => {
+            root.set-visible(root.item.key, !root.item.visible);
         }
     }
 }
@@ -1415,16 +1548,16 @@ component ItemList inherits Rectangle {
                 }
             }
         }
-        Rectangle {
-            y: parent.height - 1px;
-            height: 1px;
-            background: Theme.window-solid;
+        Divider {
+            y: parent.height - self.height;
+            width: parent.width;
         }
     }
     item-list := ListView {
         y: root.head;
         height: parent.height - root.head;
         vertical-scrollbar-policy: always-off;
+        horizontal-scrollbar-policy: always-off;
         for item[i] in root.items: CommandRow {
             item: item;
             last: i == root.items.length - 1;
@@ -1460,8 +1593,8 @@ component RemovableList inherits VerticalLayout {
     for value[i] in root.values: VerticalLayout {
         Divider { }
         HorizontalLayout {
-            padding-left: 16px;
-            padding-right: 16px;
+            padding-left: 12px;
+            padding-right: 12px;
             height: 44px;
             spacing: 10px;
             Text {
@@ -1491,8 +1624,8 @@ component AddRow inherits VerticalLayout {
     callback add(string);
     Divider { }
     HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
+        padding-left: 12px;
+        padding-right: 12px;
         padding-top: 10px;
         padding-bottom: 10px;
         spacing: 8px;
@@ -1530,7 +1663,8 @@ component NavItem inherits Rectangle {
     callback clicked();
     height: 32px;
     border-radius: 6px;
-    background: root.selected ? Theme.selected : area.has-hover ? Theme.text.with-alpha(0.045) : transparent;
+    background: root.selected ? Theme.nav-selected : area.has-hover ? Theme.text.with-alpha(0.05) : transparent;
+    animate background { duration: 150ms; }
     area := TouchArea {
         mouse-cursor: pointer;
         clicked => {
@@ -1610,6 +1744,10 @@ export component Settings inherits Window {
     in-out property <bool> tray-icon;
     in property <int> language; // 0 sistema, 1 español, 2 inglés
     callback set-language(int);
+    // Moneda que usa la calculadora cuando no se escribe a cuál convertir.
+    in property <[string]> currencies;
+    in property <int> currency;
+    callback set-currency(int);
     in property <[string]> hotkey-keys;
     in property <string> hotkey-error;
     // --- Popover compartido para grabar cualquier atajo (global, app o comando) ---
@@ -1703,12 +1841,12 @@ export component Settings inherits Window {
     callback colors-set-names(int);
     in property <[ThemeTile]> dark-themes;
     in property <[ThemeTile]> light-themes;
+    // El elegido de cada lista.
+    in property <int> dark-theme;
+    in property <int> light-theme;
+    property <ThemeTile> active-theme: root.theme == 1
+        ? root.dark-themes[root.dark-theme] : root.light-themes[root.light-theme];
     in property <string> themes-error;
-    // Pestaña del selector de tema cuando "Seguir apariencia del sistema" está activo (-1 = seguir el modo actual).
-    property <int> theme-tab: -1;
-    property <bool> showing-dark-themes: root.follow-system
-        ? (root.theme-tab < 0 ? root.theme == 1 : root.theme-tab == 1)
-        : root.theme == 1;
     // Modificadores mantenidos mientras el diálogo de grabación está abierto.
     property <bool> rec-ctrl: false;
     property <bool> rec-alt: false;
@@ -1897,9 +2035,6 @@ export component Settings inherits Window {
     // --- Acerca de ---
     in property <string> version;
     in property <string> memory;
-    in property <string> config-folder;
-    callback open-config-folder();
-    callback open-config-file();
 
     callback search-edited(string);
     callback set-start-at-login(bool);
@@ -1927,8 +2062,8 @@ export component Settings inherits Window {
     HorizontalLayout {
         // --- Menú lateral estilo Raycast ---
         Rectangle {
+            // Sin fondo propio, como en Raycast: así resalta la página elegida.
             width: 230px;
-            background: Theme.text.with-alpha(0.028);
             VerticalLayout {
                 padding: 10px;
                 padding-top: 0px;
@@ -2112,7 +2247,7 @@ export component Settings inherits Window {
                                 width: 190px;
                                 height: 80px;
                                 Rectangle {
-                                    background: Theme.background;
+                                    background: Theme.menu;
                                     border-radius: 10px;
                                     border-width: 1px;
                                     border-color: Theme.line;
@@ -2176,7 +2311,11 @@ export component Settings inherits Window {
             width: parent.width;
             height: parent.height;
             vertical-scrollbar-policy: always-off;
+            // Nunca se desplaza de lado: el contenido mide lo que la ventana.
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
             content := VerticalLayout {
+                width: settings-scroll.visible-width;
                 padding-left: 16px;
                 padding-right: 16px;
                 padding-top: 16px;
@@ -2265,6 +2404,18 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
+                            title: I18n.en ? "Base currency" : "Moneda base";
+                            description: I18n.en ? "For conversions with no target, like “100 usd”" : "Para conversiones sin destino, como «100 usd»";
+                            Dropdown {
+                                options: root.currencies;
+                                current: root.currency;
+                                changed(i) => {
+                                    root.set-currency(i);
+                                }
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
                             title: I18n.en ? "Vermar Hotkey" : "Atajo de Vermar";
                             description: !root.hotkey-modal-open ? root.hotkey-error : "";
                             description-error: true;
@@ -2310,7 +2461,6 @@ export component Settings inherits Window {
                             Toggle {
                                 checked <=> root.follow-system;
                                 toggled => {
-                                    root.theme-tab = -1;
                                     root.set-follow-system(self.checked);
                                 }
                             }
@@ -2363,6 +2513,7 @@ export component Settings inherits Window {
                                 label: I18n.en ? "Compact" : "Compacto";
                                 compact: true;
                                 selected: root.window-compact;
+                                theme: root.active-theme;
                                 clicked => {
                                     root.window-compact = true;
                                     root.set-window-compact(true);
@@ -2372,6 +2523,7 @@ export component Settings inherits Window {
                                 label: I18n.en ? "Expanded" : "Expandido";
                                 compact: false;
                                 selected: !root.window-compact;
+                                theme: root.active-theme;
                                 clicked => {
                                     root.window-compact = false;
                                     root.set-window-compact(false);
@@ -2379,52 +2531,35 @@ export component Settings inherits Window {
                             }
                         }
                         Divider { }
-                        VerticalLayout {
-                            padding: 12px;
-                            spacing: 12px;
-                            HorizontalLayout {
-                                spacing: 12px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    horizontal-stretch: 1;
-                                    spacing: 4px;
-                                    Text {
-                                        text: I18n.en ? "Theme" : "Tema";
-                                        font-size: 13px;
-                                        color: Theme.text;
-                                    }
-                                    if root.themes-error != "": Text {
-                                        text: root.themes-error;
-                                        font-size: 11px;
-                                        color: Theme.danger;
-                                        overflow: elide;
-                                    }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        if root.follow-system: Segmented {
-                                            options: [I18n.en ? "Light" : "Claro", I18n.en ? "Dark" : "Oscuro"];
-                                            current: root.theme-tab < 0 ? root.theme : root.theme-tab;
-                                            changed(i) => {
-                                                root.theme-tab = i;
-                                            }
-                                        }
-                                    }
-                                }
+                        // Con la apariencia del sistema, un tema para cada modo.
+                        if root.follow-system || root.theme == 0: ThemeRow {
+                            title: !root.follow-system ? (I18n.en ? "Theme" : "Tema")
+                                : I18n.en ? "Light theme" : "Tema claro";
+                            themes: root.light-themes;
+                            current: root.light-theme;
+                            picked(id) => {
+                                root.pick-theme(id, false);
                             }
-                            if root.showing-dark-themes: ThemePicker {
-                                themes: root.dark-themes;
-                                picked(id) => {
-                                    root.pick-theme(id, true);
-                                }
+                        }
+                        if root.follow-system: Divider { }
+                        if root.follow-system || root.theme == 1: ThemeRow {
+                            title: !root.follow-system ? (I18n.en ? "Theme" : "Tema")
+                                : I18n.en ? "Dark theme" : "Tema oscuro";
+                            themes: root.dark-themes;
+                            current: root.dark-theme;
+                            picked(id) => {
+                                root.pick-theme(id, true);
                             }
-                            if !root.showing-dark-themes: ThemePicker {
-                                themes: root.light-themes;
-                                picked(id) => {
-                                    root.pick-theme(id, false);
-                                }
+                        }
+                        if root.themes-error != "": VerticalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-bottom: 10px;
+                            Text {
+                                text: root.themes-error;
+                                font-size: 11px;
+                                color: Theme.danger;
+                                overflow: elide;
                             }
                         }
                     }
@@ -2454,7 +2589,7 @@ export component Settings inherits Window {
                     if root.commands.length > 0: ItemList {
                         filter: root.commands-filter;
                         // Cabe en la ventana: solo se desplaza la lista.
-                        max-h: 336px;
+                        max-h: 328px;
                         items: root.commands;
                         on-count: root.commands-on;
                         set-all(on) => {
@@ -2551,7 +2686,7 @@ export component Settings inherits Window {
                                 SButton {
                                     text: root.apps-loading
                                         ? (I18n.en ? "Scanning…" : "Buscando…")
-                                        : (I18n.en ? "Rescan" : "Reescanear");
+                                        : (I18n.en ? "Refresh" : "Actualizar");
                                     enabled: !root.apps-loading;
                                     clicked => {
                                         root.apps-rescan();
@@ -2598,11 +2733,13 @@ export component Settings inherits Window {
                                         root.files-rebuild();
                                     }
                                 }
-                                Toggle {
-                                    y: (parent.height - self.height) / 2;
-                                    checked <=> root.files-enabled;
-                                    toggled => {
-                                        root.files-set-enabled(self.checked);
+                                VerticalLayout {
+                                    alignment: center;
+                                    Toggle {
+                                        checked <=> root.files-enabled;
+                                        toggled => {
+                                            root.files-set-enabled(self.checked);
+                                        }
                                     }
                                 }
                             }
@@ -2649,7 +2786,7 @@ export component Settings inherits Window {
                     if root.tool-id == "windows": Card {
                         SettingRow {
                             title: I18n.en ? "Gap between windows" : "Espacio entre ventanas";
-                            description: I18n.en ? "Space between tiled side-by-side windows." : "Entre dos ventanas acomodadas una al lado de la otra.";
+                            description: I18n.en ? "Between side-by-side windows." : "Entre ventanas que están lado a lado.";
                             Segmented {
                                 options: [I18n.en ? "None" : "Ninguno", "4 px", "8 px", "16 px"];
                                 current: root.wm-gap;
@@ -2661,7 +2798,7 @@ export component Settings inherits Window {
                         Divider { }
                         SettingRow {
                             title: I18n.en ? "Screen margin" : "Margen de la pantalla";
-                            description: I18n.en ? "Space between windows and screen edges." : "Entre las ventanas y el borde de la pantalla.";
+                            description: I18n.en ? "Between windows and the screen edge." : "Entre las ventanas y el borde.";
                             Segmented {
                                 options: [I18n.en ? "None" : "Ninguno", "4 px", "8 px", "16 px"];
                                 current: root.wm-screen-gap;
@@ -2673,7 +2810,7 @@ export component Settings inherits Window {
                         Divider { }
                         SettingRow {
                             title: I18n.en ? "Cycle on repeat" : "Cambiar al repetir";
-                            description: I18n.en ? "Repeating a half cycles to ⅔ and then ⅓." : "Repetir una mitad la pasa a ⅔ y después a ⅓.";
+                            description: I18n.en ? "Repeating a half switches to ⅔, then ⅓." : "Repetir una mitad la pasa a ⅔ y luego a ⅓.";
                             Toggle {
                                 checked <=> root.wm-cycle;
                                 toggled => {
@@ -2687,7 +2824,7 @@ export component Settings inherits Window {
                     if root.tool-id == "colors": Card {
                         SettingRow {
                             title: I18n.en ? "Copy format" : "Formato al copiar";
-                            description: (I18n.en ? "Enter and “Pick Color” copy as: " : "Enter y «Elegir color» copian así: ") + root.colors-example;
+                            description: (I18n.en ? "Copied as " : "Se copia así: ") + root.colors-example;
                             Dropdown {
                                 options: root.colors-formats;
                                 current: root.colors-format;
@@ -2711,7 +2848,7 @@ export component Settings inherits Window {
                         Divider { }
                         SettingRow {
                             title: I18n.en ? "Show color name when picking" : "Decir el nombre al elegir";
-                            description: I18n.en ? "The “Pick Color” toast also shows the color's name." : "El aviso de «Elegir color» también dice cómo se llama.";
+                            description: I18n.en ? "Included in the “Pick Color” notice." : "Sale en el aviso de «Elegir color».";
                             Toggle {
                                 checked <=> root.colors-show-name;
                                 toggled => {
@@ -2722,7 +2859,7 @@ export component Settings inherits Window {
                         Divider { }
                         SettingRow {
                             title: I18n.en ? "Names per group" : "Nombres por grupo";
-                            description: I18n.en ? "How many are shown per group in Color Names." : "Cuántos muestra cada grupo en Nombres de colores.";
+                            description: I18n.en ? "How many each group shows." : "Cuántos muestra cada grupo.";
                             Segmented {
                                 options: ["5", "10", "25", I18n.en ? "All" : "Todos"];
                                 current: root.colors-names;
@@ -2763,7 +2900,7 @@ export component Settings inherits Window {
                         Divider { }
                         SettingRow {
                             title: I18n.en ? "Secondary language" : "Idioma secundario";
-                            description: I18n.en ? "Used when the text is already in the primary language." : "Si el texto ya está en el principal.";
+                            description: I18n.en ? "If the text is already in the primary one." : "Si el texto ya está en el principal.";
                             Dropdown {
                                 options: root.tr-languages;
                                 current: root.tr-lang2;
@@ -2786,7 +2923,7 @@ export component Settings inherits Window {
                         }
                     }
                     if root.tool-id == "translate": SectionHeading {
-                        text: I18n.en ? "Quick Translate: translate to" : "Traducción rápida: traducir a";
+                        text: I18n.en ? "Quick Translate" : "Traducción rápida";
                     }
                     if root.tool-id == "translate": Card {
                         for lang[i] in root.tr-quick: VerticalLayout {
@@ -2804,10 +2941,10 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         HorizontalLayout {
-                            padding-left: 16px;
-                            padding-right: 16px;
+                            padding-left: 12px;
+                            padding-right: 12px;
                             padding-top: 10px;
-                            padding-bottom: 12px;
+                            padding-bottom: 10px;
                             spacing: 8px;
                             Dropdown {
                                 options: root.tr-languages;
@@ -2849,7 +2986,7 @@ export component Settings inherits Window {
                             Divider { }
                             SettingRow {
                                 title: I18n.en ? "History limit" : "Límite del historial";
-                                description: I18n.en ? "Maximum number of saved items." : "Cantidad máxima de elementos guardados.";
+                                description: I18n.en ? "Maximum number of saved items." : "Cuántos elementos se guardan.";
                                 NumberStepper {
                                     minimum: 10;
                                     maximum: 2000;
@@ -2864,7 +3001,7 @@ export component Settings inherits Window {
                         Card {
                             SettingRow {
                                 title: I18n.en ? "Ignored apps" : "Apps ignoradas";
-                                description: I18n.en ? "Copied content from these apps is never saved." : "Su contenido copiado nunca se guarda.";
+                                description: I18n.en ? "What you copy in them is never saved." : "Lo que copias en ellas no se guarda.";
                             }
                             RemovableList {
                                 values: root.clip-ignore;
@@ -2885,7 +3022,7 @@ export component Settings inherits Window {
                     if root.tool-id == "snippets": Card {
                         SettingRow {
                             title: I18n.en ? "Your snippets" : "Tus snippets";
-                            description: I18n.en ? "Use {date} and {time} for automatic expansion." : "Usa {fecha} y {hora} para rellenado automático.";
+                            description: I18n.en ? "{date} and {time} fill in automatically." : "{fecha} y {hora} se llenan solas.";
                             SButton {
                                 text: I18n.en ? "New snippet" : "Nuevo snippet";
                                 primary: true;
@@ -2897,7 +3034,7 @@ export component Settings inherits Window {
                         if root.snippet-editing: VerticalLayout {
                             Divider { }
                             VerticalLayout {
-                                padding: 16px;
+                                padding: 12px;
                                 spacing: 10px;
                                 HorizontalLayout {
                                     spacing: 10px;
@@ -2957,9 +3094,9 @@ export component Settings inherits Window {
                             property <bool> confirm: false;
                             Divider { }
                             HorizontalLayout {
-                                padding-left: 16px;
-                                padding-right: 16px;
-                                height: 48px;
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                height: 46px;
                                 spacing: 10px;
                                 Text {
                                     text: snippet.keyword;
@@ -3119,7 +3256,7 @@ export component Settings inherits Window {
                         Card {
                             SettingRow {
                                 title: I18n.en ? "Close on action" : "Cerrar al usar una acción";
-                                description: I18n.en ? "Vermar closes after playing, pausing, adding to queue…" : "Vermar se cierra al reproducir, pausar, agregar a la cola…";
+                                description: I18n.en ? "For example, when playing or pausing." : "Por ejemplo, al reproducir o pausar.";
                                 Toggle {
                                     checked <=> root.spotify-close;
                                     toggled => {
@@ -3224,30 +3361,13 @@ export component Settings inherits Window {
                     Card {
                         SettingRow {
                             title: I18n.en ? "Memory usage" : "Uso de memoria";
-                            description: I18n.en ? "Current background memory usage of Vermar." : "Consumo actual de Vermar en segundo plano.";
+                            description: I18n.en ? "What Vermar is using right now." : "Lo que usa Vermar en este momento.";
                             Text {
                                 text: root.memory;
                                 font-size: 14px;
                                 font-weight: 600;
                                 color: Theme.text;
                                 vertical-alignment: center;
-                            }
-                        }
-                        Divider { }
-                        SettingRow {
-                            title: I18n.en ? "Configuration" : "Configuración";
-                            description: root.config-folder;
-                            SButton {
-                                text: I18n.en ? "Open config.toml" : "Abrir config.toml";
-                                clicked => {
-                                    root.open-config-file();
-                                }
-                            }
-                            SButton {
-                                text: I18n.en ? "Open folder" : "Abrir carpeta";
-                                clicked => {
-                                    root.open-config-folder();
-                                }
                             }
                         }
                     }

@@ -22,6 +22,11 @@ export global Theme {
     in-out property <color> border: #ffffff1f;
     in-out property <color> shadow: #00000040;
     in-out property <color> danger: #dc2626;
+    // El color propio del tema (el de selección: morado en Dawn, azul
+    // lavanda en Sky…). En los temas sin color propio (Raycast claro y
+    // oscuro) es el acento azul. Puro no se usa: en el buscador el tema se
+    // ve en tonos suaves sobre el fondo, y Ajustes usa esos mismos tonos.
+    in-out property <color> brand: #a46bf5;
 
     // Fondo de las ventanas, como el de Raycast: degradado de arriba hacia
     // abajo, semitransparente sobre el desenfoque de Windows (lo de atrás se
@@ -69,6 +74,20 @@ export global Theme {
     out property <color> notice-bad: is-dark ? #ff6363 : #e5484d;
     // Texto legible sobre botones con color de acento (oscuro sobre acentos pastel).
     out property <color> on-accent: (accent.red * 0.299 + accent.green * 0.587 + accent.blue * 0.114) > 162 ? #14141c : white;
+    // La página elegida en Ajustes: el color de selección del tema al 10 %,
+    // como en los Ajustes de Raycast (medido en Dawn: #eadffc sobre #f8f3fc).
+    // En los oscuros va un poco más fuerte para que se note igual.
+    out property <color> nav-selected: tint.with-alpha(is-dark ? 0.2 : 0.1);
+    // Las listas desplegables abiertas: el fondo, un poco más oscuro que la
+    // ventana (más claro en los oscuros), y con el color del tema la opción
+    // que se señala y la elegida.
+    out property <color> menu: text.mix(background-secondary, 0.05);
+    out property <color> pick: tint.with-alpha(is-dark ? 0.18 : 0.06);
+    out property <color> pick-current: tint.with-alpha(is-dark ? 0.32 : 0.11);
+    // Medio: al 60 %, para interruptores, casillas y botones (se ve, pero
+    // sin gritar, y la bolita blanca resalta).
+    out property <color> brand-strong: brand.mix(background, 0.6);
+    out property <color> on-brand: (brand-strong.red * 0.299 + brand-strong.green * 0.587 + brand-strong.blue * 0.114) > 162 ? #14141c : white;
 
     // Escala física activa de la ventana y rasterización 1:1 de íconos vectoriales.
     in-out property <float> scale: 0.0;

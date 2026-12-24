@@ -131,13 +131,13 @@ pub const COMMANDS: &[(&str, &str, &str, Op)] = &[
     ),
     (
         "next-display",
-        "Mover a la siguiente pantalla",
+        "Mover a pantalla siguiente",
         "Move to Next Display",
         Op::NextScreen,
     ),
     (
         "previous-display",
-        "Mover a la pantalla anterior",
+        "Mover a pantalla anterior",
         "Move to Previous Display",
         Op::PreviousScreen,
     ),
