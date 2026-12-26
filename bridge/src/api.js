@@ -7,6 +7,7 @@ const fs = require("fs");
 const path = require("path");
 const { send, request } = require("./channel");
 const { Icon, Color } = require("./names");
+const { OAuth } = require("./oauth");
 
 const h = React.createElement;
 
@@ -281,7 +282,13 @@ class Toast {
   async hide() { this._shown = false; send({ t: "toast", id: this._id, hide: true }); }
   _update() {
     if (!this._shown) return;
-    const { style, title, message } = this._options;
+    const { style, title } = this._options;
+    let { message } = this._options;
+    // Si falló su parte en Rust y la extensión no dice por qué, se agrega.
+    if (style === Toast.Style.Failure && !message && globalThis.__vermarNativeError) {
+      message = globalThis.__vermarNativeError;
+      globalThis.__vermarNativeError = undefined;
+    }
     send({ t: "toast", id: this._id, style, title: String(title ?? ""), message: message == null ? undefined : String(message) });
   }
 }
@@ -425,7 +432,11 @@ class Cache {
   set(key, value) { this._data[key] = value; this._save(); this._notify(key, value); }
   remove(key) { const had = key in this._data; delete this._data[key]; this._save(); this._notify(key, undefined); return had; }
   clear(options) { this._data = {}; this._save(); if (options?.notifySubscribers !== false) this._notify(undefined, undefined); }
-  subscribe(fn) { this._subscribers.push(fn); return () => { this._subscribers = this._subscribers.filter((s) => s !== fn); }; }
+  // Con flecha: `useCachedState` la pasa suelta, sin su `this`.
+  subscribe = (fn) => {
+    this._subscribers.push(fn);
+    return () => { this._subscribers = this._subscribers.filter((s) => s !== fn); };
+  };
   _save() { this._file.write(this._data); }
   _notify(key, value) { for (const s of this._subscribers) s(key, value); }
 }
@@ -441,7 +452,6 @@ function unavailable(name) {
   });
 }
 const AI = Object.assign(unavailable("Raycast AI"), {});
-const OAuth = { PKCEClient: unavailable("OAuth"), RedirectMethod: { Web: "web", App: "app", AppURI: "appURI" } };
 const BrowserExtension = { getContent: unavailable("BrowserExtension"), getTabs: async () => [] };
 const WindowManagement = unavailable("WindowManagement");
 const Tool = {};

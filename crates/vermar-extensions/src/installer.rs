@@ -37,6 +37,8 @@ struct TreeEntry {
 #[derive(Deserialize)]
 struct InstallReply {
     ok: bool,
+    #[serde(default)]
+    code: Option<String>,
     error: Option<String>,
 }
 
@@ -160,7 +162,7 @@ pub fn install(slug: &str) -> Result<(), String> {
     })?;
 
     download_files(&agent, slug, &files, &download_dir)?;
-    run_bridge_installer(&install_js, &download_dir, &build_dir)?;
+    run_bridge_installer(&install_js, &download_dir, &build_dir, slug)?;
 
     let final_dir = ext_root.join(slug);
     if final_dir.exists() {
@@ -378,11 +380,33 @@ fn download_one(agent: &ureq::Agent, slug: &str, rel: &str, dest: &Path) -> Resu
     Ok(())
 }
 
-fn run_bridge_installer(install_js: &Path, from: &Path, to: &Path) -> Result<(), String> {
+/// Los problemas que el instalador reconoce, en el idioma elegido.
+fn known_problem(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "mac-only" => t("Esta extensión es solo para Mac.", "This extension is Mac only."),
+        "oauth" => t(
+            "Todavía no es compatible: pide iniciar sesión con una cuenta de Raycast.",
+            "Not supported yet: it requires signing in through Raycast.",
+        ),
+        "rust-missing" => t(
+            "Tiene una parte en Rust que todavía no está compilada. Para usarla hace falta Rust (rustup.rs).",
+            "Part of it is written in Rust and isn't compiled yet. Using it requires Rust (rustup.rs).",
+        ),
+        _ => return None,
+    })
+}
+
+fn run_bridge_installer(
+    install_js: &Path,
+    from: &Path,
+    to: &Path,
+    slug: &str,
+) -> Result<(), String> {
     let mut cmd = Command::new("node");
     cmd.arg(install_js)
         .arg(from)
         .arg(to)
+        .arg(slug)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -414,6 +438,8 @@ fn run_bridge_installer(install_js: &Path, from: &Path, to: &Path) -> Result<(),
     {
         return if reply.ok {
             Ok(())
+        } else if let Some(known) = reply.code.as_deref().and_then(known_problem) {
+            Err(known.into())
         } else {
             Err(reply.error.unwrap_or_else(|| {
                 t(

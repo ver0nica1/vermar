@@ -28,6 +28,34 @@ export struct ToolNav {
     active: bool,
 }
 
+// Una extensión de Raycast instalada, en el menú lateral.
+export struct ExtensionNav {
+    name: string,
+    icon: image,
+    has-icon: bool,
+}
+
+// Una opción de una extensión de Raycast.
+export struct PreferenceRow {
+    key: string,
+    title: string,
+    description: string,
+    // "text", "password", "checkbox", "dropdown", "path" (archivo, carpeta o
+    // app) o "action" (un botón; `placeholder` es lo que dice).
+    kind: string,
+    text: string,
+    placeholder: string,
+    checked: bool,
+    options: [string],
+    current: int,
+}
+
+// Las opciones de toda la extensión (`heading` vacío) o las de un comando.
+export struct PreferenceGroup {
+    heading: string,
+    rows: [PreferenceRow],
+}
+
 // La página de una herramienta (como la de una extensión en Raycast).
 export struct ToolPage {
     name: string,
@@ -37,6 +65,10 @@ export struct ToolPage {
     core: bool,
     // De la Tienda: se desinstala (menú ⋯) en vez de apagarse.
     store: bool,
+    // El ícono de una extensión de Raycast (las de Vermar usan `glyph`).
+    icon: image,
+    small-icon: image,
+    has-icon: bool,
 }
 
 // Una app en la sección Aplicaciones (o un comando en Comandos y scripts).
@@ -1657,6 +1689,9 @@ component AddRow inherits VerticalLayout {
 component NavItem inherits Rectangle {
     in property <string> title;
     in property <string> glyph;
+    // El ícono propio de una extensión; si no tiene, `glyph`.
+    in property <image> icon;
+    in property <bool> has-icon;
     in property <bool> selected;
     in property <bool> dimmed;
     opacity: root.dimmed ? 0.48 : 1;
@@ -1675,10 +1710,19 @@ component NavItem inherits Rectangle {
         padding-left: 6px;
         padding-right: 6px;
         spacing: 8px;
-        GlyphTile {
+        Rectangle {
             y: (parent.height - self.height) / 2;
-            name: root.glyph;
-            size: 22px;
+            width: 22px;
+            height: 22px;
+            if root.has-icon: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.icon;
+            }
+            if !root.has-icon: GlyphTile {
+                name: root.glyph;
+                size: 22px;
+            }
         }
         Text {
             text: root.title;
@@ -1914,6 +1958,15 @@ export component Settings inherits Window {
     callback tool-uninstall();
     callback tool-open-store();
 
+    // --- Extensiones de Raycast (sus páginas empiezan en 1000) ---
+    in property <[ExtensionNav]> extensions;
+    in property <[PreferenceGroup]> preferences;
+    callback open-extension(int);
+    callback preference-text(string, string);
+    callback preference-checked(string, bool);
+    callback preference-picked(string, int);
+    callback preference-browse(string);
+
     // Abre lo que encontró el buscador.
     public function go-hit(hit: SearchHit) {
         // Al cambiar de página desaparece la lista (y con ella `hit`).
@@ -1931,7 +1984,10 @@ export component Settings inherits Window {
         root.commands-filter = "";
         root.commands-filter-edited("");
         root.page = page;
-        if (page >= 10 && page - 10 < root.tools.length) {
+        if (page >= 1000) {
+            root.tool-id = "extension";
+            root.open-extension(page - 1000);
+        } else if (page >= 10 && page - 10 < root.tools.length) {
             root.tool-id = root.tools[page - 10].id;
             root.open-tool(page - 10);
         }
@@ -2153,6 +2209,26 @@ export component Settings inherits Window {
                                 }
                             }
                         }
+                        if root.extensions.length > 0: HorizontalLayout {
+                            padding-left: 8px;
+                            padding-top: 12px;
+                            padding-bottom: 4px;
+                            Text {
+                                text: I18n.en ? "Extensions" : "Extensiones";
+                                font-size: 11px;
+                                color: Theme.faint;
+                            }
+                        }
+                        for ext[i] in root.extensions: NavItem {
+                            title: ext.name;
+                            glyph: "store";
+                            icon: ext.icon;
+                            has-icon: ext.has-icon;
+                            selected: root.search == "" && root.page == 1000 + i;
+                            clicked => {
+                                root.go(1000 + i);
+                            }
+                        }
                     }
                 }
             }
@@ -2189,7 +2265,12 @@ export component Settings inherits Window {
                     spacing: 10px;
                     if root.search == "": VerticalLayout {
                         alignment: center;
-                        GlyphTile {
+                        if root.page >= 10 && root.tool.has-icon: Image {
+                            width: 20px;
+                            height: 20px;
+                            source: root.tool.small-icon;
+                        }
+                        if root.page < 10 || !root.tool.has-icon: GlyphTile {
                             name: root.page >= 10 ? root.tool.glyph : root.sections[root.page].glyph;
                             size: 20px;
                         }
@@ -2621,7 +2702,12 @@ export component Settings inherits Window {
                         padding-bottom: 10px;
                         HorizontalLayout {
                             alignment: center;
-                            GlyphTile {
+                            if root.tool.has-icon: Image {
+                                width: 68px;
+                                height: 68px;
+                                source: root.tool.icon;
+                            }
+                            if !root.tool.has-icon: GlyphTile {
                                 name: root.tool.glyph;
                                 size: 68px;
                             }
@@ -3296,6 +3382,66 @@ export component Settings inherits Window {
                                     current: root.spotify-library;
                                     changed(i) => {
                                         root.spotify-set-library(i);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // --- Opciones de una extensión de Raycast ---
+                    if root.tool-id == "extension": VerticalLayout {
+                        spacing: 4px;
+                        for group in root.preferences: VerticalLayout {
+                            spacing: 4px;
+                            if group.heading != "": SectionHeading {
+                                text: group.heading;
+                            }
+                            Card {
+                                for pref[i] in group.rows: VerticalLayout {
+                                    if i > 0: Divider { }
+                                    SettingRow {
+                                        title: pref.title;
+                                        description: pref.kind == "path" && pref.text != "" ? pref.text : pref.description;
+                                        if pref.kind == "text" || pref.kind == "password": SInput {
+                                            width: 190px;
+                                            text: pref.text;
+                                            placeholder-text: pref.placeholder;
+                                            password: pref.kind == "password";
+                                            edited(text) => {
+                                                root.preference-text(pref.key, text);
+                                            }
+                                        }
+                                        if pref.kind == "checkbox": Toggle {
+                                            checked: pref.checked;
+                                            toggled => {
+                                                root.preference-checked(pref.key, self.checked);
+                                            }
+                                        }
+                                        if pref.kind == "dropdown": Dropdown {
+                                            options: pref.options;
+                                            current: pref.current;
+                                            changed(i) => {
+                                                root.preference-picked(pref.key, i);
+                                            }
+                                        }
+                                        if pref.kind == "path" && pref.text != "": SButton {
+                                            text: I18n.en ? "Clear" : "Quitar";
+                                            clicked => {
+                                                root.preference-text(pref.key, "");
+                                            }
+                                        }
+                                        if pref.kind == "action": SButton {
+                                            text: pref.placeholder;
+                                            clicked => {
+                                                root.preference-browse(pref.key);
+                                            }
+                                        }
+                                        if pref.kind == "path": SButton {
+                                            text: I18n.en ? "Choose…" : "Elegir…";
+                                            clicked => {
+                                                root.preference-browse(pref.key);
+                                            }
+                                        }
                                     }
                                 }
                             }

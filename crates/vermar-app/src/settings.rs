@@ -15,11 +15,13 @@ use slint::{
     VecModel,
 };
 use vermar_core::{Icon, i18n, t};
+use vermar_extensions::manifest::{Preference, PreferenceKind};
+use vermar_extensions::{Extension, login, preferences::Saved};
 
 use crate::config::{self, DEFAULT_HOTKEY, Theme, UiSize};
 use crate::icons::{IconCache, shell_key};
 use crate::{
-    APP, ItemSetting, SearchHit, Settings, SnippetRow, ThemeTile, actions, hotkey, live, theme, win,
+    APP, ItemSetting, PreferenceGroup, PreferenceRow, SearchHit, Settings, SnippetRow, ThemeTile, actions, hotkey, live, theme, win,
 };
 
 thread_local! {
@@ -42,6 +44,12 @@ thread_local! {
     static TOOL_COMMANDS: RefCell<Option<Rc<ItemsModel>>> = const { RefCell::new(None) };
     /// La herramienta abierta (índice en `tools::TOOLS`).
     static CURRENT_TOOL: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// La extensión de Raycast abierta (el nombre de su carpeta).
+    static CURRENT_EXT: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Las extensiones del menú lateral, en orden: solo se vuelve a armar si cambian.
+    static EXT_NAV: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Las opciones de la extensión abierta, por grupos (ver [`preference_groups`]).
+    static PREFERENCES: RefCell<Vec<Rc<VecModel<PreferenceRow>>>> = const { RefCell::new(Vec::new()) };
     /// Revisa cuándo termina de indexar y actualiza la memoria en "Acerca de".
     static TICK: slint::Timer = slint::Timer::default();
     /// Palabra original del snippet que se está editando ("" = nuevo).
@@ -420,9 +428,22 @@ fn search_hits(app: &crate::App, text: &str) -> Vec<SearchHit> {
         return Vec::new();
     }
     let cfg = app.config.borrow();
-    // Las de la Tienda que no están instaladas no tienen página.
-    let shown = |t: &crate::tools::Tool| t.store.is_none() || crate::tools::is_active(&cfg, t.id);
     let mut pages: Vec<(u8, SearchHit)> = Vec::new();
+    // Las de la Tienda que no están instaladas no tienen página.
+    for (i, ext) in app.extensions.installed().iter().enumerate() {
+        if let Some(rank) = words.rank(&ext.title, &ext.name) {
+            pages.push((
+                rank,
+                SearchHit {
+                    title: ext.title.as_str().into(),
+                    section: t("Extensión", "Extension").into(),
+                    page: EXT_PAGE + i as i32,
+                    command: SharedString::new(),
+                },
+            ));
+        }
+    }
+    let shown = |t: &crate::tools::Tool| t.store.is_none() || crate::tools::is_active(&cfg, t.id);
     for tool in crate::tools::TOOLS.iter().filter(|t| shown(t)) {
         let kw = tool.store.as_ref().map_or("", |s| s.keywords);
         let more = format!("{} {} {} {kw}", tool.id, tool.name, tool.name_en);
@@ -484,6 +505,12 @@ fn search_hits(app: &crate::App, text: &str) -> Vec<SearchHit> {
 
 /// El texto gris de un comando en Ajustes: la herramienta de la que es.
 fn section_of(provider: &str, item: &vermar_core::ResultItem) -> String {
+    // En las extensiones de Raycast, `alt_title` es el nombre de la extensión.
+    if provider == "extensions"
+        && let Some(ext) = &item.alt_title
+    {
+        return ext.to_string();
+    }
     crate::tools::tool_name_of(provider, &item.key).map_or_else(|| item.subtitle.clone(), str::to_string)
 }
 
@@ -663,6 +690,30 @@ pub fn spotify_page() -> i32 {
     crate::tools::page_of("spotify")
 }
 
+/// Las páginas de las extensiones de Raycast empiezan aquí (ver settings.slint).
+const EXT_PAGE: i32 = 1000;
+
+/// Abre la página de la extensión `slug`. `missing`: la opción que falta llenar.
+pub fn open_extension(slug: &str, missing: Option<&str>) {
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    let list = app.extensions.installed();
+    let Some(i) = list.iter().position(|e| e.name == slug) else {
+        return;
+    };
+    open_page(EXT_PAGE + i as i32);
+    if let Some(missing) = missing {
+        let title = &list[i].title;
+        let msg = if i18n::is_en() {
+            format!("To use {title}, first fill in “{missing}”.")
+        } else {
+            format!("Para usar {title}, primero llena «{missing}».")
+        };
+        show_status(&msg, true);
+    }
+}
+
 /// Abre la ventana en una página (o la trae al frente en esa página).
 pub fn open_page(page: i32) {
     open();
@@ -754,6 +805,11 @@ fn apply_scale(window: &Settings, flash: bool) {
     }
     theme::set_logos!(window, target);
     LAST_LOGO_SCALE.with(|s| s.set(target));
+    // Los íconos de las extensiones, al tamaño nuevo.
+    if let Some(app) = APP.with(|a| a.borrow().clone()) {
+        EXT_NAV.with(|n| n.borrow_mut().clear());
+        refresh_extensions(window, &app);
+    }
     if flash {
         // Vuelve a aparecer en 220 ms, cuando ya tiene su tamaño y se redibujó.
         let start = std::time::Instant::now();
@@ -809,6 +865,8 @@ pub fn open() {
         window.set_tool_commands(ModelRc::from(model.clone()));
         TOOL_COMMANDS.with(|m| *m.borrow_mut() = Some(model));
         CURRENT_TOOL.with(|c| c.set(None));
+        CURRENT_EXT.with(|c| c.borrow_mut().take());
+        EXT_NAV.with(|n| n.borrow_mut().clear());
         COMMANDS_FILTER.with(|f| f.borrow_mut().clear());
     }
     window.set_version(env!("CARGO_PKG_VERSION").into());
@@ -1011,6 +1069,9 @@ pub fn refresh() {
             .collect::<Vec<_>>(),
     )));
     refresh_apps(&window);
+    // La de Raycast usa la misma app de Spotify.
+    app.extensions.set_known_client("spotify-player", &cfg.spotify.client_id);
+    refresh_extensions(&window, &app);
     refresh_commands(&window, &app, &cfg);
     refresh_tools(&window, &cfg);
     refresh_files(&window, &cfg);
@@ -1219,12 +1280,15 @@ fn refresh_commands(window: &Settings, app: &crate::App, cfg: &config::Config) {
     tagged.sort_by_cached_key(|(provider, item)| command_order(provider, &item.subtitle, &item.title));
     // Los de la herramienta abierta, para su página.
     let current = CURRENT_TOOL.with(|c| c.get());
+    let current_ext = CURRENT_EXT.with(|c| c.borrow().as_ref().map(|slug| format!("ext:{slug}/")));
     let mut mine: Vec<vermar_core::ResultItem> = Vec::new();
     let words = Words::new(&COMMANDS_FILTER.with(|f| f.borrow().clone()));
     let alias = |key: &str| cfg.items.get(key).map(|i| i.alias.as_str()).unwrap_or_default();
     let mut commands = Vec::with_capacity(tagged.len());
     for (provider, item) in tagged {
-        if current.is_some() && crate::tools::tool_of(provider, &item.key) == current {
+        if current.is_some() && crate::tools::tool_of(provider, &item.key) == current
+            || current_ext.as_ref().is_some_and(|ext| item.key.starts_with(ext))
+        {
             mine.push(item.clone());
         }
         // También por la herramienta («spotify») y por el alias.
@@ -1465,6 +1529,15 @@ pub fn show_status(message: &str, error: bool) {
             })
         }
     });
+}
+
+fn show_uninstalled(title: &str) {
+    let msg = if i18n::is_en() {
+        format!("{title} was uninstalled. You can reinstall it from the Store.")
+    } else {
+        format!("{title} se desinstaló. Puedes volver a instalarla desde la Tienda.")
+    };
+    show_status(&msg, false);
 }
 
 /// Carpetas de apps portables de la configuración, como texto.
@@ -1939,9 +2012,11 @@ fn wire(window: &Settings) {
 
     // --- Portapapeles y snippets ---
     window.on_open_tool(|i| {
+        CURRENT_EXT.with(|c| c.borrow_mut().take());
         CURRENT_TOOL.with(|c| c.set(Some(i.max(0) as usize)));
         refresh();
     });
+    wire_extensions(window);
     window.on_tool_set_active(|on| {
         if let Some(i) = CURRENT_TOOL.with(|c| c.get())
             && let Err(e) = crate::tools::set_active(i, on)
@@ -1954,6 +2029,17 @@ fn wire(window: &Settings) {
     });
     let weak = window.as_weak();
     window.on_tool_uninstall(move || {
+        if let Some(slug) = CURRENT_EXT.with(|c| c.borrow().clone()) {
+            let title = current_extension().map(|e| e.title).unwrap_or_default();
+            if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                // Al desinstalarla, `refresh` la saca del menú y vuelve a General.
+                crate::store::uninstall_extension(&app, &slug);
+            }
+            if CURRENT_EXT.with(|c| c.borrow().is_none()) {
+                show_uninstalled(&title);
+            }
+            return;
+        }
         let Some(i) = CURRENT_TOOL.with(|c| c.get()) else {
             return;
         };
@@ -1963,21 +2049,13 @@ fn wire(window: &Settings) {
             window.invoke_go(0);
         }
         if let Some(tool) = crate::tools::TOOLS.get(i) {
-            let msg = if i18n::is_en() {
-                format!(
-                    "{} was uninstalled. You can reinstall it from the Store.",
-                    tool.title()
-                )
-            } else {
-                format!(
-                    "{} se desinstaló. Puedes volver a instalarla desde la Tienda.",
-                    tool.title()
-                )
-            };
-            show_status(&msg, false);
+            show_uninstalled(tool.title());
         }
     });
     window.on_tool_open_store(|| {
+        if let Some(slug) = CURRENT_EXT.with(|c| c.borrow().clone()) {
+            return crate::open_store_extension(&slug);
+        }
         if let Some(i) = CURRENT_TOOL.with(|c| c.get()) {
             crate::open_store_page(i);
         }
@@ -2486,12 +2564,383 @@ fn refresh_tools(window: &Settings, cfg: &config::Config) {
         return;
     };
     window.set_tool(crate::ToolPage {
+        icon: Default::default(),
+        small_icon: Default::default(),
+        has_icon: false,
         name: tool.title().into(),
         description: tool.desc().into(),
         glyph: tool.glyph.into(),
         active: is_active(cfg, tool.id),
         core: tool.core,
         store: tool.store.is_some(),
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Extensiones de Raycast (debajo de las herramientas)
+// ---------------------------------------------------------------------------
+
+/// La escala con la que se ve la ventana. No la de Slint: al abrirla todavía
+/// dice 1.0, y los íconos saldrían dentados.
+fn icon_scale() -> f32 {
+    let screen = match hwnd() {
+        Some(h) => win::monitor_scale(h),
+        None => win::placement_near_cursor(SETTINGS_WIDTH, SETTINGS_HEIGHT).2,
+    };
+    screen * ui_factor()
+}
+
+/// El ícono de una extensión, de `size` px lógicos.
+fn extension_icon(ext: &Extension, size: f32) -> Option<slint::Image> {
+    let px = (size * icon_scale()).round().max(1.0) as u32;
+    crate::icons::load_icon_image(ext.icon.as_ref()?, px, false, true)
+}
+
+/// Las extensiones instaladas en el menú. Si la abierta se desinstaló, se
+/// vuelve a General; si cambió de lugar, la página la sigue.
+fn refresh_extensions(window: &Settings, app: &crate::App) {
+    let list = app.extensions.installed();
+    let names: Vec<String> = list.iter().map(|e| e.name.clone()).collect();
+    if EXT_NAV.with(|n| *n.borrow() == names) {
+        return;
+    }
+    EXT_NAV.with(|n| *n.borrow_mut() = names);
+    let nav: Vec<crate::ExtensionNav> = list
+        .iter()
+        .map(|ext| {
+            let icon = extension_icon(ext, 22.0);
+            crate::ExtensionNav {
+                name: ext.title.as_str().into(),
+                has_icon: icon.is_some(),
+                icon: icon.unwrap_or_default(),
+            }
+        })
+        .collect();
+    window.set_extensions(ModelRc::new(VecModel::from(nav)));
+    if window.get_page() < EXT_PAGE {
+        return;
+    }
+    let current = CURRENT_EXT.with(|c| c.borrow().clone());
+    match list.iter().position(|e| Some(&e.name) == current.as_ref()) {
+        Some(i) => window.set_page(EXT_PAGE + i as i32),
+        None => {
+            CURRENT_EXT.with(|c| c.borrow_mut().take());
+            window.invoke_go(0);
+        }
+    }
+}
+
+/// La extensión abierta.
+fn current_extension() -> Option<Extension> {
+    let slug = CURRENT_EXT.with(|c| c.borrow().clone())?;
+    let app = APP.with(|a| a.borrow().clone())?;
+    app.extensions.installed().into_iter().find(|e| e.name == slug)
+}
+
+/// Entra a la página de la extensión número `index` del menú.
+fn open_extension_page(window: &Settings, index: usize) {
+    let Some(slug) = EXT_NAV.with(|n| n.borrow().get(index).cloned()) else {
+        return;
+    };
+    CURRENT_TOOL.with(|c| c.set(None));
+    CURRENT_EXT.with(|c| *c.borrow_mut() = Some(slug));
+    let Some(ext) = current_extension() else {
+        return;
+    };
+    let icon = extension_icon(&ext, 68.0);
+    window.set_tool(crate::ToolPage {
+        name: ext.title.as_str().into(),
+        description: ext.description.as_str().into(),
+        glyph: "store".into(),
+        active: true,
+        core: false,
+        store: true,
+        has_icon: icon.is_some(),
+        icon: icon.unwrap_or_default(),
+        small_icon: extension_icon(&ext, 20.0).unwrap_or_default(),
+    });
+    // Una lista nueva cada vez: los campos de la página anterior no se reusan.
+    let mut models = Vec::new();
+    let groups: Vec<PreferenceGroup> = preference_groups(&ext)
+        .into_iter()
+        .map(|(heading, rows)| {
+            let rows = Rc::new(VecModel::from(rows));
+            models.push(rows.clone());
+            PreferenceGroup {
+                heading: heading.into(),
+                rows: ModelRc::from(rows),
+            }
+        })
+        .collect();
+    window.set_preferences(ModelRc::new(VecModel::from(groups)));
+    PREFERENCES.with(|p| *p.borrow_mut() = models);
+}
+
+/// Las opciones de `ext` por grupos: primero las de toda la extensión (sin
+/// título) y después las de cada comando, con su nombre.
+fn preference_groups(ext: &Extension) -> Vec<(String, Vec<PreferenceRow>)> {
+    let mut groups: Vec<(Option<&str>, Vec<PreferenceRow>)> = Vec::new();
+    for (pref, row) in ext.preferences.iter().zip(preference_rows(ext)) {
+        let command = pref.command.as_deref();
+        match groups.last_mut() {
+            Some((last, rows)) if *last == command => rows.push(row),
+            _ => groups.push((command, vec![row])),
+        }
+    }
+    // Lo de iniciar sesión va arriba, con las opciones de toda la extensión.
+    if let Some(login) = login::find(&ext.name) {
+        if groups.first().is_none_or(|(command, _)| command.is_some()) {
+            groups.insert(0, (None, Vec::new()));
+        }
+        add_login_rows(ext, login, &mut groups[0].1);
+    }
+    let title = |name: &str| {
+        let command = ext.commands.iter().find(|c| c.name == name);
+        command.map_or(name, |c| c.title.as_str()).to_string()
+    };
+    groups
+        .into_iter()
+        .map(|(command, rows)| (command.map(title).unwrap_or_default(), rows))
+        .collect()
+}
+
+// Los botones de iniciar sesión (no son opciones que se guarden).
+const LOGIN_SITE: &str = "vermar:site";
+const LOGIN_ADDRESS: &str = "vermar:address";
+const LOGIN_IN: &str = "vermar:sign-in";
+const LOGIN_OUT: &str = "vermar:sign-out";
+
+/// Cómo crear la app en cada servicio, si tiene algo particular.
+fn login_hint(app: &str) -> &'static str {
+    match app {
+        "Google" => t(
+            "Elige el tipo «Aplicación de escritorio» y activa la API que usa la extensión.",
+            "Choose the “Desktop app” type and enable the API the extension uses.",
+        ),
+        "Microsoft" => t(
+            "Elige «Aplicaciones móviles y de escritorio».",
+            "Choose “Mobile and desktop applications”.",
+        ),
+        "Strava" => t(
+            "En «Authorization Callback Domain» pon 127.0.0.1.",
+            "Set “Authorization Callback Domain” to 127.0.0.1.",
+        ),
+        "Reddit" => t("Elige el tipo «installed app».", "Choose the “installed app” type."),
+        _ => t("Solo se hace una vez.", "You only do this once."),
+    }
+}
+
+/// Agrega a las opciones de `ext` los renglones para iniciar sesión: la guía
+/// para crear la app propia arriba y, después de sus datos, el de conectar.
+fn add_login_rows(ext: &Extension, login: &login::Login, rows: &mut Vec<PreferenceRow>) {
+    let button = |key: &str, title: String, description: &str, label: &str| PreferenceRow {
+        key: key.into(),
+        title: title.into(),
+        description: description.into(),
+        kind: "action".into(),
+        placeholder: label.into(),
+        ..Default::default()
+    };
+    let signed_in = login::is_signed_in(&ext.name);
+    let shared = login::uses_known_client(ext);
+    if shared && let Some(row) = rows.iter_mut().find(|r| r.key == login::CLIENT_ID) {
+        row.description = t(
+            "El mismo que usas en el Spotify de Vermar.",
+            "The same one you use in Vermar's Spotify.",
+        )
+        .into();
+    }
+    let after = rows.iter().rposition(|r| login.is_field(&r.key)).map_or(0, |i| i + 1);
+    if signed_in {
+        let title = t("Sesión iniciada", "Signed in").into();
+        rows.insert(after, button(LOGIN_OUT, title, "", t("Cerrar sesión", "Sign Out")));
+    } else if login::command(ext).is_some() {
+        let hint = t(
+            "Se abre el navegador para que aceptes.",
+            "Your browser opens so you can accept.",
+        );
+        let title = t("Iniciar sesión", "Sign in").into();
+        rows.insert(after, button(LOGIN_IN, title, hint, t("Conectar", "Connect")));
+    }
+    // Con la app ya creada, la guía sobra.
+    let Some(app) = login.app.as_deref().filter(|_| !signed_in && !shared) else {
+        return;
+    };
+    let title = if i18n::is_en() {
+        format!("Create your {app} app")
+    } else {
+        format!("Crea tu app en {app}")
+    };
+    let mut guide = vec![button(LOGIN_SITE, title, login_hint(app), t("Abrir", "Open"))];
+    // Google no la pide en las de escritorio, y Strava solo el dominio.
+    if !matches!(app, "Google" | "Strava") {
+        guide.push(button(
+            LOGIN_ADDRESS,
+            t("Pega esta dirección en tu app", "Paste this address in your app").into(),
+            &login.redirect_uri(),
+            t("Copiar", "Copy"),
+        ));
+    }
+    rows.splice(0..0, guide);
+}
+
+/// Se inició o se cerró la sesión de `slug`: si su página está abierta, se
+/// vuelve a dibujar.
+pub fn login_changed(slug: &str) {
+    if current_extension().is_none_or(|e| e.name != slug) {
+        return;
+    }
+    let index = EXT_NAV.with(|n| n.borrow().iter().position(|s| s == slug));
+    WINDOW.with(|w| {
+        if let (Some(window), Some(index)) = (&*w.borrow(), index) {
+            open_extension_page(window, index);
+        }
+    });
+}
+
+/// Un botón de [`add_login_rows`]. `false` si `key` no es uno.
+fn login_action(key: &str) -> bool {
+    let Some(ext) = current_extension() else {
+        return false;
+    };
+    let login = login::find(&ext.name);
+    let result = match key {
+        LOGIN_SITE => match login.and_then(|l| l.site.as_deref()) {
+            Some(site) => crate::actions::open(site),
+            None => Ok(()),
+        },
+        LOGIN_ADDRESS => {
+            let address = login.map(|l| l.redirect_uri()).unwrap_or_default();
+            vermar_clipboard::set_text(&address).map(|()| {
+                show_status(t("Dirección copiada.", "Address copied."), false);
+            })
+        }
+        LOGIN_IN => match APP.with(|a| a.borrow().clone()) {
+            Some(app) => crate::extensions_ui::sign_in(&app, &ext),
+            None => Ok(()),
+        },
+        LOGIN_OUT => login::sign_out(&ext.name).map(|()| {
+            show_status(t("Sesión cerrada.", "Signed out."), false);
+            login_changed(&ext.name);
+        }),
+        _ => return false,
+    };
+    if let Err(e) = result {
+        show_status(&e.to_string(), true);
+    }
+    true
+}
+
+/// Las opciones de `ext` con lo que está guardado.
+fn preference_rows(ext: &Extension) -> Vec<PreferenceRow> {
+    let saved = Saved::read(&ext.name);
+    ext.preferences
+        .iter()
+        .map(|pref| {
+            let value = saved.value(pref);
+            let text = match value {
+                serde_json::Value::String(s) => s.clone(),
+                serde_json::Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            let (kind, options) = match &pref.kind {
+                PreferenceKind::Text => ("text", Vec::new()),
+                PreferenceKind::Password => ("password", Vec::new()),
+                PreferenceKind::Checkbox => ("checkbox", Vec::new()),
+                PreferenceKind::Dropdown(options) => ("dropdown", options.clone()),
+                PreferenceKind::File | PreferenceKind::Directory | PreferenceKind::App => {
+                    ("path", Vec::new())
+                }
+            };
+            PreferenceRow {
+                key: pref.key.as_str().into(),
+                title: pref.title.as_str().into(),
+                description: pref.description.as_str().into(),
+                kind: kind.into(),
+                placeholder: if pref.placeholder.is_empty() && pref.required {
+                    t("Obligatorio", "Required").into()
+                } else {
+                    pref.placeholder.as_str().into()
+                },
+                checked: value.as_bool().unwrap_or(false),
+                current: options.iter().position(|(_, v)| *v == text).unwrap_or(0) as i32,
+                options: strings(options.into_iter().map(|(title, _)| title)),
+                text: text.into(),
+            }
+        })
+        .collect()
+}
+
+/// Guarda una opción de la extensión abierta. `value` recibe la opción y dice
+/// qué guardar (`None`: nada).
+fn save_preference(
+    key: &str,
+    value: impl FnOnce(&Preference) -> Option<serde_json::Value>,
+) {
+    let Some(ext) = current_extension() else {
+        return;
+    };
+    let Some(pref) = ext.preferences.iter().find(|p| p.key == key) else {
+        return;
+    };
+    let Some(value) = value(pref) else {
+        return;
+    };
+    if let Err(e) = vermar_extensions::preferences::save(&ext.name, pref, value) {
+        show_status(&format!("{}: {e}", t("No se pudo guardar", "Could not save")), true);
+        return;
+    }
+    show_status("", false);
+    // Los campos de texto y las casillas ya muestran lo nuevo (y se puede
+    // estar escribiendo en ellos): solo se redibujan las listas y las rutas.
+    let own = matches!(
+        pref.kind,
+        PreferenceKind::Text | PreferenceKind::Password | PreferenceKind::Checkbox
+    );
+    if !own && let Some(row) = preference_rows(&ext).into_iter().find(|r| r.key == key) {
+        PREFERENCES.with(|p| {
+            for model in p.borrow().iter() {
+                if let Some(i) = model.iter().position(|r| r.key == key) {
+                    model.set_row_data(i, row.clone());
+                }
+            }
+        });
+    }
+}
+
+fn wire_extensions(window: &Settings) {
+    let weak = window.as_weak();
+    window.on_open_extension(move |i| {
+        if let Some(window) = weak.upgrade() {
+            open_extension_page(&window, i.max(0) as usize);
+            refresh();
+        }
+    });
+    window.on_preference_text(|key, text| {
+        save_preference(&key, |_| Some(text.as_str().into()));
+    });
+    window.on_preference_checked(|key, on| save_preference(&key, |_| Some(on.into())));
+    window.on_preference_picked(|key, i| {
+        save_preference(&key, |pref| match &pref.kind {
+            PreferenceKind::Dropdown(options) => {
+                options.get(i.max(0) as usize).map(|(_, v)| v.as_str().into())
+            }
+            _ => None,
+        });
+    });
+    let weak = window.as_weak();
+    window.on_preference_browse(move |key| {
+        if login_action(&key) {
+            return;
+        }
+        let owner = weak.upgrade().and_then(|w| win::hwnd_of(w.window()));
+        save_preference(&key, |pref| {
+            let path = match pref.kind {
+                PreferenceKind::Directory => win::pick_folder(owner),
+                _ => win::pick_file(owner),
+            };
+            path.map(Into::into)
+        });
     });
 }
 

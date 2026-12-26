@@ -55,6 +55,9 @@ pub struct StoreInfo {
     pub category: usize,
     /// Palabras extra para encontrarla en la Tienda.
     pub keywords: &'static str,
+    /// La extensión de Raycast que hace lo mismo: mientras esta esté
+    /// instalada, la Tienda no deja instalar la otra.
+    pub raycast: &'static str,
 }
 
 pub const TOOLS: &[Tool] = &[
@@ -178,6 +181,7 @@ pub const TOOLS: &[Tool] = &[
         store: Some(StoreInfo {
             category: store::SYSTEM,
             keywords: "procesos kill matar cerrar tareas memoria cpu process tasks memory",
+            raycast: "kill-process",
         }),
         core: false,
     },
@@ -217,6 +221,7 @@ pub const TOOLS: &[Tool] = &[
         store: Some(StoreInfo {
             category: store::INTERNET,
             keywords: "traducir traductor idiomas ingles google translate pronunciation speak languages",
+            raycast: "google-translate",
         }),
         core: false,
     },
@@ -232,6 +237,7 @@ pub const TOOLS: &[Tool] = &[
         store: Some(StoreInfo {
             category: store::DEVELOPMENT,
             keywords: "vscode visual studio code cursor windsurf proyectos projects editor recent",
+            raycast: "visual-studio-code-recent-projects",
         }),
         core: false,
     },
@@ -247,6 +253,7 @@ pub const TOOLS: &[Tool] = &[
         store: Some(StoreInfo {
             category: store::DESIGN,
             keywords: "color colores colors picker gotero eyedropper hex rgb hsl oklch lch p3 convertir convert nombre name diseño design",
+            raycast: "color-picker",
         }),
         core: false,
     },
@@ -262,6 +269,7 @@ pub const TOOLS: &[Tool] = &[
         store: Some(StoreInfo {
             category: store::DESIGN,
             keywords: "logos svg marcas brands iconos icons svgl",
+            raycast: "svgl",
         }),
         core: false,
     },
@@ -277,6 +285,7 @@ pub const TOOLS: &[Tool] = &[
         store: Some(StoreInfo {
             category: store::DESIGN,
             keywords: "google fonts fuentes tipografia tipografías typography letras css link import web",
+            raycast: "google-fonts",
         }),
         core: false,
     },
@@ -292,6 +301,7 @@ pub const TOOLS: &[Tool] = &[
         store: Some(StoreInfo {
             category: store::MEDIA,
             keywords: "spotify musica music canciones songs reproductor player lyrics",
+            raycast: "spotify-player",
         }),
         core: false,
     },
@@ -443,6 +453,13 @@ pub fn is_active(config: &Config, id: &str) -> bool {
     TOOLS.iter().any(|t| t.id == id && t.core) || !config.disabled_tools.iter().any(|t| t == id)
 }
 
+/// La herramienta instalada que ya hace lo de la extensión de Raycast `slug`.
+pub fn replacement_of(config: &Config, slug: &str) -> Option<usize> {
+    TOOLS.iter().position(|t| {
+        t.store.as_ref().is_some_and(|s| s.raycast == slug) && is_active(config, t.id)
+    })
+}
+
 /// Proveedores y comandos de lo apagado, para el motor.
 pub fn disabled_sets(config: &Config) -> (HashSet<&'static str>, HashSet<String>) {
     let mut providers = HashSet::new();
@@ -510,8 +527,23 @@ mod tests {
                     tool.id
                 );
                 assert!(info.category < store::CATEGORIES.len());
+                assert!(
+                    vermar_extensions::catalog::find(info.raycast).is_some(),
+                    "{} no está en el catálogo",
+                    info.raycast
+                );
             }
         }
+    }
+
+    #[test]
+    fn la_de_vermar_reemplaza_a_la_de_raycast_solo_si_esta_instalada() {
+        let mut config = config::parse("").unwrap();
+        let index = replacement_of(&config, "spotify-player").unwrap();
+        assert_eq!(TOOLS[index].id, "spotify");
+        assert_eq!(replacement_of(&config, "ruler"), None);
+        config.disabled_tools = vec!["spotify".into()];
+        assert_eq!(replacement_of(&config, "spotify-player"), None);
     }
 
     #[test]

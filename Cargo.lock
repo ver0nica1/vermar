@@ -4752,6 +4752,7 @@ dependencies = [
  "serde_json",
  "ureq",
  "vermar-core",
+ "vermar-secret",
 ]
 
 [[package]]

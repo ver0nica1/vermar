@@ -1,0 +1,38 @@
+{
+  "spotify-player": { "app": "Spotify", "site": "https://developer.spotify.com/dashboard", "id": "7bbb789c01ff44ed842907b7a80c404f" },
+
+  "google-calendar": { "app": "Google", "site": "https://console.cloud.google.com/auth/clients", "id": "*.apps.googleusercontent.com", "secretFor": "https://oauth2.googleapis.com/token" },
+  "google-workspace": { "app": "Google", "site": "https://console.cloud.google.com/auth/clients", "id": "*.apps.googleusercontent.com", "secretFor": "https://oauth2.googleapis.com/token" },
+  "meeting-room-check": { "app": "Google", "site": "https://console.cloud.google.com/auth/clients", "id": "*.apps.googleusercontent.com", "secretFor": "https://oauth2.googleapis.com/token" },
+  "gmail": { "app": "Google", "site": "https://console.cloud.google.com/auth/clients", "pref": "clientid", "secretFor": "https://oauth2.googleapis.com/token" },
+  "google-tasks": { "app": "Google", "site": "https://console.cloud.google.com/auth/clients", "pref": "clientId", "secretFor": "https://oauth2.googleapis.com/token" },
+  "google-contacts": { "app": "Google", "site": "https://console.cloud.google.com/auth/clients", "pref": "googleClientId", "secretFor": "https://oauth2.googleapis.com/token" },
+  "otp-inbox": { "app": "Google", "site": "https://console.cloud.google.com/auth/clients", "pref": "clientId", "secretFor": "https://oauth2.googleapis.com/token" },
+
+  "microsoft-teams": { "app": "Microsoft", "site": "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade", "pref": "clientId", "host": "localhost" },
+  "microsoft-tenant-id": { "app": "Microsoft", "site": "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade", "pref": "clientId", "host": "localhost", "command": "" },
+  "microsoft-onedrive": { "app": "Microsoft", "site": "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade", "id": "5d599290-117f-4b34-bc3f-914fb6879961", "host": "localhost" },
+
+  "twitter": { "app": "X", "site": "https://developer.x.com/en/portal/dashboard", "id": "eHhMN2wwUldTeEpscThvMzBHZVI6MTpjaQ" },
+  "calendly": { "app": "Calendly", "site": "https://developer.calendly.com/console/apps", "id": "vKoVfWasNguF3Ar-wouXzYL9fsRoDj09adJalzAZsh8", "host": "localhost" },
+  "confluence-search": { "app": "Atlassian", "site": "https://developer.atlassian.com/console/myapps/", "id": "gm689yESSpilBJjvwC2NigjkzcoVtXnc", "secretFor": "https://auth.atlassian.com/oauth/token" },
+  "trakt-manager": { "app": "Trakt", "site": "https://trakt.tv/oauth/applications", "id": "f7525a53be3842c4ff7570cfd33ca792c7f9717ab8f74af34337d6595f40af46", "secretFor": "https://auth.trakt.tv/oauth/token" },
+  "myanimelist-search": { "app": "MyAnimeList", "site": "https://myanimelist.net/apiconfig", "id": "7ec0f5fdf1df7156754eea431e83acf6", "command": "manage-watchlist" },
+  "reddit-search": { "app": "Reddit", "site": "https://www.reddit.com/prefs/apps", "pref": "oauthClientId", "command": "account" },
+  "unsplash": { "app": "Unsplash", "site": "https://unsplash.com/oauth/applications", "pref": "accessKey" },
+  "workouts": { "app": "Strava", "site": "https://www.strava.com/settings/api", "pref": "strava_client_id" },
+  "inoreader": { "app": "Inoreader", "site": "https://www.inoreader.com/preferences/developer", "pref": "clientId" },
+  "awork": { "app": "awork", "site": "https://app.awork.com/settings/integrations/client-applications", "pref": "clientId" },
+  "timely": { "app": "Timely", "site": "https://app.timelyapp.com/oauth_applications", "pref": "clientId" },
+
+  "mastodon": {},
+  "sunsama": {},
+  "shape-calendar": {},
+  "corsair": {},
+  "contra": {},
+  "cosign": {},
+  "perigon": {},
+  "everyapi": {},
+  "granola": {},
+  "yandex-smart-home": {}
+}

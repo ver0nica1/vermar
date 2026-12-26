@@ -5,6 +5,9 @@
 //                [--support <carpeta para sus datos>] [--cache <carpeta>]
 //                [--prefs <archivo JSON con sus preferencias>]
 //
+// Las contraseñas de sus preferencias llegan en `VERMAR_SECRETS` (JSON) y lo
+// de iniciar sesión en `VERMAR_LOGIN` (ver `src/oauth.js`).
+//
 // Salida: una línea JSON por mensaje (ver `src/channel.js`). Entrada: los
 // eventos de Vermar (clic en una acción, lo que se escribe, Esc…).
 
@@ -18,6 +21,17 @@ for (const level of ["log", "info", "warn", "error", "debug"]) {
 }
 
 const { send, reply } = require("./src/channel");
+const { moduleSource } = require("./src/rust");
+const oauth = require("./src/oauth");
+
+/** Cuánto se espera a que se deje de escribir (ms). */
+const TYPING = 400;
+
+// Se quita del entorno enseguida: los programas que abra la extensión no la heredan.
+const secrets = JSON.parse(process.env.VERMAR_SECRETS || "{}");
+delete process.env.VERMAR_SECRETS;
+const login = JSON.parse(process.env.VERMAR_LOGIN || "{}");
+delete process.env.VERMAR_LOGIN;
 
 function fail(error) {
   send({ t: "error", message: String(error?.message || error), stack: error?.stack });
@@ -31,6 +45,7 @@ function arg(name, fallback) {
 }
 
 const extDir = path.resolve(arg("ext"));
+const slug = path.basename(extDir);
 const commandName = arg("command");
 const manifest = JSON.parse(fs.readFileSync(path.join(extDir, "package.json"), "utf8"));
 const command = (manifest.commands || []).find((c) => c.name === commandName);
@@ -41,20 +56,82 @@ if (!command) {
 const supportDir = path.resolve(arg("support", path.join(extDir, ".vermar", "support")));
 const cacheDir = path.resolve(arg("cache", path.join(extDir, ".vermar", "build")));
 
-/** Las preferencias: las que el usuario guardó y, si no, las de fábrica. */
+/** Las preferencias: las que el usuario guardó en Ajustes y, si no, las de
+ * fábrica. Las de un comando se guardan como `<comando>/<nombre>`: dos
+ * comandos pueden tener una con el mismo nombre. */
 function preferences() {
   let saved = {};
   const file = arg("prefs");
   if (file && fs.existsSync(file)) saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  saved = { ...saved, ...secrets };
   const out = {};
-  for (const p of [...(manifest.preferences || []), ...(command.preferences || [])]) {
-    if (p.name in saved) out[p.name] = saved[p.name];
-    else if (p.default !== undefined) out[p.name] = p.default;
-    else if (p.type === "checkbox") out[p.name] = false;
-    else if (p.type === "dropdown") out[p.name] = p.data?.[0]?.value;
-  }
-  return { ...out, ...saved };
+  const read = (list, prefix) => {
+    for (const p of list || []) {
+      const key = prefix + p.name;
+      // Algunas traen un valor distinto para Mac y para Windows.
+      const own = p.default && typeof p.default === "object" ? p.default.Windows : p.default;
+      if (key in saved) out[p.name] = saved[key];
+      else if (own !== undefined) out[p.name] = own;
+      else if (p.type === "checkbox") out[p.name] = false;
+      else if (p.type === "dropdown") out[p.name] = p.data?.[0]?.value;
+      if (p.type === "appPicker" && typeof out[p.name] === "string" && out[p.name]) {
+        const app = out[p.name];
+        out[p.name] = { name: path.basename(app, path.extname(app)), path: app };
+      }
+    }
+  };
+  read(manifest.preferences, "");
+  read(command.preferences, command.name + "/");
+  return out;
 }
+
+/** Las partes que no son JavaScript: `rust:` corre el programa de Windows y
+ * `swift:` (Mac) solo falla si de verdad se usa. */
+const nativeParts = {
+  name: "vermar-native",
+  setup(build) {
+    build.onResolve({ filter: /^(rust|swift):/ }, (a) => {
+      const [, kind, rel] = /^(rust|swift):(.*)$/.exec(a.path);
+      return { path: path.resolve(a.resolveDir, rel), namespace: "vermar-" + kind };
+    });
+    build.onLoad({ filter: /.*/, namespace: "vermar-rust" }, (a) => ({
+      contents: moduleSource(extDir, a.path),
+      resolveDir: __dirname,
+      loader: "js",
+    }));
+    build.onLoad({ filter: /.*/, namespace: "vermar-swift" }, () => ({
+      // Como prototipo: esbuild copia los módulos y así cualquier nombre sigue sirviendo.
+      contents: `module.exports = Object.create(new Proxy({}, {
+        get: (_, name) => typeof name === "symbol" || name === "then" ? undefined
+          : () => { throw new Error("Esta parte es solo para Mac."); },
+      }));`,
+      loader: "js",
+    }));
+  },
+};
+
+/** El inicio de sesión: el código de la extensión usa la dirección de Vermar. */
+const oauthFile = path.join(__dirname, "src", "oauth.js");
+const ownLogin = {
+  name: "vermar-login",
+  setup(build) {
+    const src = path.join(extDir, "src") + path.sep;
+    build.onLoad({ filter: /\.[cm]?[jt]sx?$/ }, async (a) => {
+      if (!a.path.startsWith(src)) return undefined;
+      const loader = path.extname(a.path).replace(/^\.[cm]?/, "");
+      return { contents: oauth.adapt(await fs.promises.readFile(a.path, "utf8")), loader };
+    });
+    // Las que no usan el `fetch` de Node, también con lo de la app propia.
+    build.onResolve({ filter: /^node-fetch$/ }, (a) =>
+      a.namespace === "file" && a.importer.startsWith(src) ? { path: a.resolveDir, namespace: "vermar-fetch" } : undefined);
+    build.onLoad({ filter: /.*/, namespace: "vermar-fetch" }, (a) => ({
+      contents: `import real from "node-fetch"; import { ownFetch } from ${JSON.stringify(oauthFile)};
+        export * from "node-fetch"; export default ownFetch(real);`,
+      resolveDir: a.path,
+      loader: "js",
+    }));
+  },
+};
 
 /** Empaqueta el comando (TypeScript, JSX) en un solo archivo. React, el API y
  * el renderer quedan afuera: tienen que ser los mismos que usa el puente. */
@@ -81,10 +158,14 @@ async function bundle() {
     target: "node22",
     jsx: "automatic",
     absWorkingDir: extDir,
+    // `require` de un módulo de Node por su ruta (ver `src/rust.js`).
+    external: [path.join(__dirname, "src", "rust.js"), oauthFile],
     nodePaths: [path.join(extDir, "node_modules"), path.join(__dirname, "node_modules")],
     logLevel: "silent",
     loader: { ".node": "file", ".png": "file", ".svg": "text", ".md": "text" },
     plugins: [
+      nativeParts,
+      ...(oauth.supported(slug) ? [ownLogin] : []),
       {
         name: "vermar-shared",
         setup(build) {
@@ -95,11 +176,15 @@ async function bundle() {
         },
       },
     ],
+  }).catch((e) => {
+    // Solo el motivo, sin la lista de archivos de esbuild.
+    throw e.errors?.length ? new Error(e.errors[0].text) : e;
   });
   return outfile;
 }
 
 async function main() {
+  oauth.setup({ slug, ...login });
   const api = require("./src/api");
   api.__setup({
     environment: {
@@ -115,7 +200,9 @@ async function main() {
   const file = await bundle();
   const mod = require(file);
   const run = mod.default || mod;
-  const props = { arguments: {}, launchType: "userInitiated", launchContext: undefined, fallbackText: undefined };
+  // Vermar todavía no pregunta los argumentos: llegan vacíos, como cuando no se llenan.
+  const args = Object.fromEntries((command.arguments || []).map((a) => [a.name, ""]));
+  const props = { arguments: args, launchType: "userInitiated", launchContext: undefined, fallbackText: undefined };
 
   if (command.mode !== "view") {
     await run(props);
@@ -144,6 +231,19 @@ async function main() {
   const Root = api.NavigationRoot;
   renderer.updateContainer(React.createElement(Root, { root: React.createElement(run, props) }), container, null, null);
 
+  const dispatch = (message) => {
+    const node = nodes.get(message.node);
+    const fn = node && node.props[message.name];
+    if (typeof fn !== "function") return;
+    try {
+      const result = fn(...(message.args || []));
+      if (result && typeof result.catch === "function") result.catch(fail);
+    } catch (e) {
+      fail(e);
+    }
+  };
+  // Con `throttle`, la extensión busca cuando se deja de escribir, no en cada letra.
+  let typing;
   const input = readline.createInterface({ input: process.stdin });
   input.on("line", (line) => {
     let message;
@@ -154,17 +254,15 @@ async function main() {
     }
     if (message.t === "reply") return reply(message);
     if (message.t === "pop") return api.__navigation()?.pop();
-    if (message.t === "event") {
-      const node = nodes.get(message.node);
-      const fn = node && node.props[message.name];
-      if (typeof fn !== "function") return;
-      try {
-        const result = fn(...(message.args || []));
-        if (result && typeof result.catch === "function") result.catch(fail);
-      } catch (e) {
-        fail(e);
+    if (message.t !== "event") return;
+    if (message.name === "onSearchTextChange") {
+      clearTimeout(typing);
+      if (message.args[0] && nodes.get(message.node)?.props.throttle) {
+        typing = setTimeout(dispatch, TYPING, message);
+        return;
       }
     }
+    dispatch(message);
   });
   input.on("close", () => process.exit(0));
 }

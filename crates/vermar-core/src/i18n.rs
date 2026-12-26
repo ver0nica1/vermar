@@ -102,6 +102,19 @@ pub fn format_int(n: u64) -> String {
     out
 }
 
+/// Un número grande, abreviado: `553402` → `"553,4 mil"` (ES) o `"553.4K"` (EN).
+pub fn format_compact(n: u64) -> String {
+    let (unit, name) = match n {
+        0..1_000 => return n.to_string(),
+        // Desde aquí ya se redondearía a «1.000 mil».
+        1_000..999_950 => (1e3, t(" mil", "K")),
+        _ => (1e6, t(" M", "M")),
+    };
+    let number = format_decimal(n as f64 / unit, 1);
+    let zero = format!("{}0", decimal_sep());
+    format!("{}{name}", number.strip_suffix(&zero).unwrap_or(&number))
+}
+
 /// Formatea un decimal fijo según el idioma activo (`"1,2"` en ES, `"1.2"` en EN).
 pub fn format_decimal(value: f64, decimals: usize) -> String {
     let s = format!("{value:.decimals$}");
@@ -257,6 +270,10 @@ mod tests {
             assert_eq!(t("Ajustes", "Settings"), "Ajustes");
             assert_eq!(format_int(123_456), "123.456");
             assert_eq!(format_decimal(1.25, 1), "1,2");
+            assert_eq!(format_compact(163), "163");
+            assert_eq!(format_compact(553_402), "553,4 mil");
+            assert_eq!(format_compact(2_000), "2 mil");
+            assert_eq!(format_compact(999_960), "1 M");
             assert_eq!(format_date(2025, 11, 16), "16/11/2025");
             assert_eq!(ago(100, 100), "hace un momento");
             assert_eq!(ago(0, 300), "hace 5 min");
@@ -266,6 +283,7 @@ mod tests {
             assert_eq!(t("Ajustes", "Settings"), "Settings");
             assert_eq!(format_int(123_456), "123,456");
             assert_eq!(format_decimal(1.25, 1), "1.2");
+            assert_eq!(format_compact(553_402), "553.4K");
             assert_eq!(format_date(2025, 11, 16), "11/16/2025");
             assert_eq!(ago(100, 100), "just now");
             assert_eq!(ago(0, 300), "5 min ago");

@@ -53,6 +53,15 @@ pub struct CatalogEntry {
     /// Pide preferencias obligatorias sin valor por defecto.
     #[serde(rename = "p", default)]
     pub needs_prefs: bool,
+    /// Pide iniciar sesión con las cuentas de Raycast (OAuth): no funciona.
+    #[serde(rename = "o", default)]
+    pub needs_oauth: bool,
+    /// Tiene una parte en Rust (se baja compilada o se compila al instalar).
+    #[serde(rename = "r", default)]
+    pub has_rust: bool,
+    /// Descargas en Raycast al generar el catálogo (ver `downloads`).
+    #[serde(rename = "w", default)]
+    pub downloads: u64,
 }
 
 impl CatalogEntry {
@@ -165,6 +174,9 @@ mod tests {
         assert_eq!(http.title, "HTTP Status Codes");
         assert!(http.icon_url().unwrap().contains("ver0nica1/raycast-extensions"));
         assert!(http.author_avatar_url().unwrap().contains("github.com/"));
+        // De la más a la menos descargada.
+        assert!(all.is_sorted_by(|a, b| a.downloads >= b.downloads));
+        assert!(all[0].downloads > 100_000);
         let hn = find("hacker-news").expect("hacker-news en el catálogo");
         assert_eq!(hn.title, "Hacker News");
     }

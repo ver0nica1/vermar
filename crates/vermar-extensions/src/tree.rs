@@ -386,7 +386,7 @@ pub fn icon(value: Option<&Value>, assets: &Path) -> (Icon, bool) {
     }
 }
 
-fn icon_source(source: &str, assets: &Path) -> Icon {
+pub fn icon_source(source: &str, assets: &Path) -> Icon {
     if source.starts_with("http://") || source.starts_with("https://") {
         return match images::remote(source) {
             Some(path) => Icon::Image(path.to_string_lossy().into_owned()),
@@ -473,38 +473,8 @@ pub fn dropdown_items(node: &Node) -> Vec<(String, Value)> {
     out
 }
 
-/// El texto de un markdown sin sus marcas, renglón por renglón (para la
-/// vista de detalle).
-pub fn markdown_lines(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut in_code = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_code = !in_code;
-            continue;
-        }
-        if trimmed.is_empty() || trimmed.starts_with("![") || trimmed.starts_with("<img") {
-            continue;
-        }
-        if in_code {
-            out.push(line.to_string());
-            continue;
-        }
-        let clean = trimmed
-            .trim_start_matches('#')
-            .trim_start_matches("- ")
-            .trim_start_matches("* ")
-            .trim_start_matches("> ")
-            .replace("**", "")
-            .replace('`', "");
-        out.push(links(&clean).trim().to_string());
-    }
-    out
-}
-
 /// `[texto](url)` → `texto`.
-fn links(text: &str) -> String {
+pub fn links(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(open) = rest.find('[') {
@@ -554,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn accesorios_y_markdown() {
+    fn accesorios() {
         let (text, tag) = accessories(Some(&json!([
             {"text": "12 pts"},
             {"tag": {"value": "Nuevo", "color": "raycast-red"}},
@@ -562,10 +532,6 @@ mod tests {
         ])));
         assert_eq!(text, "12 pts   3 h");
         assert_eq!(tag, Some(("Nuevo".into(), 0xFF6363)));
-        assert_eq!(
-            markdown_lines("# Título\n\nUn [enlace](http://x) y **negrita**\n![img](a.png)"),
-            vec!["Título", "Un enlace y negrita"]
-        );
     }
 
     #[test]

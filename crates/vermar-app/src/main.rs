@@ -473,6 +473,7 @@ fn main() {
     // atiende en el bucle de la interfaz.
     let extensions_provider = vermar_extensions::ExtensionsProvider::new();
     let extensions_control = extensions_provider.control();
+    extensions_control.set_known_client("spotify-player", &config.spotify.client_id);
     extensions_control.set_waker(|| {
         let _ = slint::invoke_from_event_loop(extensions_ui::pump);
     });
@@ -481,6 +482,7 @@ fn main() {
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(app) = APP.with(|a| a.borrow().clone()) {
                 app.model.image_ready(&url);
+                extensions_ui::image_ready(&app);
                 store::image_ready(&app, &url);
             }
         });
@@ -1713,6 +1715,15 @@ pub fn open_store_page(index: usize) {
     store::show_details(index);
 }
 
+/// Lo mismo, para la extensión de Raycast `slug`.
+pub fn open_store_extension(slug: &str) {
+    let Some(app) = APP.with(|a| a.borrow().clone()) else {
+        return;
+    };
+    handle_outcome(&app, Ok(Outcome::SetQuery(format!("{} ", store::PREFIX))));
+    store::show_ext_details(slug);
+}
+
 /// Los avisos de la barra de abajo, como los de Raycast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Toast {
@@ -2790,6 +2801,7 @@ fn refresh_results_inner(app: &App, text: &str) {
         && let Some(rest) = store::filter_of(text.trim_start())
     {
         app.store_view.set(true);
+        vermar_extensions::downloads::refresh();
         let rest = rest.to_string();
         app.ui
             .invoke_set_query_text(rest.as_str().into(), rest.len() as i32);
@@ -3026,6 +3038,7 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
                 avatar_initial,
                 avatar_color,
                 avatar_vermar,
+                downloads: store::downloads_of(&r.key),
                 argument: r.argument.unwrap_or_default(),
                 arg_numeric: r.arg_numeric,
                 // Ctrl+1..9 para los primeros nueve (contando la tarjeta);

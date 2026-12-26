@@ -52,6 +52,8 @@ export struct ResultRow {
     avatar-initial: string,
     avatar-color: color,
     avatar-vermar: bool,
+    // Tienda: sus descargas («553,4 mil»), o vacío.
+    downloads: string,
     // Si pide un dato antes de ejecutarse: el texto de ayuda de su casilla
     // («Volumen»), como los argumentos de Raycast. Vacío si no pide nada.
     argument: string,
@@ -133,6 +135,8 @@ export struct StoreDetail {
     description: string,
     category: string,
     category-icon: string,
+    // «553.402 descargas en Raycast», o vacío.
+    downloads: string,
     readme-url: string,
     repo-url: string,
     glyph: string,
@@ -142,6 +146,8 @@ export struct StoreDetail {
     installed: bool,
     core: bool,
     busy: bool,
+    // Por qué no se puede instalar ("Ya la tienes en Vermar"…), o vacío.
+    blocked: string,
     screenshots: [StoreShot],
     commands: [StoreLine],
     contributors: [StorePerson],
@@ -154,6 +160,42 @@ export struct PlaylistTag {
     name: string,
     art: image,
     has-art: bool,
+}
+
+// La pantalla de detalle de una extensión: sus bloques de texto e imágenes…
+export struct PageBlock {
+    // "h1", "h2", "h3", "text", "bullet", "quote", "code", "rule" o "image".
+    kind: string,
+    text: string,
+    image: image,
+    has-image: bool,
+    width: length,
+    height: length,
+}
+
+export struct PageTag {
+    text: string,
+    color: color,
+    has-color: bool,
+    icon: image,
+    has-icon: bool,
+}
+
+// … y los datos del costado.
+export struct PageFact {
+    // "value", "tags" o "line".
+    kind: string,
+    title: string,
+    text: string,
+    color: color,
+    has-color: bool,
+    url: string,
+    icon: image,
+    has-icon: bool,
+    glyph: string,
+    tint: color,
+    has-tint: bool,
+    tags: [[PageTag]],
 }
 
 // Tarjeta "Ahora suena" de Spotify (`sp `).
@@ -339,6 +381,92 @@ component PlaylistChip inherits Rectangle {
     }
 }
 
+// Un dato de la pantalla de detalle de una extensión.
+component PageFactView inherits VerticalLayout {
+    in property <PageFact> fact;
+    callback open(string);
+    property <bool> is-link: root.fact.url != "";
+    spacing: root.fact.kind == "tags" ? 4px : 2px;
+    if root.fact.kind == "line": Rectangle {
+        height: 1px;
+        background: Theme.line;
+    }
+    if root.fact.kind != "line": Text {
+        text: root.fact.title;
+        font-size: 11px;
+        color: Theme.faint;
+        wrap: word-wrap;
+    }
+    if root.fact.kind == "value": Rectangle {
+        value-row := HorizontalLayout {
+            spacing: 6px;
+            if root.fact.has-icon: Image {
+                y: 1px;
+                width: 16px;
+                height: 16px;
+                source: root.fact.icon;
+            }
+            if root.fact.glyph == "clock": CategoryIcon {
+                y: 1px;
+                size: 16px;
+                icon: "recent";
+                colorize: root.fact.has-tint ? root.fact.tint : Theme.dim;
+            }
+            if root.fact.glyph != "" && root.fact.glyph != "clock": ActionIcon {
+                y: 1px;
+                name: root.fact.glyph;
+                colorize: root.fact.has-tint ? root.fact.tint : Theme.dim;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.fact.text;
+                font-size: 13px;
+                font-weight: 500;
+                color: root.is-link ? (link-area.has-hover ? Theme.text : Theme.accent)
+                    : root.fact.has-color ? root.fact.color : Theme.text;
+                wrap: word-wrap;
+            }
+        }
+        link-area := TouchArea {
+            enabled: root.is-link;
+            mouse-cursor: root.is-link ? pointer : default;
+            clicked => { root.open(root.fact.url); }
+        }
+    }
+    if root.fact.kind == "tags": VerticalLayout {
+        spacing: 5px;
+        for line in root.fact.tags: HorizontalLayout {
+            alignment: start;
+            spacing: 5px;
+            for tag in line: Rectangle {
+                height: 24px;
+                width: min(tag-row.preferred-width, 210px);
+                border-radius: 6px;
+                background: tag.has-color ? tag.color.with-alpha(0.16) : Theme.soft;
+                tag-row := HorizontalLayout {
+                    padding-left: tag.has-icon ? 5px : 8px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    if tag.has-icon: Image {
+                        y: (parent.height - self.height) / 2;
+                        width: 16px;
+                        height: 16px;
+                        source: tag.icon;
+                    }
+                    Text {
+                        text: tag.text;
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: tag.has-color ? tag.color : Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Avatar circular de creador/colaborador (20 × 20): foto real de GitHub,
 // logo de Vermar o círculo de color con inicial (como en Raycast).
 component AvatarBadge inherits Rectangle {
@@ -450,6 +578,8 @@ export component Launcher inherits Window {
     in property <string> view-title: "Spotify";
     // Ícono de la vista abierta (abajo a la izquierda).
     in property <string> view-glyph: "music";
+    // El de una extensión instalada (vacío: se usa `view-glyph`).
+    in property <image> view-image;
     // Cuadrícula de colores: cuántos por fila y el alto del texto de abajo.
     in property <int> swatch-cols: 5;
     in property <length> swatch-label: 42px;
@@ -483,6 +613,11 @@ export component Launcher inherits Window {
     property <bool> show-sheet: root.sheet-open && !root.emoji-mode && !root.detail-open;
     // Con el selector de categorías y la flecha para volver (emojis, logos, tienda).
     property <bool> picker: root.emoji-mode || root.store-mode || root.spotify-search;
+    // La pantalla de detalle de una extensión.
+    in property <bool> page-open: false;
+    in property <[PageBlock]> page-blocks;
+    in property <[PageFact]> page-facts;
+    property <bool> show-page: root.page-open && !root.emoji-mode && !root.detail-open;
     in property <StoreDetail> detail;
     in-out property <bool> detail-open: false;
     callback detail-activate();
@@ -919,6 +1054,13 @@ export component Launcher inherits Window {
         list.content-y = 0;
         emoji-list.content-y = 0;
         sheet.content-y = 0;
+        page-text.content-y = 0;
+        page-side.content-y = 0;
+    }
+
+    // Pantalla de detalle de una extensión: `by` hacia abajo.
+    function scroll-page(by: length) {
+        page-text.content-y = Math.clamp(page-text.content-y - by, Math.min(0px, page-text.height - page-text.content-height), 0px);
     }
 
     // Letra sin tiempos: `by` hacia abajo (o hacia arriba si es negativo).
@@ -1212,6 +1354,24 @@ export component Launcher inherits Window {
                 }
                 return reject;
             }
+            if (root.show-page) {
+                if (event.text == Key.DownArrow) {
+                    root.scroll-page(72px);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.scroll-page(-72px);
+                    return accept;
+                }
+                if (event.text == Key.PageDown) {
+                    root.scroll-page(page-text.height - 48px);
+                    return accept;
+                }
+                if (event.text == Key.PageUp) {
+                    root.scroll-page(48px - page-text.height);
+                    return accept;
+                }
+            }
             if (root.show-sheet) {
                 if (event.text == Key.DownArrow) {
                     root.scroll-sheet(72px);
@@ -1340,8 +1500,8 @@ export component Launcher inherits Window {
                         selection-background-color: Theme.accent.with-alpha(0.35);
                         single-line: true;
                         // En el formulario se escribe en sus casillas; en el detalle se oculta el texto.
-                        read-only: root.show-form;
-                        opacity: root.detail-open ? 0 : 1;
+                        read-only: root.show-form || root.show-page;
+                        opacity: root.detail-open || root.show-page ? 0 : 1;
                         text <=> root.query;
                         edited => {
                             root.selected = 0;
@@ -2174,6 +2334,22 @@ export component Launcher inherits Window {
                                             vertical-alignment: center;
                                         }
                                     }
+                                    if root.detail.downloads != "": HorizontalLayout {
+                                        spacing: 6px;
+                                        Image {
+                                            y: (parent.height - self.height) / 2;
+                                            width: 16px;
+                                            height: 16px;
+                                            source: @image-url("icons/download.svg");
+                                            colorize: Theme.dim;
+                                        }
+                                        Text {
+                                            text: root.detail.downloads;
+                                            font-size: 13px;
+                                            color: Theme.dim;
+                                            vertical-alignment: center;
+                                        }
+                                    }
                                 }
                             }
                             // Píldora de estado / instalar (como "✓ Installed" de Raycast).
@@ -2183,12 +2359,12 @@ export component Launcher inherits Window {
                                 height: 24px;
                                 width: pill-row.preferred-width;
                                 border-radius: 12px;
-                                background: root.detail.busy ? Theme.soft
+                                background: root.detail.busy || root.detail.blocked != "" ? Theme.soft
                                     : self.on ? (Theme.is-dark ? #1db95426 : #16a34a1c)
                                     : (pill-area.has-hover ? Theme.accent.darker(0.08) : Theme.accent);
                                 opacity: root.detail.core || root.detail.busy ? 0.65 : 1;
                                 pill-row := HorizontalLayout {
-                                    padding-left: root.detail.busy ? 10px : 8px;
+                                    padding-left: root.detail.busy || root.detail.blocked != "" ? 10px : 8px;
                                     padding-right: 10px;
                                     spacing: 5px;
                                     alignment: center;
@@ -2199,7 +2375,7 @@ export component Launcher inherits Window {
                                         source: @image-url("icons/check-circle.svg");
                                         colorize: Theme.is-dark ? #4ade80 : #15803d;
                                     }
-                                    if !status-pill.on && !root.detail.busy: Image {
+                                    if !status-pill.on && !root.detail.busy && root.detail.blocked == "": Image {
                                         y: (parent.height - self.height) / 2;
                                         width: 16px;
                                         height: 16px;
@@ -2209,18 +2385,20 @@ export component Launcher inherits Window {
                                     Text {
                                         text: root.detail.busy ? (I18n.en ? "Installing…" : "Instalando…")
                                             : status-pill.on ? (pill-area.has-hover && !root.detail.core ? (I18n.en ? "Uninstall" : "Desinstalar") : (I18n.en ? "Installed" : "Instalada"))
+                                            : root.detail.blocked != "" ? root.detail.blocked
                                             : (I18n.en ? "Install" : "Instalar");
                                         font-size: 12.5px;
                                         font-weight: 500;
-                                        color: root.detail.busy ? Theme.dim
+                                        color: root.detail.busy || root.detail.blocked != "" ? Theme.dim
                                             : status-pill.on ? (Theme.is-dark ? #4ade80 : #15803d)
                                             : Theme.on-accent;
                                         vertical-alignment: center;
                                     }
                                 }
                                 pill-area := TouchArea {
-                                    enabled: !root.detail.core && !root.detail.busy;
-                                    mouse-cursor: root.detail.core || root.detail.busy ? default : pointer;
+                                    // `action` vacía: no hay nada que hacer (no compatible).
+                                    enabled: !root.detail.core && !root.detail.busy && root.detail.action != "";
+                                    mouse-cursor: self.enabled ? pointer : default;
                                     clicked => {
                                         root.detail-activate();
                                     }
@@ -2474,7 +2652,7 @@ export component Launcher inherits Window {
                             self.content-y = 0px;
                         }
                     }
-                    visible: !root.emoji-mode && !parent.hidden-by-media && !root.detail-open && !root.show-wheel && !root.show-sheet && !root.show-form;
+                    visible: !root.emoji-mode && !parent.hidden-by-media && !root.detail-open && !root.show-wheel && !root.show-sheet && !root.show-page && !root.show-form;
                     width: parent.width;
                     height: parent.hidden-by-media ? 0px : parent.height;
                     for row[i] in root.results: Rectangle {
@@ -2599,7 +2777,8 @@ export component Launcher inherits Window {
                         }
                         // Tienda: instalada (chulo en un círculo verde, de
                         // línea) o por instalar (flecha hacia abajo en un
-                        // círculo gris), en vez de texto. 16 px cae en píxeles
+                        // círculo gris), en vez de texto. Con descargas no hace
+                        // falta: la flecha ya va al lado del número. 16 px cae en píxeles
                         // enteros a 100 %, 125 %, 150 % y 200 %.
                         if row.badge == "" && row.kind == "@installed": Image {
                             y: (parent.height - self.height) / 2;
@@ -2608,12 +2787,20 @@ export component Launcher inherits Window {
                             source: @image-url("icons/check-circle.svg");
                             colorize: Theme.is-dark ? #4ade80 : #16a34a;
                         }
-                        if row.badge == "" && row.kind == "@install": Image {
+                        if row.badge == "" && row.kind == "@install" && row.downloads == "": Image {
                             y: (parent.height - self.height) / 2;
                             width: 16px;
                             height: 16px;
                             source: @image-url("icons/download.svg");
                             colorize: Theme.faint;
+                        }
+                        // O un texto («Instalando…», «Ya la tienes en Vermar»), en el
+                        // mismo lugar: la categoría y el creador quedan alineados.
+                        if root.store-mode && row.badge == "" && row.kind != "" && row.kind != "@installed" && row.kind != "@install": Text {
+                            text: row.kind;
+                            font-size: 13px;
+                            color: Theme.faint;
+                            vertical-alignment: center;
                         }
                         // Y al lado, la categoría a la que pertenece.
                         if row.category != "": CategoryIcon {
@@ -2621,6 +2808,23 @@ export component Launcher inherits Window {
                             size: 16px;
                             icon: row.category;
                             colorize: Theme.dim;
+                        }
+                        // Cuántas veces se ha descargado, como en Raycast.
+                        if row.downloads != "": HorizontalLayout {
+                            spacing: 7px;
+                            Image {
+                                y: (parent.height - self.height) / 2;
+                                width: 16px;
+                                height: 16px;
+                                source: @image-url("icons/download.svg");
+                                colorize: Theme.dim;
+                            }
+                            Text {
+                                text: row.downloads;
+                                font-size: 13px;
+                                color: Theme.dim;
+                                vertical-alignment: center;
+                            }
                         }
                         // En la Tienda: avatar circular de GitHub del creador (o logo de Vermar).
                         if root.store-mode && (row.avatar-vermar || row.has-avatar || row.avatar-initial != ""): AvatarBadge {
@@ -2631,7 +2835,7 @@ export component Launcher inherits Window {
                             badge-color: row.avatar-color;
                             vermar: row.avatar-vermar;
                         }
-                        if row.badge == "" && row.kind != "" && row.kind != "@installed" && row.kind != "@install": Text {
+                        if !root.store-mode && row.badge == "" && row.kind != "": Text {
                             text: row.kind;
                             font-size: 13px;
                             color: Theme.faint;
@@ -2909,6 +3113,119 @@ export component Launcher inherits Window {
                     visible-height: sheet.height;
                     content-y <=> sheet.content-y;
                 }
+                // Pantalla de detalle de una extensión: el texto a la izquierda
+                // y, si trae datos, una columna a la derecha.
+                page-text := Flickable {
+                    property <length> side: root.page-facts.length > 0 ? page-side.width + 1px : 0px;
+                    visible: root.show-page;
+                    x: 0px;
+                    width: parent.width - self.side;
+                    height: parent.height;
+                    content-width: self.width;
+                    content-height: page-column.preferred-height;
+                    page-column := VerticalLayout {
+                        width: page-text.width;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        padding-top: 16px;
+                        padding-bottom: 20px;
+                        spacing: 10px;
+                        for block in root.show-page ? root.page-blocks : []: VerticalLayout {
+                            if block.kind == "image": HorizontalLayout {
+                                alignment: center;
+                                padding-top: 6px;
+                                Rectangle {
+                                    width: block.width;
+                                    height: block.height;
+                                    border-radius: 10px;
+                                    background: block.has-image ? transparent : Theme.soft;
+                                    if block.has-image: Image {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        source: block.image;
+                                    }
+                                }
+                            }
+                            if block.kind == "rule": Rectangle {
+                                height: 1px;
+                                background: Theme.line;
+                            }
+                            if block.kind == "code": Rectangle {
+                                border-radius: 8px;
+                                background: Theme.soft;
+                                VerticalLayout {
+                                    padding: 10px;
+                                    Text {
+                                        text: block.text;
+                                        font-family: "Consolas";
+                                        font-size: 12.5px;
+                                        color: Theme.text;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                            if block.kind == "bullet" || block.kind == "quote": HorizontalLayout {
+                                spacing: 9px;
+                                if block.kind == "bullet": Text {
+                                    text: "•";
+                                    font-size: 13.5px;
+                                    color: Theme.dim;
+                                }
+                                if block.kind == "quote": Rectangle {
+                                    width: 3px;
+                                    border-radius: 1.5px;
+                                    background: Theme.line;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: block.text;
+                                    font-size: 13.5px;
+                                    color: block.kind == "quote" ? Theme.dim : Theme.text;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            if block.kind == "h1" || block.kind == "h2" || block.kind == "h3" || block.kind == "text": Text {
+                                text: block.text;
+                                font-size: block.kind == "h1" ? 21px : block.kind == "h2" ? 17px : block.kind == "h3" ? 14.5px : 13.5px;
+                                font-weight: block.kind == "text" ? 400 : 700;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+                if root.show-page: ThemedScrollbar {
+                    x: page-text.width - self.width;
+                    height: parent.height;
+                    content-height: page-text.content-height;
+                    visible-height: page-text.height;
+                    content-y <=> page-text.content-y;
+                }
+                if root.show-page && root.page-facts.length > 0: Rectangle {
+                    x: page-text.width;
+                    width: 1px;
+                    background: Theme.line;
+                }
+                page-side := Flickable {
+                    visible: root.show-page && root.page-facts.length > 0;
+                    x: parent.width - self.width;
+                    width: 264px;
+                    height: parent.height;
+                    content-width: self.width;
+                    content-height: page-list.preferred-height;
+                    page-list := VerticalLayout {
+                        width: page-side.width;
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 16px;
+                        padding-bottom: 20px;
+                        spacing: 11px;
+                        for fact in root.show-page ? root.page-facts : []: PageFactView {
+                            fact: fact;
+                            open(url) => { root.open-url(url); }
+                        }
+                    }
+                }
                 // Formulario de traducción, como el de Raycast: el nombre de
                 // cada casilla a la izquierda y la casilla a la derecha.
                 form := Flickable {
@@ -3091,7 +3408,7 @@ export component Launcher inherits Window {
                     content-y <=> form.content-y;
                 }
                 // Barras de desplazamiento con los colores del tema.
-                if !root.emoji-mode && !root.detail-open && !root.show-wheel && !root.show-sheet && !root.show-form: ThemedScrollbar {
+                if !root.emoji-mode && !root.detail-open && !root.show-wheel && !root.show-sheet && !root.show-page && !root.show-form: ThemedScrollbar {
                     x: parent.width - self.width;
                     height: parent.height;
                     content-height: list.content-height;
@@ -3184,7 +3501,14 @@ export component Launcher inherits Window {
                         size: 20px;
                         opacity: footer.left-shown;
                     }
-                    if root.spotify-search && root.hint == "": GlyphTile {
+                    if root.spotify-search && root.hint == "" && root.view-image.width > 0: Image {
+                        y: (parent.height - self.height) / 2;
+                        source: root.view-image;
+                        width: 20px;
+                        height: 20px;
+                        opacity: footer.left-shown;
+                    }
+                    if root.spotify-search && root.hint == "" && root.view-image.width == 0: GlyphTile {
                         y: (parent.height - self.height) / 2;
                         name: root.view-glyph;
                         size: 20px;

@@ -8,10 +8,14 @@
 //! el selector de arriba) vuelve a la extensión.
 
 pub mod catalog;
+pub mod downloads;
 pub mod images;
 pub mod installer;
+pub mod login;
 pub mod manifest;
 pub mod metadata;
+pub mod page;
+pub mod preferences;
 mod session;
 pub mod tree;
 
@@ -37,6 +41,9 @@ pub mod app {
     pub const OPEN: &str = "ext:open";
     /// Se abrió un comando sin vista: la ventana se va y el comando sigue.
     pub const RUN: &str = "ext:run";
+    /// Al comando le faltan opciones obligatorias: abrir su página de Ajustes
+    /// (ver [`ExtensionsControl::take_setup`](super::ExtensionsControl::take_setup)).
+    pub const SETUP: &str = "ext:setup";
     /// Una acción que ya se le avisó a la extensión: no hay nada que hacer.
     pub const IDLE: &str = "ext:idle";
 }
@@ -63,6 +70,10 @@ pub enum Notice {
     /// La extensión espera una respuesta: contestar con [`ExtensionsControl::reply`].
     Request { id: u64, what: String },
     OpenPreferences,
+    /// Terminó de iniciar sesión en el navegador: volver a mostrar su vista.
+    SignedIn,
+    /// Esta extensión inició o cerró su sesión.
+    LoginChanged(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,8 +94,6 @@ pub struct ViewInfo {
     pub dropdown: Vec<String>,
     /// La elegida.
     pub dropdown_index: usize,
-    /// Si la extensión fija el texto de la búsqueda.
-    pub search_text: Option<String>,
     /// Cuántas vistas hay encima de la primera (Esc vuelve a la anterior).
     pub depth: usize,
     /// El ícono de la extensión.
@@ -106,7 +115,43 @@ struct Inner {
     changed: bool,
     /// Lo último que se le mandó como texto de búsqueda.
     search_sent: Option<String>,
+    /// El texto que la extensión tiene puesto (`searchText`), los que se le
+    /// mandaron y todavía no devolvió, y el que puso por su cuenta.
+    search_seen: Option<String>,
+    search_echoes: Vec<String>,
+    search_set: Option<String>,
     waker: Option<Waker>,
+    /// La extensión a la que le faltan opciones y cuál es la primera.
+    setup: Option<(String, String)>,
+}
+
+impl Inner {
+    /// Se cerró o se abrió un comando: nada de la búsqueda anterior sirve.
+    fn reset_search(&mut self) {
+        self.search_sent = None;
+        self.search_seen = None;
+        self.search_echoes.clear();
+        self.search_set = None;
+    }
+
+    /// Llegó una vista: ¿su texto de búsqueda es uno de los que se le
+    /// mandaron, o lo puso ella?
+    fn sync_search(&mut self, other_view: bool) {
+        let text = self.tree.as_ref().and_then(|root| root.str("searchText")).map(str::to_string);
+        if other_view {
+            self.reset_search();
+            self.search_sent = text.clone();
+            self.search_set = text.clone();
+        } else if text != self.search_seen
+            && let Some(text) = &text
+        {
+            match self.search_echoes.iter().position(|sent| sent == text) {
+                Some(i) => drop(self.search_echoes.drain(..=i)),
+                None => self.search_set = Some(text.clone()),
+            }
+        }
+        self.search_seen = text;
+    }
 }
 
 /// El lado de la app: abrir comandos, saber qué mostrar y contestarle a la
@@ -135,6 +180,13 @@ impl ExtensionsControl {
         *self.installed.lock().unwrap() = manifest::installed();
     }
 
+    /// El Client ID que Vermar ya conoce para `slug` (ver [`login`]).
+    pub fn set_known_client(&self, slug: &str, id: &str) {
+        if login::set_known(slug, id) {
+            self.reload();
+        }
+    }
+
     pub fn installed(&self) -> Vec<Extension> {
         self.installed.lock().unwrap().clone()
     }
@@ -144,6 +196,31 @@ impl ExtensionsControl {
         let ext = list.iter().find(|e| e.name == ext)?;
         let cmd = ext.commands.iter().find(|c| c.name == cmd)?;
         Some((ext.clone(), cmd.clone()))
+    }
+
+    /// ¿Le faltan opciones obligatorias a este comando? Si es así, queda
+    /// anotado para [`take_setup`](Self::take_setup).
+    pub fn needs_setup(&self, ext_name: &str, cmd_name: &str) -> bool {
+        let Some((ext, cmd)) = self.command(ext_name, cmd_name) else {
+            return false;
+        };
+        let first = preferences::missing(&ext, &cmd.name)
+            .first()
+            .map(|p| p.title.clone());
+        let missing = first.is_some();
+        self.inner.lock().unwrap().setup = first.map(|title| (ext.name, title));
+        missing
+    }
+
+    /// La extensión que hay que configurar y el nombre de lo primero que falta.
+    pub fn take_setup(&self) -> Option<(String, String)> {
+        self.inner.lock().unwrap().setup.take()
+    }
+
+    /// La extensión del comando abierto.
+    pub fn current_extension(&self) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        inner.current.as_ref().map(|(ext, _)| ext.name.clone())
     }
 
     /// Abre un comando (y cierra el que estaba).
@@ -162,7 +239,7 @@ impl ExtensionsControl {
             inner.tree = None;
             inner.depth = 0;
             inner.notices.clear();
-            inner.search_sent = None;
+            inner.reset_search();
             inner.current = Some((ext.clone(), cmd.clone()));
             inner.generation
         };
@@ -174,7 +251,7 @@ impl ExtensionsControl {
             let inner = self.inner.clone();
             move |log: String| exited(&inner, generation, log)
         };
-        let session = Session::start(&ext.dir, &ext.name, &cmd.name, on_line, on_exit)?;
+        let session = Session::start(&ext, &cmd.name, on_line, on_exit)?;
         self.inner.lock().unwrap().session = Some(session);
         Ok(cmd.mode)
     }
@@ -187,7 +264,7 @@ impl ExtensionsControl {
         inner.current = None;
         inner.tree = None;
         inner.depth = 0;
-        inner.search_sent = None;
+        inner.reset_search();
     }
 
     pub fn is_open(&self) -> bool {
@@ -251,10 +328,20 @@ impl ExtensionsControl {
                 return;
             }
             let id = root.id;
+            let controlled = root.str("searchText").is_some();
             inner.search_sent = Some(text.to_string());
+            if controlled {
+                inner.search_echoes.push(text.to_string());
+            }
             id
         };
         self.event(target, "onSearchTextChange", json!([text]));
+    }
+
+    /// El texto que la extensión puso en la búsqueda, si no es el que se
+    /// escribió: devolverlo tarde borraría letras.
+    pub fn take_search_text(&self) -> Option<String> {
+        self.inner.lock().unwrap().search_set.take()
     }
 
     /// Se eligió la opción `index` del selector de arriba.
@@ -297,8 +384,11 @@ impl ExtensionsControl {
         if let Some(p) = root.str("searchBarPlaceholder") {
             info.placeholder = p.to_string();
         }
+        if root.ty == "Detail" {
+            // No tiene búsqueda.
+            info.placeholder.clear();
+        }
         info.loading = root.flag("isLoading");
-        info.search_text = root.str("searchText").map(str::to_string);
         if let Some(dropdown) = root.slot("searchBarAccessory") {
             let items = tree::dropdown_items(dropdown);
             let value = dropdown.props.get("value");
@@ -309,6 +399,14 @@ impl ExtensionsControl {
             info.dropdown = items.into_iter().map(|(t, _)| t).collect();
         }
         Some(info)
+    }
+
+    /// Lo que muestra la pantalla de detalle, si la vista es una.
+    pub fn page(&self) -> Option<page::Page> {
+        let inner = self.inner.lock().unwrap();
+        let root = inner.tree.as_ref().filter(|root| root.ty == "Detail")?;
+        let (ext, _) = inner.current.as_ref()?;
+        Some(page::page(root, &ext.dir.join("assets")))
     }
 
     /// Las filas de la vista, filtradas por `text` si la extensión no busca
@@ -364,16 +462,17 @@ impl ExtensionsControl {
                 }
             }
             "Detail" => {
-                let markdown = root.text("markdown").unwrap_or_default();
-                let actions = root.slot("actions");
-                for (i, line) in tree::markdown_lines(&markdown).into_iter().enumerate() {
-                    let mut item = ResultItem::new(format!("extrow:{}:{i}", root.id), line, Action::Custom(0))
-                        .score(score::TOP + 100_000 - i as u32)
-                        .no_usage()
-                        .icon(Icon::None);
-                    add_actions(&mut item, actions);
-                    out.push(item);
+                // Se dibuja aparte ([`ExtensionsControl::page`]): la fila, que
+                // no se ve, tiene sus acciones.
+                if root.text("markdown").is_none_or(|m| m.is_empty()) && root.flag("isLoading") {
+                    return;
                 }
+                let mut item = ResultItem::new(format!("extrow:{}", root.id), "", Action::Custom(0))
+                    .score(score::TOP + 100_000)
+                    .no_usage()
+                    .icon(Icon::None);
+                add_actions(&mut item, root.slot("actions"));
+                out.push(item);
             }
             "Form" => out.push(
                 ResultItem::new(
@@ -498,7 +597,9 @@ fn receive(inner: &Arc<Mutex<Inner>>, generation: u64, message: Value) {
             guard.tree = message
                 .get("root")
                 .and_then(|r| serde_json::from_value::<Node>(r.clone()).ok());
-            guard.depth = message.get("depth").and_then(Value::as_u64).unwrap_or(1) as usize;
+            let depth = message.get("depth").and_then(Value::as_u64).unwrap_or(1) as usize;
+            let other_view = std::mem::replace(&mut guard.depth, depth) != depth;
+            guard.sync_search(other_view);
             guard.changed = true;
             None
         }
@@ -525,6 +626,17 @@ fn receive(inner: &Arc<Mutex<Inner>>, generation: u64, message: Value) {
         "done" => Some(Notice::Done),
         "error" => Some(Notice::Error(text("message"))),
         "openPreferences" => Some(Notice::OpenPreferences),
+        "signedIn" => Some(Notice::SignedIn),
+        "tokens" => {
+            let slug = guard.current.as_ref().map(|(ext, _)| ext.name.clone()).unwrap_or_default();
+            let before = login::is_signed_in(&slug);
+            match login::save_session(&slug, message.get("tokens").unwrap_or(&Value::Null)) {
+                Err(e) => Some(Notice::Error(e)),
+                // También se renuevan solas: eso no cambia nada a la vista.
+                Ok(()) if login::is_signed_in(&slug) == before => None,
+                Ok(()) => Some(Notice::LoginChanged(slug)),
+            }
+        }
         "request" => Some(Notice::Request {
             id: message.get("id").and_then(Value::as_u64).unwrap_or(0),
             what: text("what"),
@@ -606,6 +718,8 @@ impl ExtensionsProvider {
                         Action::Custom(OPEN_COMMAND),
                     )
                     .subtitle(subtitle.clone())
+                    // También sale al buscar el nombre de la extensión.
+                    .alt_title(ext.title.clone())
                     .command()
                     .icon(icon)
                     .primary_label(t("Abrir comando", "Open Command"))
@@ -635,7 +749,8 @@ impl Provider for ExtensionsProvider {
             return self.control.rows(rest, out);
         }
         for mut item in self.command_items() {
-            let hay = format!("{} {}", item.title, item.subtitle);
+            let ext = item.alt_title.as_deref().unwrap_or_default();
+            let hay = format!("{} {} {ext}", item.title, item.subtitle);
             if let Some(s) = query.fuzzy.score(&item.title).or_else(|| query.fuzzy.score(&hay)) {
                 item.score = score::FUZZY_BASE + s;
                 out.push(item);
@@ -658,6 +773,9 @@ impl Provider for ExtensionsProvider {
         if id == OPEN_COMMAND
             && let Some((ext, cmd)) = item.key.strip_prefix("ext:").and_then(|k| k.split_once('/'))
         {
+            if self.control.needs_setup(ext, cmd) {
+                return Ok(Outcome::App(app::SETUP));
+            }
             return match self.control.open(ext, cmd)? {
                 Mode::View => Ok(Outcome::App(app::OPEN)),
                 _ => Ok(Outcome::App(app::RUN)),
@@ -683,6 +801,7 @@ mod tests {
                     dir: "no-existe".into(),
                     icon: None,
                     commands: Vec::new(),
+                    preferences: Vec::new(),
                 },
                 Command {
                     name: "index".into(),
@@ -750,6 +869,33 @@ mod tests {
     }
 
     #[test]
+    fn el_texto_devuelto_tarde_no_pisa_lo_escrito() {
+        let control = control_with(json!({"id": 1, "type": "List"}));
+        let generation = control.inner.lock().unwrap().generation;
+        let render = |text: &str, depth: u64| {
+            let root = json!({"id": 1, "type": "List", "props": {"searchText": text}, "on": ["onSearchTextChange"]});
+            receive(&control.inner, generation, json!({"t": "render", "depth": depth, "root": root}));
+        };
+        render("", 1);
+        assert_eq!(control.take_search_text(), Some(String::new()));
+        for text in ["f", "fe", "fei"] {
+            control.search(text);
+        }
+        render("f", 1);
+        render("fei", 1);
+        assert_eq!(control.take_search_text(), None);
+        // Lo que pone la extensión sí se muestra, y una sola vez.
+        render("feid", 1);
+        render("feid", 1);
+        assert_eq!(control.take_search_text(), Some("feid".into()));
+        assert_eq!(control.take_search_text(), None);
+        // Al volver de otra vista, sigue lo que se había buscado.
+        render("", 2);
+        render("feid", 1);
+        assert_eq!(control.take_search_text(), Some("feid".into()));
+    }
+
+    #[test]
     fn mensajes_del_puente() {
         let control = control_with(json!({"id": 1, "type": "List"}));
         let generation = control.inner.lock().unwrap().generation;
@@ -793,6 +939,7 @@ mod tests {
                         icon: None,
                     },
                 ],
+                preferences: Vec::new(),
             }];
             ExtensionsProvider { control }
         };

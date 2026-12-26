@@ -8,6 +8,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use serde_json::Value;
 use vermar_core::{i18n, t};
 
+use crate::manifest::Extension;
+
 /// Dónde está el puente: junto a `vermar.exe` (`bridge\host.js`), o el de la
 /// carpeta del proyecto mientras se programa. `VERMAR_BRIDGE` lo cambia.
 pub fn bridge_dir() -> Option<PathBuf> {
@@ -35,8 +37,7 @@ impl Session {
     /// hilo) y `on_exit` se llama cuando el proceso termina, con lo último
     /// que escribió en sus registros.
     pub fn start(
-        ext_dir: &Path,
-        ext_name: &str,
+        ext: &Extension,
         command: &str,
         on_line: impl Fn(Value) + Send + 'static,
         on_exit: impl FnOnce(String) + Send + 'static,
@@ -48,13 +49,19 @@ impl Session {
             )
             .to_string()
         })?;
-        let data = crate::manifest::data_dir(ext_name).ok_or_else(|| {
+        let data = crate::manifest::data_dir(&ext.name).ok_or_else(|| {
             t("No encuentro la carpeta de datos.", "Data folder not found.").to_string()
         })?;
         let mut cmd = Command::new("node");
+        // Las contraseñas no van en un archivo ni en la línea de comandos.
+        match crate::preferences::Saved::read(&ext.name).secrets() {
+            Some(secrets) => cmd.env("VERMAR_SECRETS", secrets),
+            None => cmd.env_remove("VERMAR_SECRETS"),
+        };
+        cmd.env("VERMAR_LOGIN", crate::login::for_bridge(&ext.name, &ext.preferences));
         cmd.arg(bridge.join("host.js"))
             .arg("--ext")
-            .arg(ext_dir)
+            .arg(&ext.dir)
             .arg("--command")
             .arg(command)
             .arg("--support")
@@ -62,7 +69,7 @@ impl Session {
             .arg("--cache")
             .arg(data.join("build"))
             .arg("--prefs")
-            .arg(data.join("preferences.json"))
+            .arg(crate::preferences::plain_file(&data))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

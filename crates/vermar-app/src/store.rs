@@ -24,7 +24,7 @@ use vermar_core::{
     strip_prefix, t,
 };
 use vermar_extensions::catalog::{self, CatalogEntry};
-use vermar_extensions::{Extension, Mode};
+use vermar_extensions::{Extension, Mode, downloads, login};
 
 use crate::tools::{self, StoreInfo, TOOLS, Tool};
 use crate::{APP, App, CategoryRow, StoreDetail, StoreLine, StorePerson, StoreShot, Toast};
@@ -99,6 +99,15 @@ pub fn category_icon_of(key: &str) -> &'static str {
     ""
 }
 
+/// Descargas en Raycast de una fila de la Tienda («553,4 mil»), o vacío.
+pub fn downloads_of(key: &str) -> String {
+    key.strip_prefix("store-ext:")
+        .and_then(catalog::find)
+        .map(|e| downloads::ranking().of(e))
+        .filter(|n| *n > 0)
+        .map_or_else(String::new, i18n::format_compact)
+}
+
 /// Creador de una fila de la Tienda: `(nombre, url_avatar_github, es_vermar)`.
 pub fn author_of(key: &str) -> Option<(String, Option<String>, bool)> {
     if key.starts_with("store:") {
@@ -123,6 +132,32 @@ thread_local! {
     static FILTER: Cell<usize> = const { Cell::new(0) };
     /// Extensiones de Raycast que se están descargando/instalando ahora.
     static INSTALLING: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+/// Por qué no se puede instalar una extensión de Raycast.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Blocked {
+    /// Vermar ya trae una que hace lo mismo (índice en [`TOOLS`]) y está instalada.
+    InVermar(usize),
+    /// Inicia sesión a través de Raycast.
+    Unsupported,
+}
+
+impl Blocked {
+    fn of(config: &crate::config::Config, slug: &str) -> Option<Blocked> {
+        if let Some(index) = tools::replacement_of(config, slug) {
+            return Some(Blocked::InVermar(index));
+        }
+        let oauth = catalog::find(slug).is_some_and(|e| e.needs_oauth);
+        (oauth && login::find(slug).is_none()).then_some(Blocked::Unsupported)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Blocked::InVermar(_) => t("Ya la tienes en Vermar", "You have it in Vermar"),
+            Blocked::Unsupported => t("Todavía no compatible", "Not supported yet"),
+        }
+    }
 }
 
 fn is_installing(slug: &str) -> bool {
@@ -321,7 +356,7 @@ impl Provider for StoreProvider {
             .collect();
         let mut seen_slugs: HashSet<&str> = HashSet::new();
 
-        for (n, entry) in catalog::entries().iter().enumerate() {
+        for (n, entry) in downloads::ranking().entries.iter().copied().enumerate() {
             seen_slugs.insert(entry.slug.as_str());
             let local = installed_map.get(entry.slug.as_str()).copied();
             let installed = local.is_some();
@@ -342,6 +377,7 @@ impl Provider for StoreProvider {
                 }
             };
             let busy = is_installing(&entry.slug);
+            let blocked = if installed { None } else { Blocked::of(&config, &entry.slug) };
             let icon = local
                 .and_then(|e| e.icon.as_ref())
                 .map(|p| Icon::Image(p.to_string_lossy().into_owned()))
@@ -359,6 +395,8 @@ impl Provider for StoreProvider {
                 t("Instalando…", "Installing…")
             } else if installed {
                 STORE_INSTALLED
+            } else if let Some(blocked) = blocked {
+                blocked.label()
             } else {
                 STORE_INSTALL
             })
@@ -379,19 +417,19 @@ impl Provider for StoreProvider {
                     };
                     item = item.extra_styled(label, Action::Custom(EXT_OPEN), ActionStyle::new("app", 1));
                 }
-                item = item.extra_styled(
-                    if installed {
-                        t("Desinstalar", "Uninstall")
-                    } else {
-                        t("Instalar", "Install")
-                    },
-                    Action::Custom(EXT_TOGGLE),
-                    if installed {
-                        ActionStyle::danger("trash", 3)
-                    } else {
-                        ActionStyle::new("store", 1)
-                    },
-                );
+                let toggle = match blocked {
+                    _ if installed => {
+                        Some((t("Desinstalar", "Uninstall"), ActionStyle::danger("trash", 3)))
+                    }
+                    None => Some((t("Instalar", "Install"), ActionStyle::new("store", 1))),
+                    Some(Blocked::InVermar(_)) => {
+                        Some((t("Ver la de Vermar", "View Vermar's"), ActionStyle::new("store", 1)))
+                    }
+                    Some(Blocked::Unsupported) => None,
+                };
+                if let Some((label, style)) = toggle {
+                    item = item.extra_styled(label, Action::Custom(EXT_TOGGLE), style);
+                }
             }
             item = item.extra_styled(
                 t("Ver en GitHub", "View on GitHub"),
@@ -565,6 +603,9 @@ enum DetailTarget {
 thread_local! {
     /// Elemento de la página de detalle abierta (herramienta de Vermar o extensión de Raycast).
     static DETAIL: RefCell<Option<DetailTarget>> = const { RefCell::new(None) };
+    /// Cuándo se pasó de una extensión repetida a la de Vermar: un doble Enter
+    /// (o doble clic) no debe desinstalarla.
+    static SWITCHED: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
 }
 
 fn rgb_color(rgb: u32) -> Color {
@@ -862,6 +903,7 @@ fn detail_of_tool(app: &App, index: usize) -> Option<StoreDetail> {
         description: tool.desc().into(),
         category: cat_name.into(),
         category_icon: cat_icon.into(),
+        downloads: SharedString::new(),
         readme_url: SharedString::new(),
         repo_url: SharedString::new(),
         glyph: tool.glyph.into(),
@@ -871,6 +913,7 @@ fn detail_of_tool(app: &App, index: usize) -> Option<StoreDetail> {
         installed,
         core: false,
         busy: false,
+        blocked: SharedString::new(),
         screenshots: ModelRc::default(),
         commands: ModelRc::new(VecModel::from(rows)),
         contributors: ModelRc::new(VecModel::from(vec![StorePerson {
@@ -908,6 +951,11 @@ fn detail_of_ext(app: &App, slug: &str) -> Option<StoreDetail> {
     }
     let installed = local.is_some();
     let busy = is_installing(slug);
+    let blocked = if installed || busy {
+        None
+    } else {
+        Blocked::of(&app.config.borrow(), slug)
+    };
 
     let name = entry
         .map(|e| e.title.as_str())
@@ -919,15 +967,49 @@ fn detail_of_ext(app: &App, slug: &str) -> Option<StoreDetail> {
         .or_else(|| local.as_ref().map(|e| e.description.as_str()))
         .unwrap_or("")
         .to_string();
-    if entry.is_some_and(|e| e.needs_prefs) {
+    let note = match blocked {
+        Some(Blocked::InVermar(index)) => Some(if i18n::is_en() {
+            format!("You already have {} from Vermar, which does the same.", TOOLS[index].title())
+        } else {
+            format!("Ya tienes {} de Vermar, que hace lo mismo.", TOOLS[index].title())
+        }),
+        Some(Blocked::Unsupported) => Some(
+            t(
+                "Inicia sesión a través de Raycast, y Vermar todavía no puede hacerlo.",
+                "It signs in through Raycast, which Vermar can't do yet.",
+            )
+            .to_string(),
+        ),
+        None if let Some(app) = login::find(slug).and_then(|l| l.app.as_deref()) => {
+            Some(if i18n::is_en() {
+                format!("It uses your own {app} app to sign in: Settings shows how to create it.")
+            } else {
+                format!("Inicia sesión con tu propia app de {app}: en Ajustes te digo cómo crearla.")
+            })
+        }
+        None => entry.is_some_and(|e| e.needs_prefs).then(|| {
+            t(
+                "Antes de usarla hay que llenar sus opciones en Ajustes (por ejemplo, una clave).",
+                "Before using it, fill in its options in Settings (for example, an API key).",
+            )
+            .to_string()
+        }),
+    };
+    if let Some(note) = note {
         if !description.is_empty() {
             description.push_str("\n\n");
         }
-        description.push_str(t(
-            "Nota: esta extensión pide configuración (API key o ajustes) que todavía no está en Ajustes de Vermar.",
-            "Note: this extension requires settings (API key or preferences) that aren't in Vermar Settings yet.",
-        ));
+        description.push_str(&note);
     }
+    let downloads = entry.map(|e| downloads::ranking().of(e)).filter(|n| *n > 0);
+    let downloads = downloads.map_or_else(String::new, |n| {
+        let n = i18n::format_int(n);
+        if i18n::is_en() {
+            format!("{n} downloads on Raycast")
+        } else {
+            format!("{n} descargas en Raycast")
+        }
+    });
     let cat_idx = entry.map_or(0, CatalogEntry::primary_category);
     let cat_name = category_name(cat_idx);
     let cat_icon = category_icon(cat_idx);
@@ -1039,12 +1121,12 @@ fn detail_of_ext(app: &App, slug: &str) -> Option<StoreDetail> {
         Vec::new()
     };
 
-    let action = if busy {
-        t("Instalando…", "Installing…")
-    } else if installed {
-        t("Desinstalar", "Uninstall")
-    } else {
-        t("Instalar", "Install")
+    let action = match blocked {
+        _ if busy => t("Instalando…", "Installing…"),
+        _ if installed => t("Desinstalar", "Uninstall"),
+        None => t("Instalar", "Install"),
+        Some(Blocked::InVermar(_)) => t("Ver la de Vermar", "View Vermar's"),
+        Some(Blocked::Unsupported) => "",
     };
 
     Some(StoreDetail {
@@ -1059,6 +1141,7 @@ fn detail_of_ext(app: &App, slug: &str) -> Option<StoreDetail> {
         description: description.into(),
         category: cat_name.into(),
         category_icon: cat_icon.into(),
+        downloads: downloads.into(),
         readme_url: entry.map(CatalogEntry::readme_url).unwrap_or_default().into(),
         repo_url: entry.map(CatalogEntry::github_url).unwrap_or_default().into(),
         glyph: "store".into(),
@@ -1068,6 +1151,7 @@ fn detail_of_ext(app: &App, slug: &str) -> Option<StoreDetail> {
         installed,
         core: false,
         busy,
+        blocked: blocked.map_or("", Blocked::label).into(),
         screenshots: ModelRc::new(VecModel::from(shots)),
         commands: ModelRc::new(VecModel::from(rows)),
         contributors: ModelRc::new(VecModel::from(contributors)),
@@ -1091,7 +1175,7 @@ pub fn show_details(index: usize) {
 }
 
 /// Abre la página de detalle de la extensión de Raycast `slug`.
-fn show_ext_details(slug: &str) {
+pub fn show_ext_details(slug: &str) {
     let Some(app) = APP.with(|a| a.borrow().clone()) else {
         return;
     };
@@ -1170,6 +1254,9 @@ pub fn detail_closed() {
 
 /// Enter en la página de detalle: instalar o desinstalar.
 pub fn detail_activate() {
+    if SWITCHED.take().is_some_and(|t| t.elapsed() < Duration::from_millis(800)) {
+        return;
+    }
     let target = DETAIL.with(|d| d.borrow().clone());
     match target {
         Some(DetailTarget::Tool(index)) => toggle_tool(index),
@@ -1205,7 +1292,17 @@ pub fn set_installed(index: usize, on: bool) {
     }
     // La lista se vuelve a armar: que quede elegida la misma fila.
     let selected = app.ui.get_selected();
+    // Si ya estaba la de Raycast que hace lo mismo, se avisa.
+    let repeated = tool.store.as_ref().and_then(|s| {
+        let list = app.extensions.installed();
+        list.into_iter().find(|e| e.name == s.raycast).map(|e| e.title)
+    });
     let message = match tools::set_active(index, on) {
+        Ok(()) if on && let Some(other) = repeated => Ok(if i18n::is_en() {
+            format!("{} installed. Uninstall Raycast's “{other}”: it does the same", tool.title())
+        } else {
+            format!("{} instalada. Quita «{other}» de Raycast: hace lo mismo", tool.title())
+        }),
         Ok(()) if on => Ok(if i18n::is_en() {
             format!("{} installed", tool.title())
         } else {
@@ -1258,13 +1355,22 @@ fn toggle_extension(slug: &str) {
     };
     let installed = app.extensions.installed().iter().any(|e| e.name == slug);
     if installed {
-        uninstall_extension(&app, slug);
-    } else {
-        install_extension(&app, slug);
+        return uninstall_extension(&app, slug);
+    }
+    let blocked = Blocked::of(&app.config.borrow(), slug);
+    match blocked {
+        Some(Blocked::InVermar(index)) => {
+            show_details(index);
+            SWITCHED.set(Some(std::time::Instant::now()));
+        }
+        Some(Blocked::Unsupported) => {
+            crate::toast(&app, Toast::Warning, Blocked::Unsupported.label().to_string())
+        }
+        None => install_extension(&app, slug),
     }
 }
 
-fn uninstall_extension(app: &App, slug: &str) {
+pub fn uninstall_extension(app: &App, slug: &str) {
     let title = ext_title(app, slug);
     if app.extensions.is_open_extension(slug) {
         crate::extensions_ui::set_view(app, false);
@@ -1332,6 +1438,7 @@ fn finish_install(slug: String, title: String, result: Result<(), String>) {
 }
 
 fn refresh_store_and_detail(app: &App, slug: &str) {
+    crate::settings::refresh();
     if app.store_view.get() {
         crate::refresh_keeping_selection(app);
     }
@@ -1363,6 +1470,9 @@ fn open_ext_first_command(slug: &str) {
     };
     app.ui.set_detail_open(false);
     detail_closed();
+    if app.extensions.needs_setup(slug, &cmd.name) {
+        return crate::extensions_ui::run(&app, vermar_extensions::app::SETUP);
+    }
     match app.extensions.open(slug, &cmd.name) {
         Ok(Mode::View) => crate::extensions_ui::run(&app, vermar_extensions::app::OPEN),
         Ok(_) => crate::extensions_ui::run(&app, vermar_extensions::app::RUN),
@@ -1407,6 +1517,24 @@ mod tests {
         assert!(!native_command_description("spotify:devices").is_empty());
         assert!(!native_command_description("colors:wheel").is_empty());
         assert!(!native_command_description("translate:form").is_empty());
+    }
+
+    #[test]
+    fn no_deja_instalar_repetidas_ni_las_que_piden_oauth() {
+        let mut config = crate::config::parse("").unwrap();
+        assert!(matches!(
+            Blocked::of(&config, "spotify-player"),
+            Some(Blocked::InVermar(i)) if TOOLS[i].id == "spotify"
+        ));
+        assert!(matches!(Blocked::of(&config, "svgl"), Some(Blocked::InVermar(_))));
+        assert_eq!(Blocked::of(&config, "ruler"), None);
+        // Sin las de Vermar, se pueden instalar las de Raycast.
+        config.disabled_tools = vec!["spotify".into(), "svgl".into()];
+        assert_eq!(Blocked::of(&config, "spotify-player"), None);
+        // Con inicio de sesión: las que Vermar sabe hacer y las que no.
+        assert_eq!(Blocked::of(&config, "google-calendar"), None);
+        assert_eq!(Blocked::of(&config, "zoom"), Some(Blocked::Unsupported));
+        assert_eq!(Blocked::of(&config, "svgl"), None);
     }
 
     #[test]

@@ -795,6 +795,8 @@ pub struct RowSpec {
     pub avatar_color: u32,
     /// Tienda: usar el logo de Vermar como avatar del creador.
     pub avatar_vermar: bool,
+    /// Tienda: sus descargas («553,4 mil»), o vacío.
+    pub downloads: String,
     /// Texto de ayuda de su casilla, si pide un dato («Volumen»), o vacío.
     pub argument: &'static str,
     /// Si el argumento solo acepta porcentaje numérico (0–100).
@@ -949,6 +951,7 @@ impl Model for ResultsModel {
                 spec.avatar_color as u8,
             ),
             avatar_vermar: spec.avatar_vermar,
+            downloads: spec.downloads.as_str().into(),
             argument: spec.argument.into(),
             arg_numeric: spec.arg_numeric,
             icon: icon.image,

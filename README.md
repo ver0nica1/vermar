@@ -181,6 +181,27 @@ La **Tienda** se abre con `tienda ` (o `store `, o buscando "Tienda"):
   **Enter instala o desinstala**; `Esc` o la flecha vuelven a la lista. Desde la lista también:
   `Ctrl+K` → Instalar / Desinstalar.
 
+**Extensiones de Raycast.** Debajo de las de Vermar están las de Raycast que sirven en Windows
+(hace falta [Node.js](https://nodejs.org)). Al instalar una, sus comandos salen en la búsqueda
+(también por el nombre de la extensión) y su página aparece en Ajustes, en **Extensiones**.
+Van de la más a la menos descargada en Raycast; los números se actualizan una vez al día (los
+publica una tarea del fork, `vermar-descargas.yml`; sin ella valen los del catálogo, que se genera
+con `node scripts/sync-raycast-catalog.js`). No se pueden instalar:
+
+- **«Ya la tienes en Vermar»**: las que hacen lo mismo que una de Vermar que tienes instalada
+  (Spotify Player, Color Picker, Google Translate, Google Fonts, Svgl, Kill Process y Visual
+  Studio Code). Si desinstalas la de Vermar, la de Raycast se puede instalar.
+- **«Todavía no compatible»**: las que inician sesión a través de los servidores de Raycast
+  (Zoom, Asana, GitHub Copilot…) o de un modo que el servicio no permite desde Vermar.
+
+Muchas inician sesión en un servicio (Google Calendar, Gmail, Microsoft Teams, Mastodon…). En
+casi todas hay que crear una app propia en ese servicio: la página de la extensión en Ajustes
+dice dónde y qué datos copiar, y tiene el botón **Conectar**. La sesión y las claves se guardan cifradas en tu equipo. La lista
+de servicios está en `bridge/src/logins.json`.
+
+Algunas (Ruler, por ejemplo) tienen una parte en Rust: Vermar baja el programa ya compilado y, si
+no está publicado, lo compila en tu equipo (entonces hace falta [Rust](https://rustup.rs)).
+
 ### Spotify
 
 Como "Spotify Player" de Raycast. Lo básico no pide cuenta ni clave: usa el control multimedia de
@@ -363,6 +384,10 @@ Acerca de) y **abajo todas las herramientas**. Cada herramienta tiene su página
 nombre y qué hace; un interruptor para prenderla o apagarla; sus ajustes
 propios (las carpetas de apps y de archivos, el portapapeles, los snippets, la carpeta de
 scripts, los idiomas de Traducir, la cuenta de Spotify); qué usa, y sus comandos, con alias y atajo.
+Debajo van las **Extensiones** de Raycast instaladas, cada una con sus opciones, sus comandos y
+el menú ⋯ para verla en la Tienda o desinstalarla. Las contraseñas de sus opciones se guardan
+cifradas con la protección de Windows. Si a un comando le falta una opción obligatoria, al
+abrirlo se muestra esa página.
 
 Los cambios se guardan en silencio y se ven al instante, también en el launcher si lo tienes
 abierto (hacer clic en Ajustes no lo cierra): el tema cambia con un fundido corto y el tamaño

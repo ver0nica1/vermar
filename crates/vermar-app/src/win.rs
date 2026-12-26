@@ -792,6 +792,15 @@ pub fn set_dark_title_bar(hwnd: HWND, dark: bool) {
 
 /// Diálogo de Windows para elegir una carpeta. `None` si se cancela.
 pub fn pick_folder(owner: Option<HWND>) -> Option<String> {
+    pick_path(owner, true)
+}
+
+/// Diálogo de Windows para elegir un archivo. `None` si se cancela.
+pub fn pick_file(owner: Option<HWND>) -> Option<String> {
+    pick_path(owner, false)
+}
+
+fn pick_path(owner: Option<HWND>, folder: bool) -> Option<String> {
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
         CoTaskMemFree,
@@ -806,9 +815,11 @@ pub fn pick_folder(owner: Option<HWND>) -> Option<String> {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let options = dialog.GetOptions().ok()?;
-        dialog
-            .SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
-            .ok()?;
+        let mut options = options | FOS_FORCEFILESYSTEM;
+        if folder {
+            options |= FOS_PICKFOLDERS;
+        }
+        dialog.SetOptions(options).ok()?;
         dialog.Show(owner).ok()?;
         let item = dialog.GetResult().ok()?;
         let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;

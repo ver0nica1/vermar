@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde_json::Value;
 
 /// Una extensión instalada.
 #[derive(Debug, Clone)]
@@ -16,6 +17,37 @@ pub struct Extension {
     /// El ícono (PNG en `assets`), si lo encuentra.
     pub icon: Option<PathBuf>,
     pub commands: Vec<Command>,
+    /// Sus opciones: las de toda la extensión y después las de cada comando.
+    pub preferences: Vec<Preference>,
+}
+
+/// Una opción de una extensión, que se elige en Ajustes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preference {
+    /// Con qué nombre se guarda: `<nombre>` o `<comando>/<nombre>`.
+    pub key: String,
+    /// El comando del que es (`None`: de toda la extensión).
+    pub command: Option<String>,
+    pub title: String,
+    pub description: String,
+    pub placeholder: String,
+    pub kind: PreferenceKind,
+    pub required: bool,
+    /// El valor de fábrica (`Null` si no trae).
+    pub default: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PreferenceKind {
+    Text,
+    Password,
+    Checkbox,
+    /// Las opciones: (título, valor).
+    Dropdown(Vec<(String, String)>),
+    File,
+    Directory,
+    /// Un programa (su `.exe`).
+    App,
 }
 
 /// Un comando de una extensión.
@@ -49,6 +81,77 @@ struct RawManifest {
     icon: Option<String>,
     #[serde(default)]
     commands: Vec<RawCommand>,
+    #[serde(default)]
+    preferences: Vec<RawPreference>,
+}
+
+#[derive(Deserialize)]
+struct RawPreference {
+    name: String,
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    placeholder: String,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    default: Value,
+    #[serde(default)]
+    data: Vec<RawOption>,
+}
+
+#[derive(Deserialize)]
+struct RawOption {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    value: String,
+}
+
+impl RawPreference {
+    fn read(self, command: Option<&str>) -> Preference {
+        // El título puede faltar: en las casillas va en `label`.
+        let title = [&self.title, &self.label, &self.name]
+            .into_iter()
+            .find(|t| !t.trim().is_empty())
+            .cloned()
+            .unwrap_or_default();
+        let description = if self.description.is_empty() && self.label != title {
+            self.label
+        } else {
+            self.description
+        };
+        Preference {
+            key: command.map_or_else(|| self.name.clone(), |c| format!("{c}/{}", self.name)),
+            command: command.map(str::to_string),
+            title,
+            description,
+            placeholder: self.placeholder,
+            kind: match self.kind.as_str() {
+                "password" => PreferenceKind::Password,
+                "checkbox" => PreferenceKind::Checkbox,
+                "dropdown" => PreferenceKind::Dropdown(
+                    self.data.into_iter().map(|o| (o.title, o.value)).collect(),
+                ),
+                "file" => PreferenceKind::File,
+                "directory" => PreferenceKind::Directory,
+                "appPicker" => PreferenceKind::App,
+                _ => PreferenceKind::Text,
+            },
+            required: self.required,
+            // Algunas traen un valor distinto para Mac y para Windows.
+            default: match self.default {
+                Value::Object(mut by_platform) => by_platform.remove("Windows").unwrap_or_default(),
+                other => other,
+            },
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -62,6 +165,8 @@ struct RawCommand {
     #[serde(default)]
     mode: String,
     icon: Option<String>,
+    #[serde(default)]
+    preferences: Vec<RawPreference>,
 }
 
 /// `%LOCALAPPDATA%\vermar\extensions`.
@@ -92,9 +197,18 @@ pub fn read(dir: &Path) -> Option<Extension> {
     };
     let icon = asset(&raw.icon);
     let title = raw.title.unwrap_or_else(|| raw.name.unwrap_or_else(|| name.clone()));
+    let mut preferences: Vec<Preference> =
+        raw.preferences.into_iter().map(|p| p.read(None)).collect();
     let commands = raw
         .commands
         .into_iter()
+        .map(|mut c| {
+            if c.mode != "menu-bar" {
+                let own = std::mem::take(&mut c.preferences);
+                preferences.extend(own.into_iter().map(|p| p.read(Some(&c.name))));
+            }
+            c
+        })
         .map(|c| Command {
             title: c.title.unwrap_or_else(|| c.name.clone()),
             mode: match c.mode.as_str() {
@@ -108,6 +222,7 @@ pub fn read(dir: &Path) -> Option<Extension> {
             name: c.name,
         })
         .collect();
+    crate::login::add_preferences(&name, &mut preferences);
     Some(Extension {
         name,
         title,
@@ -115,6 +230,7 @@ pub fn read(dir: &Path) -> Option<Extension> {
         dir: dir.to_path_buf(),
         icon,
         commands,
+        preferences,
     })
 }
 
@@ -152,8 +268,13 @@ mod tests {
         std::fs::write(dir.join("assets").join("icon.png"), b"png").unwrap();
         std::fs::write(
             dir.join("package.json"),
-            r#"{"name":"demo","title":"Demo","icon":"icon.png","commands":[
-                {"name":"index","title":"Buscar","mode":"view"},
+            r#"{"name":"demo","title":"Demo","icon":"icon.png","preferences":[
+                {"name":"token","title":"Clave","type":"password","required":true},
+                {"name":"close","label":"Cerrar al copiar","type":"checkbox","default":false},
+                {"name":"dir","title":"Carpeta","type":"directory","default":{"macOS":"~","Windows":"C:/"}}],
+              "commands":[
+                {"name":"index","title":"Buscar","mode":"view","preferences":[
+                    {"name":"sort","title":"Orden","type":"dropdown","data":[{"title":"Nombre","value":"name"}]}]},
                 {"name":"copy","title":"Copiar","mode":"no-view"},
                 {"name":"bar","title":"Barra","mode":"menu-bar"}]}"#,
         )
@@ -164,6 +285,14 @@ mod tests {
         assert_eq!(ext.commands[1].mode, Mode::NoView);
         assert_eq!(ext.commands[2].mode, Mode::MenuBar);
         assert!(ext.commands[0].icon.as_ref().unwrap().ends_with("icon.png"));
+        let prefs = &ext.preferences;
+        assert_eq!(prefs.len(), 4);
+        assert!(prefs[0].required && prefs[0].kind == PreferenceKind::Password);
+        assert_eq!(prefs[1].title, "Cerrar al copiar");
+        assert_eq!(prefs[1].description, "");
+        assert_eq!(prefs[2].default, Value::from("C:/"));
+        assert_eq!(prefs[3].key, "index/sort");
+        assert_eq!(prefs[3].command.as_deref(), Some("index"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
