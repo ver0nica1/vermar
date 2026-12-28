@@ -9,6 +9,8 @@ mod config;
 mod emoji;
 mod engine;
 mod hotkey;
+mod ext_form;
+mod ext_images;
 mod extensions_ui;
 mod hud;
 mod i18n;
@@ -743,6 +745,7 @@ fn apply_theme(app: &App, animate: bool) {
     app.last_dark.set(def.dark);
     // Los logos de SVGL se muestran en la variante que contrasta con el tema.
     app.svgl.set_dark(def.dark);
+    vermar_extensions::tree::set_light(!def.dark);
     app.fonts.set_dark(def.dark);
     app.ui.invoke_set_dark(def.dark);
     app.model.set_dark(def.dark);
@@ -987,6 +990,7 @@ fn on_hotkey_event(event: hotkey::Event) {
                 && settings != Some(hwnd)
                 && hwnd != 0
                 && !wheel
+                && !ext_form::dialog_open()
             {
                 hide(&app);
             }
@@ -1233,12 +1237,19 @@ fn wire_callbacks(app: &Rc<App>) {
     // Diálogo de confirmación (Apagar, Reiniciar…): Slint ya lo cerró.
     let a = app.clone();
     app.ui.on_confirm_accepted(move || {
+        if extensions_ui::confirmed(&a, true) {
+            return;
+        }
         let result = a.engine.borrow_mut().confirm();
         handle_outcome(&a, result);
     });
     let a = app.clone();
     app.ui
-        .on_confirm_cancelled(move || a.engine.borrow_mut().cancel_confirm());
+        .on_confirm_cancelled(move || {
+            if !extensions_ui::confirmed(&a, false) {
+                a.engine.borrow_mut().cancel_confirm();
+            }
+        });
 
     let a = app.clone();
     app.ui.on_open_actions(move |index| {
@@ -1391,6 +1402,9 @@ fn wire_callbacks(app: &Rc<App>) {
     let a = app.clone();
     app.ui.on_emoji_category_changed(move |idx| {
         let idx = idx.max(0) as usize;
+        if ext_form::picked(&a, idx) {
+            return;
+        }
         if a.ext_view.get() {
             extensions_ui::picked(&a, idx);
             return;
@@ -1452,7 +1466,8 @@ fn wire_callbacks(app: &Rc<App>) {
 
     let a = app.clone();
     app.ui.on_emoji_category_filter_edited(move |text| {
-        if a.ext_view.get() {
+        if ext_form::show_choices(&a, &text) {
+        } else if a.ext_view.get() {
             extensions_ui::show_filters(&a, &text);
         } else if a.translate_view.get().is_some() {
             translate_ui::show_filters(&a, &text);
@@ -1558,7 +1573,12 @@ fn wire_callbacks(app: &Rc<App>) {
     app.ui.on_toast_dismiss(move || clear_toast(&a));
 
     let a = app.clone();
-    app.ui.on_category_closed(move || translate_ui::picker_closed(&a));
+    app.ui.on_category_closed(move || {
+        ext_form::picker_closed(&a);
+        translate_ui::picker_closed(&a);
+    });
+    extensions_ui::connect(app);
+    ext_form::connect(app);
 
     let a = app.clone();
     app.ui.on_form_edited(move |text| translate_ui::form_edited(&a, &text));
@@ -1633,6 +1653,7 @@ fn show_menu(app: &App, filter: &str) {
                 index: i as i32,
                 separator_before,
                 destructive: *destructive,
+                ..Default::default()
             }
         })
         .collect();
@@ -1757,6 +1778,7 @@ pub(crate) fn toast(app: &App, kind: Toast, text: impl Into<String>) {
     };
     app.ui.set_toast_kind(name.into());
     app.ui.set_toast_text(text.into());
+    app.ui.set_toast_action(SharedString::new());
     app.ui.set_toast_on(true);
     let id = app.toast_id.get() + 1;
     app.toast_id.set(id);
@@ -1893,6 +1915,8 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             app.ui.set_confirm_message(c.message.into());
             app.ui.set_confirm_button(c.button.into());
             app.ui.set_confirm_icon(c.icon.into());
+            app.ui.set_confirm_dismiss(SharedString::new());
+            app.ui.set_confirm_danger(true);
             app.ui.invoke_open_confirm();
         }
         Ok(outcome @ (Outcome::Refresh(_) | Outcome::WarnRefresh(_))) => {
@@ -1967,6 +1991,7 @@ fn show_logo_filters(app: &App, filter: &str) {
             label: label.into(),
             icon: icon.into(),
             index: i as i32,
+            ..Default::default()
         })
         .collect();
     app.ui
@@ -2119,6 +2144,7 @@ fn show_font_filters(app: &App, filter: &str) {
             label: label.into(),
             icon: icon.into(),
             index: i as i32,
+            ..Default::default()
         })
         .collect();
     app.ui
@@ -2287,6 +2313,7 @@ fn show_emoji_categories(ui: &Launcher, filter: &str) {
             label: cat.label().into(),
             icon: emoji_category_icon(*cat).into(),
             index: i as i32,
+            ..Default::default()
         })
         .collect();
     ui.set_emoji_categories(ModelRc::new(VecModel::from(rows)));
@@ -2413,6 +2440,7 @@ fn show_colors_filters(app: &App, view: vermar_colors::View, filter: &str) {
             label: (*label).into(),
             icon: (*icon).into(),
             index: i as i32,
+            ..Default::default()
         })
         .collect();
     app.ui
@@ -2646,6 +2674,7 @@ fn show_spotify_filters(app: &App, view: vermar_media::View, filter: &str) {
             label: label.into(),
             icon: icon.into(),
             index: i as i32,
+            ..Default::default()
         })
         .collect();
     app.ui
@@ -2969,7 +2998,9 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
     // "Comandos"); al buscar, uno solo encima de la lista.
     let mut sections: Vec<(usize, &str)> = engine.sections().to_vec();
     let own_sections = results.iter().skip(offset).any(|r| !r.section.is_empty());
-    if own_sections {
+    // En una extensión, solo las secciones que ella pone.
+    let from_extension = search.starts_with(vermar_extensions::VIEW_PREFIX);
+    if own_sections || from_extension {
         sections.clear();
         let mut last = "";
         for (i, r) in results.iter().enumerate().skip(offset) {
@@ -3039,11 +3070,20 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
                 avatar_color,
                 avatar_vermar,
                 downloads: store::downloads_of(&r.key),
-                argument: r.argument.unwrap_or_default(),
+                inputs: match r.argument {
+                    Some(hint) => vec![vermar_core::Input {
+                        hint: hint.into(),
+                        required: true,
+                        ..Default::default()
+                    }],
+                    None => r.inputs.clone(),
+                },
+                accessories: r.accessories.clone(),
+                header_note: r.section_note.clone(),
                 arg_numeric: r.arg_numeric,
                 // Ctrl+1..9 para los primeros nueve (contando la tarjeta);
                 // en la búsqueda de Spotify no (ahí va la duración).
-                shortcut: if i < 9 && r.accessory.is_empty() && !own_sections {
+                shortcut: if i < 9 && r.accessory.is_empty() && !own_sections && !from_extension {
                     (i + 1).to_string()
                 } else {
                     String::new()
@@ -3083,7 +3123,7 @@ fn refresh_list(app: &App, search: &str, shown: &str) {
     let initial_sel = if is_media && has_extra { 1 } else { 0 };
     app.ui.set_selected(initial_sel);
     app.ui.set_mode(mode_label(mode).into());
-    if empty && !query.is_empty() {
+    if empty && !query.is_empty() && !from_extension {
         app.ui
             .set_hint(vermar_core::t("Sin resultados", "No results").into());
     } else {
@@ -3624,6 +3664,7 @@ fn show_action_rows(app: &App, filter: &str) {
     let open = app.open_submenu.borrow();
     let mut rows: Vec<ActionRow> = Vec::new();
     let mut last_submenu = "";
+    let scale = app.ui.window().scale_factor();
     for (i, label) in actions.iter().enumerate() {
         let submenu = submenus.get(i).and_then(Option::as_ref);
         let title = submenu.map_or("", |s| s.title.as_str());
@@ -3686,8 +3727,20 @@ fn show_action_rows(app: &App, filter: &str) {
             chosen_style.destructive,
         );
         let separator_before = i > 0 && last_group.is_some_and(|g| g != group);
+        // El título de la sección va en la primera de sus acciones.
+        let section = if last_group != Some(group) && open.is_none() { chosen_style.title } else { "" };
         last_group = Some(group);
+        // El que trae una extensión: una imagen o un emoji.
+        let emoji = icon.strip_prefix("emoji:").unwrap_or_default();
+        let image = match icon.contains(':') && emoji.is_empty() {
+            true => extensions_ui::small_icon(&vermar_core::Icon::Image(icon.into()), false, scale),
+            false => None,
+        };
         rows.push(ActionRow {
+            section: section.into(),
+            has_image: image.is_some(),
+            image: image.unwrap_or_default(),
+            emoji: emoji.into(),
             label: shown.into(),
             icon: icon.into(),
             modifier: modifier.into(),

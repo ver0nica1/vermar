@@ -534,6 +534,19 @@ fn blur_3x3(src: &[f32], side: usize) -> Vec<f32> {
     out
 }
 
+/// La misma silueta, de un solo color (`0xRRGGBB`).
+pub fn tint(image: &Image, rgb: u32) -> Image {
+    let Some(mut buffer) = image.to_rgba8_premultiplied() else {
+        return image.clone();
+    };
+    let [_, r, g, b] = rgb.to_be_bytes();
+    for px in buffer.make_mut_slice() {
+        let part = |c: u8| (c as u16 * px.a as u16 / 255) as u8;
+        *px = Rgba8Pixel { r: part(r), g: part(g), b: part(b), a: px.a };
+    }
+    Image::from_rgba8_premultiplied(buffer)
+}
+
 /// La imagen achicada para caber en `max_w`×`max_h` píxeles físicos
 /// (`cover`: para cubrir ese recuadro, como `image-fit: cover`). Si ya es
 /// chica, o es un SVG, se devuelve igual.

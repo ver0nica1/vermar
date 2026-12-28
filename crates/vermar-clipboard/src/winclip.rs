@@ -12,7 +12,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
-use windows::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
     RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLIPBOARDUPDATE, WNDCLASSW,
@@ -57,6 +57,18 @@ pub fn set_text(text: &str) -> Result<(), String> {
         .flat_map(u16::to_le_bytes)
         .collect();
     set_data(CF_UNICODETEXT.0 as u32, &bytes)
+}
+
+/// Copia un archivo, como «Copiar» en el Explorador.
+pub fn set_file(path: &str) -> Result<(), String> {
+    // Un DROPFILES (20 bytes: dónde empieza la lista, un punto y dos
+    // banderas, la última «es UTF-16») y las rutas, con dos ceros al final.
+    let mut bytes: Vec<u8> = Vec::with_capacity(20 + path.len() * 2 + 4);
+    for value in [20u32, 0, 0, 0, 1] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(path.replace('/', "\\").encode_utf16().chain([0, 0]).flat_map(u16::to_le_bytes));
+    set_data(CF_HDROP.0 as u32, &bytes)
 }
 
 /// Copia una imagen (DIB) al portapapeles. Windows genera solo los demás

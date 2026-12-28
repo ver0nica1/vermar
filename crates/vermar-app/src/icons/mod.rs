@@ -350,6 +350,11 @@ impl IconCache {
         }
     }
 
+    /// La escala de la pantalla donde está la ventana.
+    pub fn scale(&self) -> f32 {
+        self.scale.get()
+    }
+
     /// Se vuelve `true` cuando ya se leyeron del disco todos los íconos.
     pub fn loaded_flag(&self) -> Arc<AtomicBool> {
         self.loaded.clone()
@@ -401,14 +406,23 @@ impl IconCache {
     /// Las fotos (carátulas de Spotify…) se preparan al tamaño físico exacto
     /// del ícono: si Slint las achicara al dibujar, tomaría un píxel de cada
     /// tantos y se verían granuladas. `round`: recortada en círculo.
-    fn load_file(&self, path: &str, round: bool) -> Option<Image> {
-        let px = self.px.get();
+    fn load_file(&self, path: &str, round: bool, px: u32) -> Option<Image> {
         let key = format!("file-image:{px}:{round}:{path}");
         let mut memory = self.memory.borrow_mut();
         if let Some(pos) = memory.iter().position(|(k, _)| *k == key) {
             let entry = memory.remove(pos);
             let img = entry.1.clone();
             memory.push(entry);
+            return Some(img);
+        }
+        // Un ícono de línea: de 16 px en el centro del recuadro de 24, como los demás.
+        if let Some(svg) = vermar_extensions::tree::icon_svg(path) {
+            let svg = svg.replace("viewBox=\"0 0 16 16\"", "viewBox=\"-3 -3 22 22\"");
+            let img = crate::imgscale::render_svg_bytes(svg.as_bytes(), px)?;
+            if memory.len() >= MAX_IN_MEMORY {
+                memory.remove(0);
+            }
+            memory.push((key, img.clone()));
             return Some(img);
         }
         if let Some(wm_id) = path.strip_prefix("wm:") {
@@ -522,6 +536,13 @@ impl IconCache {
         self.parts_shaped(icon, false)
     }
 
+    /// El de la casilla de la búsqueda, dibujado a su tamaño: el de la fila,
+    /// encogido por Slint, sale con los bordes rotos.
+    fn small(&self, icon: &Icon) -> Option<Image> {
+        let Icon::Image(path) = icon else { return None };
+        self.load_file(path, false, (16.0 * self.scale().clamp(1.0, 4.0)).round() as u32)
+    }
+
     /// Como [`IconCache::parts`]; `round`: las fotos van recortadas en círculo.
     pub fn parts_shaped(&self, icon: &Icon, round: bool) -> IconParts {
         let mut out = IconParts::default();
@@ -534,7 +555,7 @@ impl IconCache {
                 out.image = swatch(*rgb, round);
                 out.has_image = true;
             }
-            Icon::Image(path) => match self.load_file(path, round) {
+            Icon::Image(path) => match self.load_file(path, round, self.px.get()) {
                 Some(img) => {
                     out.image = img;
                     out.has_image = true;
@@ -644,6 +665,21 @@ pub fn load_icon_image(
 ) -> Option<Image> {
     if px == 0 {
         return None;
+    }
+    // Los de las extensiones: uno de línea ya pintado, o una imagen suya que
+    // se pinta de un color.
+    if let Some(source) = path.to_str() {
+        if let Some(svg) = vermar_extensions::tree::icon_svg(source) {
+            return crate::imgscale::render_svg_bytes(svg.as_bytes(), px);
+        }
+        if let Some((color, file)) = vermar_extensions::tree::tinted(source) {
+            let file = std::path::Path::new(file);
+            let image = match crate::imgscale::render_svg_rect(file, px, px) {
+                Some(image) => image,
+                None => load_icon_image(file, px, round, false)?,
+            };
+            return Some(crate::imgscale::tint(&image, color));
+        }
     }
     if let Ok(bytes) = std::fs::read(path)
         && let Some((w, h, straight)) = pixels::decode_png(&bytes)
@@ -797,8 +833,12 @@ pub struct RowSpec {
     pub avatar_vermar: bool,
     /// Tienda: sus descargas («553,4 mil»), o vacío.
     pub downloads: String,
-    /// Texto de ayuda de su casilla, si pide un dato («Volumen»), o vacío.
-    pub argument: &'static str,
+    /// Lo que pide antes de ejecutarse («Volumen»).
+    pub inputs: Vec<vermar_core::Input>,
+    /// Varios datos a la derecha (las filas de las extensiones).
+    pub accessories: Vec<vermar_core::Accessory>,
+    /// Lo que va al lado del título de la sección.
+    pub header_note: String,
     /// Si el argumento solo acepta porcentaje numérico (0–100).
     pub arg_numeric: bool,
 }
@@ -925,7 +965,10 @@ impl Model for ResultsModel {
         } else {
             (Image::default(), false)
         };
+        let small = if spec.inputs.is_empty() { None } else { self.icons.small(&spec.icon) };
         Some(ResultRow {
+            has_arg_icon: small.is_some(),
+            arg_icon: small.unwrap_or_default(),
             header: spec.header.as_str().into(),
             title: spec.title.as_str().into(),
             subtitle: spec.subtitle.as_str().into(),
@@ -952,7 +995,9 @@ impl Model for ResultsModel {
             ),
             avatar_vermar: spec.avatar_vermar,
             downloads: spec.downloads.as_str().into(),
-            argument: spec.argument.into(),
+            inputs: crate::extensions_ui::row_inputs(&spec.inputs),
+            accessories: crate::extensions_ui::row_accessories(&spec.accessories, self.icons.scale()),
+            header_note: spec.header_note.as_str().into(),
             arg_numeric: spec.arg_numeric,
             icon: icon.image,
             has_icon: icon.has_image,

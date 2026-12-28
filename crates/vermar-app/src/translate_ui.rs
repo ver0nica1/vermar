@@ -187,6 +187,7 @@ pub fn show_filters(app: &App, filter: &str) {
             label: label.into(),
             icon: icon.into(),
             index: i as i32,
+            ..Default::default()
         })
         .collect();
     app.ui

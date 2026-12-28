@@ -829,6 +829,138 @@ fn pick_path(owner: Option<HWND>, folder: bool) -> Option<String> {
     }
 }
 
+/// Diálogo de Windows para elegir uno o varios archivos (o carpetas). Vacío
+/// si se cancela.
+pub fn pick_paths(owner: Option<HWND>, many: bool, folders: bool) -> Vec<String> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree,
+    };
+    use windows::Win32::UI::Shell::{
+        FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog,
+        IFileOpenDialog, SIGDN_FILESYSPATH,
+    };
+    let pick = || -> windows::core::Result<Vec<String>> {
+        // SAFETY: protocolo COM estándar en el hilo de la interfaz; los textos
+        // que devuelve GetDisplayName se copian y se liberan.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM;
+            if many {
+                options |= FOS_ALLOWMULTISELECT;
+            }
+            if folders {
+                options |= FOS_PICKFOLDERS;
+            }
+            dialog.SetOptions(options)?;
+            dialog.Show(owner)?;
+            let items = dialog.GetResults()?;
+            let mut out = Vec::new();
+            for i in 0..items.GetCount()? {
+                let name = items.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                out.extend(name.to_string().ok());
+                CoTaskMemFree(Some(name.0 as *const _));
+            }
+            Ok(out)
+        }
+    };
+    pick().unwrap_or_default()
+}
+
+/// Muestra un archivo en el Explorador.
+pub fn reveal(path: &str) {
+    use std::os::windows::process::CommandExt;
+    // Explorer necesita las comillas exactamente así: /select,"ruta".
+    let _ = std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{}\"", path.replace('/', "\\").replace('"', "")))
+        .spawn();
+}
+
+/// Manda archivos a la papelera. `false` si no se pudo.
+pub fn trash(paths: &[String]) -> bool {
+    use windows::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+        SHFILEOPSTRUCTW, SHFileOperationW,
+    };
+    // Solo rutas completas: Windows no manda las otras a la papelera, las borra.
+    let paths: Vec<&String> =
+        paths.iter().filter(|p| std::path::Path::new(p).is_absolute()).collect();
+    if paths.is_empty() {
+        return false;
+    }
+    // Una lista de textos terminados en cero, y otro cero al final.
+    let mut list: Vec<u16> = Vec::new();
+    for path in paths {
+        list.extend(path.replace('/', "\\").encode_utf16().filter(|c| *c != 0));
+        list.push(0);
+    }
+    list.push(0);
+    let mut operation = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: windows::core::PCWSTR(list.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
+        ..Default::default()
+    };
+    // SAFETY: la lista vive hasta que termina la llamada.
+    unsafe { SHFileOperationW(&mut operation) == 0 && !operation.fAnyOperationsAborted.as_bool() }
+}
+
+/// El programa (su archivo .exe) dueño de una ventana.
+pub fn program_of(hwnd: HWND) -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    let mut process = 0;
+    let mut name = [0u16; 1024];
+    let mut length = name.len() as u32;
+    // SAFETY: consulta de solo lectura; el proceso se cierra al terminar.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut process));
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
+        let found = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(name.as_mut_ptr()),
+            &mut length,
+        );
+        let _ = CloseHandle(handle);
+        found.ok()?;
+    }
+    Some(String::from_utf16_lossy(&name[..length as usize]))
+}
+
+/// Un momento (segundos desde 1970; `None` es ahora) en la hora de aquí:
+/// `(año, mes, día, hora, minuto)`.
+pub fn local_time(unix: Option<i64>) -> (i64, i64, i64, i64, i64) {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let convert = |unix: i64| -> Option<SYSTEMTIME> {
+        // FILETIME cuenta de a 100 ns desde 1601.
+        let ticks = unix.checked_add(11_644_473_600)?.checked_mul(10_000_000)?;
+        let file_time = FILETIME {
+            dwLowDateTime: ticks as u32,
+            dwHighDateTime: (ticks >> 32) as u32,
+        };
+        let mut utc = SYSTEMTIME::default();
+        let mut local = SYSTEMTIME::default();
+        // SAFETY: solo convierten fechas entre estructuras que les pasamos.
+        unsafe {
+            FileTimeToSystemTime(&file_time, &mut utc).ok()?;
+            SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
+        }
+        Some(local)
+    };
+    // SAFETY: GetLocalTime solo lee el reloj del sistema.
+    let time = unix.and_then(convert).unwrap_or_else(|| unsafe { GetLocalTime() });
+    let n = |v: u16| v as i64;
+    (n(time.wYear), n(time.wMonth), n(time.wDay), n(time.wHour), n(time.wMinute))
+}
+
 /// Memoria propia de Vermar en bytes: el "conjunto de trabajo privado", lo
 /// que muestra el Administrador de tareas en la columna Memoria.
 pub fn private_memory() -> Option<usize> {

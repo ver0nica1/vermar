@@ -9,6 +9,7 @@
 
 pub mod catalog;
 pub mod downloads;
+pub mod form;
 pub mod images;
 pub mod installer;
 pub mod login;
@@ -18,12 +19,13 @@ pub mod page;
 pub mod preferences;
 mod session;
 pub mod tree;
+pub mod view;
 
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use vermar_core::{
-    Action, ActionStyle, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, i18n, score, t,
+    Action, Icon, Outcome, Provider, Query, ResultItem, i18n, score, t,
 };
 
 pub use manifest::{Command, Extension, Mode};
@@ -53,13 +55,26 @@ const OPEN_COMMAND: u32 = u32::MAX;
 /// Un aviso o pedido de la extensión para la app.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Notice {
-    Toast { style: ToastStyle, text: String },
+    /// `action`: el botón que trae, si trae uno ([`ExtensionsControl::toast_action`]).
+    Toast { style: ToastStyle, text: String, action: String },
     HideToast,
     /// El aviso flotante abajo de la pantalla; la ventana se va.
     Hud(String),
     Copy(String),
     Paste(String),
+    /// Copiar un archivo (para pegarlo en una carpeta o un chat), y pegarlo
+    /// de una vez.
+    CopyFile { path: String, paste: bool },
     Open(String),
+    /// Abrir con otro programa (su nombre o su archivo); vacío, que elija la
+    /// persona.
+    OpenWith { target: String, app: String },
+    /// Mostrar un archivo en el Explorador.
+    Reveal(String),
+    /// Mandar archivos a la papelera.
+    Trash(Vec<String>),
+    /// Poner el cursor en un campo del formulario.
+    FocusField(u64),
     /// Cerrar la ventana.
     Close,
     ClearSearch,
@@ -68,7 +83,7 @@ pub enum Notice {
     /// Falló: el mensaje, para mostrarlo.
     Error(String),
     /// La extensión espera una respuesta: contestar con [`ExtensionsControl::reply`].
-    Request { id: u64, what: String },
+    Request { id: u64, what: String, data: Value },
     OpenPreferences,
     /// Terminó de iniciar sesión en el navegador: volver a mostrar su vista.
     SignedIn,
@@ -91,7 +106,7 @@ pub struct ViewInfo {
     pub placeholder: String,
     pub loading: bool,
     /// Las opciones del selector de arriba a la derecha (vacío: no hay).
-    pub dropdown: Vec<String>,
+    pub dropdown: Vec<tree::Choice>,
     /// La elegida.
     pub dropdown_index: usize,
     /// Cuántas vistas hay encima de la primera (Esc vuelve a la anterior).
@@ -107,6 +122,10 @@ struct Inner {
     /// Cambia con cada comando abierto: lo que llegue de uno anterior se ignora.
     generation: u64,
     session: Option<Session>,
+    /// La extensión ya dijo por qué falló.
+    failed: bool,
+    /// Comandos sin vista que otro dejó corriendo.
+    behind: Vec<Session>,
     /// La extensión y el comando abiertos.
     current: Option<(Extension, Command)>,
     tree: Option<Node>,
@@ -121,6 +140,11 @@ struct Inner {
     search_echoes: Vec<String>,
     search_set: Option<String>,
     waker: Option<Waker>,
+    /// La fila elegida que se le avisó, la que ella pidió, y con cuántas filas
+    /// se le pidieron más.
+    selected_sent: Option<String>,
+    selected_seen: Option<String>,
+    more_sent: usize,
     /// La extensión a la que le faltan opciones y cuál es la primera.
     setup: Option<(String, String)>,
 }
@@ -132,6 +156,9 @@ impl Inner {
         self.search_seen = None;
         self.search_echoes.clear();
         self.search_set = None;
+        self.selected_sent = None;
+        self.selected_seen = None;
+        self.more_sent = 0;
     }
 
     /// Llegó una vista: ¿su texto de búsqueda es uno de los que se le
@@ -225,6 +252,48 @@ impl ExtensionsControl {
 
     /// Abre un comando (y cierra el que estaba).
     pub fn open(&self, ext_name: &str, cmd_name: &str) -> Result<Mode, String> {
+        self.launch(ext_name, cmd_name, &json!({}))
+    }
+
+    /// Los datos que se escribieron al lado de la búsqueda, como los recibe
+    /// el comando: `{ nombre: valor }`.
+    fn arguments(&self, ext: &str, cmd: &str, text: &str) -> Value {
+        let Some((_, cmd)) = self.command(ext, cmd) else {
+            return Value::Null;
+        };
+        let mut texts = text.split(vermar_core::INPUT_BREAK);
+        let named = cmd.arguments.iter().map(|arg| {
+            let text = texts.next().unwrap_or_default();
+            let chosen = arg.options.iter().find(|(title, _)| title == text).map(|(_, value)| value.as_str());
+            (arg.name.clone(), Value::from(chosen.unwrap_or(text)))
+        });
+        Value::Object(named.collect())
+    }
+
+    /// Corre un comando sin vista por detrás, sin cerrar el que está abierto.
+    pub fn launch_behind(&self, ext_name: &str, cmd_name: &str, launch: &Value) -> Result<(), String> {
+        let Some((ext, cmd)) = self.command(ext_name, cmd_name).filter(|(_, c)| c.mode == Mode::NoView) else {
+            return Ok(());
+        };
+        let on_line = {
+            let inner = self.inner.clone();
+            move |message: Value| {
+                // Sus avisos de «listo» y de carga no son para la ventana.
+                if matches!(message.get("t").and_then(Value::as_str), Some("copy" | "open" | "hud" | "tokens")) {
+                    let generation = inner.lock().unwrap().generation;
+                    receive(&inner, generation, message);
+                }
+            }
+        };
+        let session = Session::start(&ext, &cmd.name, launch, on_line, |_| {})?;
+        let mut inner = self.inner.lock().unwrap();
+        inner.behind.retain_mut(|s| s.is_running());
+        inner.behind.push(session);
+        Ok(())
+    }
+
+    /// Abre un comando con lo que recibe: `{ arguments, context, type }`.
+    pub fn launch(&self, ext_name: &str, cmd_name: &str, launch: &Value) -> Result<Mode, String> {
         let (ext, cmd) = self.command(ext_name, cmd_name).ok_or_else(|| {
             t(
                 "Esa extensión ya no está instalada.",
@@ -235,6 +304,7 @@ impl ExtensionsControl {
         let generation = {
             let mut inner = self.inner.lock().unwrap();
             inner.session = None;
+            inner.failed = false;
             inner.generation += 1;
             inner.tree = None;
             inner.depth = 0;
@@ -251,7 +321,7 @@ impl ExtensionsControl {
             let inner = self.inner.clone();
             move |log: String| exited(&inner, generation, log)
         };
-        let session = Session::start(&ext, &cmd.name, on_line, on_exit)?;
+        let session = Session::start(&ext, &cmd.name, launch, on_line, on_exit)?;
         self.inner.lock().unwrap().session = Some(session);
         Ok(cmd.mode)
     }
@@ -308,6 +378,11 @@ impl ExtensionsControl {
         });
     }
 
+    /// Se tocó el botón de su aviso.
+    pub fn toast_action(&self) {
+        self.send(json!({ "t": "toastAction" }));
+    }
+
     /// Esc: vuelve a la vista anterior. `false` si ya está en la primera.
     pub fn pop(&self) -> bool {
         if self.inner.lock().unwrap().depth <= 1 {
@@ -352,7 +427,10 @@ impl ExtensionsControl {
                 .tree
                 .as_ref()
                 .and_then(|root| root.slot("searchBarAccessory"))
-                .and_then(|d| tree::dropdown_items(d).into_iter().nth(index).map(|(_, v)| (d.id, v)))
+                .and_then(|d| {
+                    let choice = tree::choices(d, std::path::Path::new("")).into_iter().nth(index)?;
+                    Some((d.id, choice.value))
+                })
         };
         if let Some((id, value)) = found {
             self.event(id, "onChange", json!([value]));
@@ -366,7 +444,7 @@ impl ExtensionsControl {
         let mut info = ViewInfo {
             title: cmd.title.clone(),
             placeholder: t("Buscar…", "Search…").into(),
-            loading: inner.tree.is_none(),
+            loading: inner.tree.is_none() && inner.session.is_some(),
             depth: inner.depth,
             icon: cmd
                 .icon
@@ -384,21 +462,112 @@ impl ExtensionsControl {
         if let Some(p) = root.str("searchBarPlaceholder") {
             info.placeholder = p.to_string();
         }
-        if root.ty == "Detail" {
-            // No tiene búsqueda.
+        if matches!(root.ty.as_str(), "Detail" | "Form") {
+            // No tienen búsqueda.
             info.placeholder.clear();
         }
-        info.loading = root.flag("isLoading");
-        if let Some(dropdown) = root.slot("searchBarAccessory") {
-            let items = tree::dropdown_items(dropdown);
+        info.loading = root.flag("isLoading") && inner.session.is_some();
+        if let Some(dropdown) = root.slot("searchBarAccessory").filter(|d| d.ty.ends_with("Dropdown")) {
             let value = dropdown.props.get("value");
-            info.dropdown_index = items
+            info.dropdown = tree::choices(dropdown, &ext.dir.join("assets"));
+            info.dropdown_index = info
+                .dropdown
                 .iter()
-                .position(|(_, v)| Some(v) == value)
+                .position(|c| Some(&c.value) == value)
                 .unwrap_or(0);
-            info.dropdown = items.into_iter().map(|(t, _)| t).collect();
         }
         Some(info)
+    }
+
+    /// Qué se dibuja: la lista, la cuadrícula, el detalle, el formulario…
+    pub fn screen(&self, text: &str) -> view::Screen {
+        let inner = self.inner.lock().unwrap();
+        match (inner.tree.as_ref(), inner.current.as_ref()) {
+            (Some(root), Some((ext, _))) => view::screen(root, text, &ext.dir.join("assets")),
+            _ => view::Screen::List,
+        }
+    }
+
+    /// Los campos del formulario, si la vista es uno.
+    pub fn form(&self) -> Option<form::Form> {
+        let inner = self.inner.lock().unwrap();
+        let root = inner.tree.as_ref().filter(|root| root.ty == "Form")?;
+        let (ext, _) = inner.current.as_ref()?;
+        Some(form::form(root, &ext.dir.join("assets")))
+    }
+
+    /// Cambió lo que tiene un campo del formulario.
+    pub fn set_field(&self, node: u64, value: Value) {
+        self.event(node, "onChange", json!([value]));
+    }
+
+    /// Se entró a un campo del formulario, o se salió de él.
+    pub fn focus_field(&self, node: u64, inside: bool) {
+        self.event(node, if inside { "onFocus" } else { "onBlur" }, json!([]));
+    }
+
+    /// El panel al lado de la lista, de la fila `key`.
+    pub fn side(&self, key: &str) -> Option<page::Page> {
+        let inner = self.inner.lock().unwrap();
+        let root = inner.tree.as_ref()?;
+        let (ext, _) = inner.current.as_ref()?;
+        let detail = root.find(row_id(key)?)?.slot("detail")?;
+        Some(page::page(detail, &ext.dir.join("assets")))
+    }
+
+    /// Quedó elegida la fila `key`, la número `index` de `count`: se le avisa
+    /// a la extensión y, cerca del final, se piden más.
+    pub fn row_selected(&self, key: &str, index: usize, count: usize) {
+        let mut events = Vec::new();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(root) = inner.tree.as_ref() else {
+                return;
+            };
+            let id = row_id(key).and_then(|id| root.find(id)).and_then(|item| item.str("id")).map(str::to_string);
+            let node = root.id;
+            let watched = root.listens("onSelectionChange");
+            let more = root.listens("onLoadMore") && !root.flag("isLoading") && index + 8 >= count;
+            if watched && id.is_some() && inner.selected_sent != id {
+                inner.selected_sent = id.clone();
+                events.push((node, "onSelectionChange", json!([id])));
+            }
+            if more && inner.more_sent != count {
+                inner.more_sent = count;
+                events.push((node, "onLoadMore", json!([])));
+            }
+        }
+        for (node, name, args) in events {
+            self.event(node, name, args);
+        }
+    }
+
+    /// La fila que la extensión quiere elegida (`selectedItemId`), una vez
+    /// por cambio.
+    pub fn take_selected(&self) -> Option<String> {
+        let mut inner = self.inner.lock().unwrap();
+        let root = inner.tree.as_ref()?;
+        let wanted = root.str("selectedItemId").map(str::to_string);
+        let key = wanted.as_ref().and_then(|id| {
+            view::items(root).find(|(item, _)| item.str("id") == Some(id)).map(|(item, _)| format!("extrow:{}", item.id))
+        });
+        if wanted.is_none() || key.is_none() || inner.selected_seen == wanted {
+            return None;
+        }
+        inner.selected_seen = wanted.clone();
+        inner.selected_sent = wanted;
+        key
+    }
+
+    /// Un ícono que mandó la extensión abierta, y si va redondo.
+    pub fn icon(&self, value: &Value) -> (vermar_core::Icon, bool) {
+        let inner = self.inner.lock().unwrap();
+        let assets = inner.current.as_ref().map(|(ext, _)| ext.dir.join("assets")).unwrap_or_default();
+        tree::icon(Some(value), &assets)
+    }
+
+    pub fn has_command(&self, ext: &str, cmd: &str) -> bool {
+        self.command(ext, cmd).is_some()
     }
 
     /// Lo que muestra la pantalla de detalle, si la vista es una.
@@ -417,48 +586,18 @@ impl ExtensionsControl {
             return;
         };
         let assets = ext.dir.join("assets");
-        let mut rows = Vec::new();
         match root.ty.as_str() {
             "List" | "Grid" => {
-                let filter = !root.listens("onSearchTextChange") || root.flag("filtering");
-                let mut fuzzy = Fuzzy::new();
-                fuzzy.set_query(text);
-                let mut empty = None;
-                for child in &root.children {
-                    match child.ty.as_str() {
-                        "List.Section" | "Grid.Section" => {
-                            let section = child.str("title").unwrap_or_default().to_string();
-                            for item in &child.children {
-                                rows.push((item, section.clone()));
-                            }
-                        }
-                        "List.Item" | "Grid.Item" => rows.push((child, String::new())),
-                        "List.EmptyView" | "Grid.EmptyView" => empty = Some(child),
-                        _ => {}
-                    }
+                let shown = view::shown(root, text);
+                for (i, (item, section)) in shown.iter().enumerate() {
+                    out.push(row(item, *section, i, &assets));
                 }
-                let typed = text.trim();
-                rows.retain(|(item, _)| {
-                    if !filter || typed.is_empty() {
-                        return true;
-                    }
-                    let mut hay = vec![item.text("title").unwrap_or_default()];
-                    hay.extend(item.text("subtitle"));
-                    if let Some(words) = item.props.get("keywords").and_then(Value::as_array) {
-                        hay.extend(words.iter().filter_map(tree::text_of));
-                    }
-                    hay.iter().any(|h| fuzzy.score(h).is_some())
-                });
-                for (i, (item, section)) in rows.iter().enumerate() {
-                    out.push(row(item, section, i, &assets));
-                }
-                if rows.is_empty()
+                // La fila de la pantalla vacía no se ve: tiene sus acciones.
+                if shown.is_empty()
                     && !root.flag("isLoading")
-                    && let Some(empty) = empty
+                    && let Some(empty) = view::empty_node(root)
                 {
-                    let mut r = row(empty, "", 0, &assets);
-                    r.subtitle = empty.text("description").unwrap_or_default();
-                    out.push(r);
+                    out.push(row(empty, None, 0, &assets));
                 }
             }
             "Detail" => {
@@ -471,37 +610,25 @@ impl ExtensionsControl {
                     .score(score::TOP + 100_000)
                     .no_usage()
                     .icon(Icon::None);
-                add_actions(&mut item, root.slot("actions"));
+                add_actions(&mut item, root.slot("actions"), &assets);
                 out.push(item);
             }
-            "Form" => out.push(
-                ResultItem::new(
-                    "extrow:form",
-                    t(
-                        "Esta extensión usa un formulario",
-                        "This extension uses a form",
-                    ),
-                    Action::Custom(u32::MAX - 1),
-                )
-                .subtitle(t(
-                    "Vermar todavía no puede mostrar formularios de extensiones.",
-                    "Vermar doesn't support extension forms yet.",
-                ))
-                .icon(Icon::Builtin("info"))
-                .no_usage()
-                .primary_label(""),
-            ),
+            // Igual: sus acciones, en una fila que no se ve.
+            "Form" => {
+                let mut item = ResultItem::new(format!("extrow:{}", root.id), "", Action::Custom(0))
+                    .score(score::TOP + 100_000)
+                    .no_usage()
+                    .icon(Icon::None);
+                add_actions(&mut item, root.slot("actions"), &assets);
+                out.push(item);
+            }
             _ => {}
         }
     }
 
     /// Se eligió la acción `index` de una fila.
     fn activate(&self, key: &str, index: u32) -> Result<Outcome, String> {
-        let Some(id) = key
-            .strip_prefix("extrow:")
-            .and_then(|rest| rest.split(':').next())
-            .and_then(|id| id.parse::<u64>().ok())
-        else {
+        let Some(id) = row_id(key) else {
             return Ok(Outcome::App(app::IDLE));
         };
         let target = {
@@ -511,74 +638,146 @@ impl ExtensionsControl {
             };
             let node = root.find(id).unwrap_or(root);
             let list = tree::actions(node.slot("actions"));
-            list.get(index as usize).map(|a| (a.node.id, a.node.ty.clone(), a.node.listens("onAction")))
+            list.get(index as usize).map(|a| a.node.clone())
         };
-        match target {
-            Some((node, _, true)) => {
-                self.event(node, "onAction", json!([]));
-                Ok(Outcome::App(app::IDLE))
+        let Some(node) = target else {
+            return Ok(Outcome::App(app::IDLE));
+        };
+        let text = |key: &str| node.text(key).unwrap_or_default();
+        // Las que hace Vermar y además le avisan a la extensión.
+        let done = |event: &str, arg: String| {
+            if node.listens(event) {
+                self.event(node.id, event, json!([arg]));
             }
-            Some((_, ty, false)) => Ok(Outcome::Warn(if i18n::is_en() {
-                format!("Vermar doesn't support this action yet ({ty}).")
-            } else {
-                format!("Vermar todavía no sabe hacer esta acción ({ty}).")
-            })),
-            None => Ok(Outcome::App(app::IDLE)),
+        };
+        let file = node.props.get("content").and_then(|c| c.get("file")).and_then(tree::text_of);
+        let handled = match node.ty.as_str() {
+            "Action.CopyToClipboard" if file.is_some() => {
+                let path = file.unwrap_or_default();
+                done("onCopy", path.clone());
+                Some(vec![Notice::CopyFile { path, paste: false }, Notice::Close])
+            }
+            "Action.Paste" if file.is_some() => {
+                let path = file.unwrap_or_default();
+                done("onPaste", path.clone());
+                Some(vec![Notice::CopyFile { path, paste: true }])
+            }
+            "Action.OpenWith" => {
+                done("onOpen", text("path"));
+                Some(vec![Notice::OpenWith { target: text("path"), app: String::new() }, Notice::Close])
+            }
+            "Action.CopyToClipboard" => {
+                done("onCopy", text("content"));
+                Some(vec![Notice::Copy(text("content")), Notice::Close])
+            }
+            "Action.Paste" => {
+                done("onPaste", text("content"));
+                Some(vec![Notice::Paste(text("content"))])
+            }
+            "Action.OpenInBrowser" => {
+                done("onOpen", text("url"));
+                Some(vec![Notice::Open(text("url")), Notice::Close])
+            }
+            "Action.Open" => {
+                done("onOpen", text("target"));
+                Some(vec![open_notice(text("target"), node.props.get("application")), Notice::Close])
+            }
+            "Action.ShowInFinder" => {
+                done("onShow", text("path"));
+                Some(vec![Notice::Reveal(text("path")), Notice::Close])
+            }
+            "Action.ToggleQuickLook" => {
+                // La vista previa de Windows no existe: se abre el archivo.
+                let path = {
+                    let inner = self.inner.lock().unwrap();
+                    let item = inner.tree.as_ref().and_then(|root| root.find(id));
+                    item.and_then(|i| i.props.get("quickLook")?.get("path")?.as_str().map(str::to_string))
+                };
+                Some(path.map(Notice::Open).into_iter().collect())
+            }
+            "Action.Trash" => {
+                let paths: Vec<Value> = match node.props.get("paths") {
+                    Some(Value::Array(list)) => list.clone(),
+                    Some(one) => vec![one.clone()],
+                    None => Vec::new(),
+                };
+                if node.listens("onTrash") {
+                    self.event(node.id, "onTrash", json!([paths]));
+                }
+                Some(vec![Notice::Trash(paths.iter().filter_map(tree::text_of).collect())])
+            }
+            _ => None,
+        };
+        if let Some(notices) = handled {
+            let waker = {
+                let mut inner = self.inner.lock().unwrap();
+                inner.notices.extend(notices);
+                inner.waker.clone()
+            };
+            if let Some(wake) = waker {
+                wake();
+            }
+            return Ok(Outcome::App(app::IDLE));
         }
+        if node.listens("onAction") {
+            self.event(node.id, "onAction", json!([]));
+            return Ok(Outcome::App(app::IDLE));
+        }
+        let ty = &node.ty;
+        Ok(Outcome::Warn(if i18n::is_en() {
+            format!("Vermar doesn't support this action yet ({ty}).")
+        } else {
+            format!("Vermar todavía no sabe hacer esta acción ({ty}).")
+        }))
     }
 }
 
+/// El nodo de una fila (`extrow:12`).
+fn row_id(key: &str) -> Option<u64> {
+    key.strip_prefix("extrow:")?.parse().ok()
+}
+
 /// Una fila de la vista.
-fn row(item: &Node, section: &str, index: usize, assets: &std::path::Path) -> ResultItem {
+fn row(item: &Node, section: Option<&Node>, index: usize, assets: &std::path::Path) -> ResultItem {
     let title = item.text("title").unwrap_or_default();
-    let icon_value = item.props.get("icon").or_else(|| item.props.get("content"));
-    let (icon, round) = tree::icon(icon_value, assets);
-    let (accessory, tag) = tree::accessories(item.props.get("accessories"));
+    let (icon, round) = tree::icon(item.props.get("icon"), assets);
     let mut r = ResultItem::new(format!("extrow:{}", item.id), title, Action::Custom(0))
         .subtitle(item.text("subtitle").unwrap_or_default())
         .score(score::TOP + 100_000 - index as u32)
         .no_usage()
         .icon(icon)
         .round_icon(round)
-        .section(section.to_string())
-        .accessory(accessory);
-    r.tag = tag;
-    add_actions(&mut r, item.slot("actions"));
+        .section(section.and_then(|s| s.text("title")).unwrap_or_default());
+    r.section_note = section.and_then(|s| s.text("subtitle")).unwrap_or_default();
+    r.accessories = tree::accessories(item.props.get("accessories"), assets);
+    add_actions(&mut r, item.slot("actions"), assets);
     r
 }
 
 /// Las acciones del `ActionPanel`: la primera es Enter y las demás van al
-/// panel de Ctrl+K, con sus atajos y submenús.
-fn add_actions(item: &mut ResultItem, panel: Option<&Node>) {
+/// panel de Ctrl+K, con sus íconos, secciones, atajos y submenús.
+fn add_actions(item: &mut ResultItem, panel: Option<&Node>, assets: &std::path::Path) {
     let list = tree::actions(panel);
-    let mut actions = list.iter().enumerate().map(|(i, a)| {
+    if list.is_empty() {
+        item.primary_label = Some("");
+    }
+    for (i, a) in list.iter().enumerate() {
         let (label, action) = tree::action_of(a.node, i);
-        let style = tree::action_style(a.node, i == 0);
-        (
-            label,
-            action,
-            style,
-            tree::shortcut(a.node.props.get("shortcut")),
-            a.submenu.clone(),
-        )
-    });
-    match actions.next() {
-        Some((label, action, style, _, _)) => {
+        let style = tree::action_style(a.node, a.group, a.section, assets);
+        if i == 0 {
             item.action = action;
             item.primary_label = Some(tree::intern(&label));
             item.primary_style = style;
+            continue;
         }
-        None => item.primary_label = Some(""),
-    }
-    for (label, action, style, shortcut, submenu) in actions {
         item.extra_actions.push(vermar_core::NamedAction {
             label,
             action,
-            shortcut,
-            submenu: submenu.map(|title| vermar_core::Submenu {
-                title,
-                shortcut: "",
-                style: ActionStyle::new("run", 1),
+            shortcut: tree::shortcut(a.node.props.get("shortcut")),
+            submenu: a.submenu.map(|menu| vermar_core::Submenu {
+                title: tree::submenu_title(menu),
+                shortcut: tree::shortcut(menu.props.get("shortcut")),
+                style: tree::action_style(menu, a.group, a.section, assets),
             }),
             style,
         });
@@ -586,6 +785,16 @@ fn add_actions(item: &mut ResultItem, panel: Option<&Node>) {
 }
 
 /// Un mensaje del puente.
+/// Abrir algo, con su programa o con el que pide la extensión (su nombre, su
+/// archivo, o `{ name, path }`).
+fn open_notice(target: String, app: Option<&Value>) -> Notice {
+    let app = app.and_then(|a| a.get("path").or(Some(a))).and_then(Value::as_str).unwrap_or_default();
+    match app {
+        "" => Notice::Open(target),
+        app => Notice::OpenWith { target, app: app.to_string() },
+    }
+}
+
 fn receive(inner: &Arc<Mutex<Inner>>, generation: u64, message: Value) {
     let mut guard = inner.lock().unwrap();
     if guard.generation != generation {
@@ -615,13 +824,22 @@ fn receive(inner: &Arc<Mutex<Inner>>, generation: u64, message: Value) {
             if !detail.is_empty() {
                 line = format!("{line}: {detail}");
             }
-            Some(Notice::Toast { style, text: line })
+            Some(Notice::Toast { style, text: line, action: text("action") })
         }
         "hud" => Some(Notice::Hud(text("text"))),
+        "copy" | "paste" if !text("file").is_empty() => {
+            Some(Notice::CopyFile { path: text("file"), paste: text("t") == "paste" })
+        }
         "copy" => Some(Notice::Copy(text("text"))),
         "paste" => Some(Notice::Paste(text("text"))),
-        "open" => Some(Notice::Open(text("target"))),
+        "open" if message.get("select").is_some() => Some(Notice::Reveal(text("select"))),
+        "open" => Some(open_notice(text("target"), message.get("application"))),
         "close" => Some(Notice::Close),
+        "trash" => {
+            let paths = message.get("paths").and_then(Value::as_array);
+            Some(Notice::Trash(paths.into_iter().flatten().filter_map(tree::text_of).collect()))
+        }
+        "focusField" => message.get("node").and_then(Value::as_u64).map(Notice::FocusField),
         "clearSearch" | "popToRoot" => Some(Notice::ClearSearch),
         "done" => Some(Notice::Done),
         "error" => Some(Notice::Error(text("message"))),
@@ -640,10 +858,12 @@ fn receive(inner: &Arc<Mutex<Inner>>, generation: u64, message: Value) {
         "request" => Some(Notice::Request {
             id: message.get("id").and_then(Value::as_u64).unwrap_or(0),
             what: text("what"),
+            data: message.clone(),
         }),
         _ => None,
     };
     if let Some(n) = notice {
+        guard.failed |= matches!(n, Notice::Error(_));
         guard.notices.push(n);
     }
     let waker = guard.waker.clone();
@@ -660,7 +880,7 @@ fn exited(inner: &Arc<Mutex<Inner>>, generation: u64, log: String) {
     if guard.generation != generation {
         return;
     }
-    let reported = guard.notices.iter().any(|n| matches!(n, Notice::Error(_) | Notice::Done));
+    let reported = guard.failed || guard.notices.iter().any(|n| matches!(n, Notice::Done));
     let is_view = guard.current.as_ref().is_some_and(|(_, c)| c.mode == Mode::View);
     if !reported && (is_view || !log.is_empty()) {
         let last = log
@@ -671,6 +891,8 @@ fn exited(inner: &Arc<Mutex<Inner>>, generation: u64, log: String) {
         guard.notices.push(Notice::Error(last));
     }
     guard.session = None;
+    // Lo que se ve deja de decir que está cargando.
+    guard.changed = true;
     let waker = guard.waker.clone();
     drop(guard);
     if let Some(wake) = waker {
@@ -710,8 +932,18 @@ impl ExtensionsProvider {
                     .as_ref()
                     .map(|p| Icon::Image(p.to_string_lossy().into_owned()))
                     .unwrap_or(Icon::Builtin("store"));
+                let inputs = cmd
+                    .arguments
+                    .iter()
+                    .map(|a| vermar_core::Input {
+                        hint: a.placeholder.clone(),
+                        required: a.required,
+                        secret: a.secret,
+                        options: a.options.iter().map(|(title, _)| title.clone()).collect(),
+                    })
+                    .collect();
                 let subtitle = if cmd.subtitle.is_empty() { &ext.title } else { &cmd.subtitle };
-                out.push(
+                let mut item =
                     ResultItem::new(
                         format!("ext:{}/{}", ext.name, cmd.name),
                         cmd.title.clone(),
@@ -727,8 +959,9 @@ impl ExtensionsProvider {
                         "run"
                     } else {
                         "app"
-                    }),
-                );
+                    });
+                item.inputs = inputs;
+                out.push(item);
             }
         }
         out
@@ -770,13 +1003,18 @@ impl Provider for ExtensionsProvider {
     }
 
     fn run_custom(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {
+        self.run_argument(item, id, "")
+    }
+
+    fn run_argument(&mut self, item: &ResultItem, id: u32, text: &str) -> Result<Outcome, String> {
         if id == OPEN_COMMAND
             && let Some((ext, cmd)) = item.key.strip_prefix("ext:").and_then(|k| k.split_once('/'))
         {
             if self.control.needs_setup(ext, cmd) {
                 return Ok(Outcome::App(app::SETUP));
             }
-            return match self.control.open(ext, cmd)? {
+            let launch = json!({ "arguments": self.control.arguments(ext, cmd, text) });
+            return match self.control.launch(ext, cmd, &launch)? {
                 Mode::View => Ok(Outcome::App(app::OPEN)),
                 _ => Ok(Outcome::App(app::RUN)),
             };
@@ -788,6 +1026,7 @@ impl Provider for ExtensionsProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vermar_core::ActionStyle;
 
     fn control_with(tree: Value) -> ExtensionsControl {
         let control = ExtensionsControl::default();
@@ -810,6 +1049,7 @@ mod tests {
                     description: String::new(),
                     mode: Mode::View,
                     icon: None,
+                    arguments: Vec::new(),
                 },
             ));
             inner.tree = serde_json::from_value(tree).ok();
@@ -864,7 +1104,8 @@ mod tests {
                 ]}}
         }));
         let view = control.view().unwrap();
-        assert_eq!(view.dropdown, vec!["Front Page", "Best"]);
+        let titles: Vec<_> = view.dropdown.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["Front Page", "Best"]);
         assert_eq!(view.dropdown_index, 1);
     }
 
@@ -905,7 +1146,7 @@ mod tests {
         assert_eq!(
             control.take_notices(),
             vec![
-                Notice::Toast { style: ToastStyle::Failure, text: "Falló: sin red".into() },
+                Notice::Toast { style: ToastStyle::Failure, text: "Falló: sin red".into(), action: String::new() },
                 Notice::Hud("Copiado".into()),
             ]
         );
@@ -929,6 +1170,7 @@ mod tests {
                         description: String::new(),
                         mode: Mode::View,
                         icon: None,
+                        arguments: Vec::new(),
                     },
                     Command {
                         name: "copy".into(),
@@ -937,6 +1179,12 @@ mod tests {
                         description: String::new(),
                         mode: Mode::NoView,
                         icon: None,
+                        arguments: vec![manifest::Argument {
+                            name: "as".into(),
+                            placeholder: "Cómo".into(),
+                            options: vec![("Mayúsculas".into(), "up".into())],
+                            ..Default::default()
+                        }],
                     },
                 ],
                 preferences: Vec::new(),
@@ -960,10 +1208,10 @@ mod tests {
             );
 
             let form = control_with(json!({"id": 1, "type": "Form"}));
-            assert_eq!(form.view().unwrap().placeholder, "Buscar…");
-            let mut rows = Vec::new();
-            form.rows("", &mut rows);
-            assert_eq!(rows[0].title, "Esta extensión usa un formulario");
+            assert_eq!(form.view().unwrap().placeholder, "");
+            assert!(matches!(form.screen(""), view::Screen::Form));
+            assert_eq!(cmds[1].inputs[0].options, ["Mayúsculas"]);
+            assert_eq!(p.control.arguments("demo", "copy", "Mayúsculas"), json!({"as": "up"}));
         });
 
         i18n::with_lang(vermar_core::Lang::En, || {
@@ -976,12 +1224,6 @@ mod tests {
                 p.control.open("missing", "cmd").unwrap_err(),
                 "That extension is no longer installed."
             );
-
-            let form = control_with(json!({"id": 1, "type": "Form"}));
-            assert_eq!(form.view().unwrap().placeholder, "Search…");
-            let mut rows = Vec::new();
-            form.rows("", &mut rows);
-            assert_eq!(rows[0].title, "This extension uses a form");
 
             let list = control_with(json!({
                 "id": 1, "type": "List",
@@ -999,8 +1241,8 @@ mod tests {
             assert_eq!(rows[0].primary_label, Some("Copy to Clipboard"));
             assert_eq!(rows[0].primary_style, ActionStyle::new("clipboard", 0));
             assert_eq!(rows[0].extra_actions[0].label, "Open in Browser");
-            assert_eq!(rows[0].extra_actions[0].style, ActionStyle::new("web", 2));
-            assert_eq!(rows[0].extra_actions[1].style, ActionStyle::new("run", 1));
+            assert_eq!(rows[0].extra_actions[0].style, ActionStyle::new("web", 0));
+            assert_eq!(rows[0].extra_actions[1].style, ActionStyle::new("run", 0));
             assert_eq!(
                 list.activate("extrow:2", 2).unwrap(),
                 Outcome::Warn("Vermar doesn't support this action yet (Action.Push).".into())

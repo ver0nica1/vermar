@@ -61,6 +61,22 @@ pub struct ActionStyle {
     pub group: u8,
     /// Se pinta en rojo (borrar, forzar cierre, desinstalar, cerrar/salir).
     pub destructive: bool,
+    /// El tÃ­tulo de su grupo, encima de la primera acciÃ³n (vacÃ­o: solo la lÃ­nea).
+    pub title: &'static str,
+}
+
+/// Un dato a la derecha de la fila, como los accesorios de Raycast: un Ã­cono,
+/// un texto (o los dos), o una etiqueta de color.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Accessory {
+    pub icon: Icon,
+    pub round: bool,
+    pub text: String,
+    pub color: Option<u32>,
+    /// Va dentro de una etiqueta.
+    pub tag: bool,
+    /// Lo que se lee al pasar el mouse.
+    pub tooltip: String,
 }
 
 impl ActionStyle {
@@ -69,6 +85,7 @@ impl ActionStyle {
             icon,
             group,
             destructive: false,
+            title: "",
         }
     }
 
@@ -77,6 +94,7 @@ impl ActionStyle {
             icon,
             group: 0,
             destructive: false,
+            title: "",
         }
     }
 
@@ -85,6 +103,7 @@ impl ActionStyle {
             icon,
             group,
             destructive: true,
+            title: "",
         }
     }
 
@@ -168,6 +187,11 @@ pub struct ResultItem {
     /// Etiqueta a la derecha pintada de un color (`0xRRGGBB`), como las de
     /// Raycast (p. ej. el código en "Nombres de colores").
     pub tag: Option<(String, u32)>,
+    /// Varios datos a la derecha (extensiones). Si hay, reemplazan a
+    /// `accessory`, `tag` y al nÃºmero del atajo.
+    pub accessories: Vec<Accessory>,
+    /// Lo que va al lado del tÃ­tulo de la secciÃ³n, mÃ¡s claro.
+    pub section_note: String,
     /// Texto atenuado (los renglones de la letra que ya pasaron).
     pub dim: bool,
     /// Un dato que se escribe antes de ejecutarlo, como los argumentos de
@@ -177,6 +201,23 @@ pub struct ResultItem {
     pub argument: Option<&'static str>,
     /// Si `argument` acepta solo un porcentaje numérico (0–100, como Volumen).
     pub arg_numeric: bool,
+    /// Varios datos antes de ejecutarlo (los comandos de extensiones). Llegan
+    /// a [`Provider::run_argument`] en orden, separados por [`INPUT_BREAK`].
+    pub inputs: Vec<Input>,
+}
+
+/// Lo que separa los datos de [`ResultItem::inputs`].
+pub const INPUT_BREAK: char = '\u{1f}';
+
+/// Un dato que se pide al lado de la búsqueda.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Input {
+    /// El texto de ayuda de su casilla.
+    pub hint: String,
+    pub required: bool,
+    pub secret: bool,
+    /// Si solo se puede elegir de una lista, sus opciones.
+    pub options: Vec<String>,
 }
 
 impl ResultItem {
@@ -204,8 +245,11 @@ impl ResultItem {
             round_icon: false,
             dim: false,
             tag: None,
+            accessories: Vec::new(),
+            section_note: String::new(),
             argument: None,
             arg_numeric: false,
+            inputs: Vec::new(),
         }
     }
 

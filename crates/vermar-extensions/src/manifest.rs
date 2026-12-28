@@ -60,6 +60,19 @@ pub struct Command {
     pub mode: Mode,
     /// Su propio ícono, si tiene; si no, el de la extensión.
     pub icon: Option<PathBuf>,
+    /// Lo que pide antes de abrirse (hasta tres datos).
+    pub arguments: Vec<Argument>,
+}
+
+/// Un dato que pide un comando antes de abrirse.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Argument {
+    pub name: String,
+    pub placeholder: String,
+    pub required: bool,
+    pub secret: bool,
+    /// Si es una lista, sus opciones: (título, valor).
+    pub options: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +180,8 @@ struct RawCommand {
     icon: Option<String>,
     #[serde(default)]
     preferences: Vec<RawPreference>,
+    #[serde(default)]
+    arguments: Vec<RawPreference>,
 }
 
 /// `%LOCALAPPDATA%\vermar\extensions`.
@@ -203,7 +218,7 @@ pub fn read(dir: &Path) -> Option<Extension> {
         .commands
         .into_iter()
         .map(|mut c| {
-            if c.mode != "menu-bar" {
+            if !matches!(c.mode.as_str(), "menu-bar" | "widget") {
                 let own = std::mem::take(&mut c.preferences);
                 preferences.extend(own.into_iter().map(|p| p.read(Some(&c.name))));
             }
@@ -213,11 +228,23 @@ pub fn read(dir: &Path) -> Option<Extension> {
             title: c.title.unwrap_or_else(|| c.name.clone()),
             mode: match c.mode.as_str() {
                 "no-view" => Mode::NoView,
-                "menu-bar" => Mode::MenuBar,
+                // Los widgets tampoco: son de la pantalla de Mac.
+                "menu-bar" | "widget" => Mode::MenuBar,
                 _ => Mode::View,
             },
             icon: asset(&c.icon).or_else(|| icon.clone()),
             subtitle: c.subtitle,
+            arguments: c
+                .arguments
+                .into_iter()
+                .map(|a| Argument {
+                    placeholder: if a.placeholder.is_empty() { a.name.clone() } else { a.placeholder },
+                    name: a.name,
+                    required: a.required,
+                    secret: a.kind == "password",
+                    options: a.data.into_iter().map(|o| (o.title, o.value)).collect(),
+                })
+                .collect(),
             description: c.description,
             name: c.name,
         })
@@ -275,7 +302,9 @@ mod tests {
               "commands":[
                 {"name":"index","title":"Buscar","mode":"view","preferences":[
                     {"name":"sort","title":"Orden","type":"dropdown","data":[{"title":"Nombre","value":"name"}]}]},
-                {"name":"copy","title":"Copiar","mode":"no-view"},
+                {"name":"copy","title":"Copiar","mode":"no-view","arguments":[
+                    {"name":"text","placeholder":"Texto","type":"text","required":true},
+                    {"name":"as","type":"dropdown","data":[{"title":"Mayúsculas","value":"up"}]}]},
                 {"name":"bar","title":"Barra","mode":"menu-bar"}]}"#,
         )
         .unwrap();
@@ -284,6 +313,9 @@ mod tests {
         assert_eq!(ext.commands.len(), 3);
         assert_eq!(ext.commands[1].mode, Mode::NoView);
         assert_eq!(ext.commands[2].mode, Mode::MenuBar);
+        let args = &ext.commands[1].arguments;
+        assert!(args[0].required && args[0].placeholder == "Texto");
+        assert_eq!((args[1].placeholder.as_str(), args[1].options[0].1.as_str()), ("as", "up"));
         assert!(ext.commands[0].icon.as_ref().unwrap().ends_with("icon.png"));
         let prefs = &ext.preferences;
         assert_eq!(prefs.len(), 4);

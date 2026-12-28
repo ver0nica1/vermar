@@ -203,6 +203,7 @@ pub fn filter_rows(text: &str) -> ModelRc<CategoryRow> {
             label: label.into(),
             icon: icon.into(),
             index: i as i32,
+            ..Default::default()
         })
         .collect();
     ModelRc::new(VecModel::from(rows))

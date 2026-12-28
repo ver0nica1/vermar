@@ -1,0 +1,1014 @@
+// Lo que muestran las extensiones: datos a la derecha de las filas, pantalla
+// vacía, detalle, cuadrícula, formularios y las casillas de sus comandos.
+
+import { Theme, I18n, Keycap, ActionIcon } from "common.slint";
+
+// Un dato a la derecha de una fila: ícono, texto o etiqueta.
+export struct RowAccessory {
+    text: string,
+    color: color,
+    has-color: bool,
+    tag: bool,
+    icon: image,
+    has-icon: bool,
+    emoji: string,
+    tooltip: string,
+}
+
+// Un dato que pide un comando al lado de la búsqueda.
+export struct RowInput {
+    hint: string,
+    required: bool,
+    secret: bool,
+    options: [string],
+}
+
+// Un bloque de la pantalla de detalle.
+export struct PageBlock {
+    // "h1", "h2", "h3", "text", "item", "quote", "code", "rule" o "image".
+    kind: string,
+    text: styled-text,
+    // El punto o número de un renglón de lista, y cuánto va metido.
+    mark: string,
+    indent: length,
+    image: image,
+    has-image: bool,
+    width: length,
+    height: length,
+}
+
+export struct PageTag {
+    text: string,
+    color: color,
+    has-color: bool,
+    icon: image,
+    has-icon: bool,
+}
+
+export struct PageFact {
+    // "value", "tags" o "line".
+    kind: string,
+    title: string,
+    text: string,
+    color: color,
+    has-color: bool,
+    url: string,
+    icon: image,
+    has-icon: bool,
+    tags: [[PageTag]],
+}
+
+export struct ExtCell {
+    // La fila que le corresponde.
+    index: int,
+    image: image,
+    has-image: bool,
+    image-width: length,
+    image-height: length,
+    emoji: string,
+    color: color,
+    has-color: bool,
+    title: string,
+    subtitle: string,
+    badge: image,
+    has-badge: bool,
+    badge-tip: string,
+}
+
+export struct ExtGridRow {
+    header: string,
+    note: string,
+    cells: [ExtCell],
+    cell-width: length,
+    tile-height: length,
+    // El alto de los textos de abajo (0: ninguna ficha tiene).
+    label-height: length,
+}
+
+export struct FormChip {
+    text: string,
+    icon: image,
+    has-icon: bool,
+    emoji: string,
+}
+
+export struct FormField {
+    // "text", "password", "area", "check", "date", "pick", "tags", "files",
+    // "note" o "line".
+    kind: string,
+    title: string,
+    info: string,
+    placeholder: string,
+    error: string,
+    text: string,
+    checked: bool,
+    // Lo elegido (selectores, etiquetas y archivos), en renglones.
+    chips: [[FormChip]],
+}
+
+export struct CalendarDay {
+    day: int,
+    // Del mes que se ve.
+    inside: bool,
+    chosen: bool,
+    today: bool,
+}
+
+export component AccessoryView inherits Rectangle {
+    in property <RowAccessory> data;
+    callback hovered(length, length);
+    callback left();
+    callback clicked();
+    callback moved(length, length);
+    width: row.preferred-width;
+    row := HorizontalLayout {
+        padding-left: data.tag ? 7px : 0px;
+        padding-right: data.tag ? 7px : 0px;
+        spacing: 5px;
+        if data.has-icon: Image {
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            source: data.icon;
+        }
+        if data.emoji != "": Text {
+            text: data.emoji;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+        if data.text != "": Text {
+            text: data.text;
+            font-size: data.tag ? 12px : 13px;
+            font-weight: data.tag ? 500 : 400;
+            color: data.has-color ? data.color : data.tag ? Theme.dim : Theme.faint;
+            vertical-alignment: center;
+            overflow: elide;
+            max-width: 190px;
+        }
+    }
+    if data.tag: Rectangle {
+        z: -1;
+        y: (parent.height - self.height) / 2;
+        height: 22px;
+        border-radius: 6px;
+        background: data.has-color ? data.color.with-alpha(0.16) : Theme.text.with-alpha(0.09);
+    }
+    if data.tooltip != "": TouchArea {
+        clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.move) {
+                root.moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+        changed has-hover => {
+            if (self.has-hover) {
+                root.hovered(self.absolute-position.x + self.width / 2, self.absolute-position.y);
+            } else {
+                root.left();
+            }
+        }
+    }
+}
+
+// La línea que corre debajo de la búsqueda mientras la extensión trabaja.
+export component LoadingLine inherits Rectangle {
+    height: 1px;
+    clip: true;
+    property <float> t: mod(animation-tick() / 1ms, 1100) / 1100;
+    Rectangle {
+        width: parent.width * 0.34;
+        x: -self.width + (parent.width + self.width) * root.t;
+        background: @linear-gradient(90deg, Theme.text.with-alpha(0) 0%, Theme.text.with-alpha(0.7) 50%, Theme.text.with-alpha(0) 100%);
+    }
+}
+
+// Sin nada que mostrar: ícono, título y explicación en el centro.
+export component EmptyState inherits VerticalLayout {
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <string> emoji;
+    in property <string> title;
+    in property <string> description;
+    alignment: center;
+    padding-left: 90px;
+    padding-right: 90px;
+    padding-bottom: 14px;
+    spacing: 5px;
+    HorizontalLayout {
+        alignment: center;
+        padding-bottom: 12px;
+        if root.has-icon: Image {
+            width: 48px;
+            height: 48px;
+            source: root.icon;
+        }
+        if root.emoji != "": Text {
+            text: root.emoji;
+            font-size: 42px;
+        }
+    }
+    if root.title != "": Text {
+        text: root.title;
+        font-size: 15px;
+        font-weight: 500;
+        color: Theme.text;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    if root.description != "": Text {
+        text: root.description;
+        font-size: 13px;
+        color: Theme.faint;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+component Rich inherits StyledText {
+    in property <length> size: 13.5px;
+    callback open(string);
+    default-font-size: root.size;
+    default-font-family: "Inter Variable";
+    default-color: Theme.text;
+    link-color: Theme.accent;
+    link-clicked(link) => { root.open(link); }
+}
+
+// El texto de una pantalla de detalle, bloque por bloque.
+export component PageBody inherits VerticalLayout {
+    in property <[PageBlock]> blocks;
+    callback open(string);
+    padding-left: 24px;
+    padding-right: 24px;
+    padding-top: 16px;
+    padding-bottom: 20px;
+    spacing: 10px;
+    for block in root.blocks: VerticalLayout {
+        if block.kind == "image": HorizontalLayout {
+            alignment: center;
+            padding-top: 6px;
+            Rectangle {
+                width: block.width;
+                height: block.height;
+                border-radius: 10px;
+                background: block.has-image ? transparent : Theme.soft;
+                if block.has-image: Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: block.image;
+                }
+            }
+        }
+        if block.kind == "rule": Rectangle {
+            height: 1px;
+            background: Theme.line;
+        }
+        if block.kind == "code": Rectangle {
+            border-radius: 8px;
+            background: Theme.soft;
+            VerticalLayout {
+                padding: 10px;
+                Rich {
+                    text: block.text;
+                    size: 12.5px;
+                    default-font-family: "Consolas";
+                }
+            }
+        }
+        if block.kind == "item": HorizontalLayout {
+            padding-left: block.indent;
+            spacing: 9px;
+            Text {
+                text: block.mark;
+                font-size: 13.5px;
+                color: Theme.dim;
+            }
+            Rich {
+                horizontal-stretch: 1;
+                text: block.text;
+                open(link) => { root.open(link); }
+            }
+        }
+        if block.kind == "quote": HorizontalLayout {
+            spacing: 9px;
+            Rectangle {
+                width: 3px;
+                border-radius: 1.5px;
+                background: Theme.line;
+            }
+            Rich {
+                horizontal-stretch: 1;
+                text: block.text;
+                default-color: Theme.dim;
+                open(link) => { root.open(link); }
+            }
+        }
+        if block.kind == "h1" || block.kind == "h2" || block.kind == "h3" || block.kind == "text": Rich {
+            text: block.text;
+            size: block.kind == "h1" ? 21px : block.kind == "h2" ? 17px : block.kind == "h3" ? 14.5px : 13.5px;
+            open(link) => { root.open(link); }
+        }
+    }
+}
+
+component TagChip inherits Rectangle {
+    in property <PageTag> tag;
+    height: 24px;
+    width: min(row.preferred-width, 210px);
+    border-radius: 6px;
+    background: tag.has-color ? tag.color.with-alpha(0.16) : Theme.soft;
+    row := HorizontalLayout {
+        padding-left: tag.has-icon ? 5px : 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        if tag.has-icon: Image {
+            y: (parent.height - self.height) / 2;
+            width: 16px;
+            height: 16px;
+            source: tag.icon;
+        }
+        if tag.text != "": Text {
+            text: tag.text;
+            font-size: 12px;
+            font-weight: 500;
+            color: tag.has-color ? tag.color : Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+// Un dato del detalle. En la columna de la derecha, el nombre arriba y el
+// valor abajo; en el panel de una lista (`wide`), uno a cada lado.
+export component PageFactView inherits VerticalLayout {
+    in property <PageFact> fact;
+    in property <bool> wide;
+    callback open(string);
+    property <bool> is-link: root.fact.url != "";
+    if root.fact.kind == "line": Rectangle {
+        height: 1px;
+        background: Theme.line;
+    }
+    if root.fact.kind != "line" && !root.wide: Text {
+        text: root.fact.title;
+        font-size: 11px;
+        color: Theme.faint;
+        wrap: word-wrap;
+    }
+    if root.fact.kind != "line" && !root.wide: Rectangle { height: root.fact.kind == "tags" ? 4px : 2px; }
+    if root.fact.kind != "line": HorizontalLayout {
+        spacing: 14px;
+        if root.wide: Text {
+            max-width: 170px;
+            horizontal-stretch: 0;
+            text: root.fact.title;
+            font-size: 13px;
+            color: Theme.faint;
+            overflow: elide;
+        }
+        if root.fact.kind == "value": Rectangle {
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: root.wide ? LayoutAlignment.end : LayoutAlignment.stretch;
+                if root.fact.has-icon: Image {
+                    y: 0px;
+                    width: 16px;
+                    height: 16px;
+                    source: root.fact.icon;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.fact.text;
+                    font-size: 13px;
+                    font-weight: root.wide ? 400 : 500;
+                    color: root.is-link ? (link-area.has-hover ? Theme.text : Theme.accent)
+                        : root.fact.has-color ? root.fact.color : Theme.text;
+                    wrap: word-wrap;
+                    horizontal-alignment: root.wide ? right : left;
+                }
+            }
+            link-area := TouchArea {
+                enabled: root.is-link;
+                mouse-cursor: root.is-link ? pointer : default;
+                clicked => { root.open(root.fact.url); }
+            }
+        }
+        if root.fact.kind == "tags": VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 5px;
+            for line in root.fact.tags: HorizontalLayout {
+                alignment: root.wide ? LayoutAlignment.end : LayoutAlignment.start;
+                spacing: 5px;
+                for tag in line: TagChip { tag: tag; }
+            }
+        }
+    }
+}
+
+// Una ficha de la cuadrícula.
+export component ExtCellView inherits Rectangle {
+    in property <ExtCell> cell;
+    in property <bool> selected;
+    in property <length> tile-height;
+    callback clicked();
+    callback moved(length, length);
+    callback tip(string, length, length);
+    tile := Rectangle {
+        y: 0px;
+        height: root.tile-height;
+        border-radius: 9px;
+        background: cell.has-color ? cell.color : Theme.text.with-alpha(0.055);
+        if cell.has-image: Image {
+            width: cell.image-width;
+            height: cell.image-height;
+            source: cell.image;
+        }
+        if cell.emoji != "": Text {
+            text: cell.emoji;
+            font-size: min(parent.height * 0.42, 54px);
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        // El borde va encima de la imagen.
+        Rectangle {
+            border-radius: 9px;
+            border-width: root.selected ? 2.5px : area.has-hover ? 1px : 0px;
+            border-color: root.selected ? Theme.text.with-alpha(0.85) : Theme.text.with-alpha(0.25);
+        }
+    }
+    if cell.title != "": Text {
+        x: 2px;
+        y: root.tile-height + 6px;
+        width: parent.width - 4px - (cell.has-badge ? 20px : 0px);
+        height: 17px;
+        text: cell.title;
+        font-size: 12.5px;
+        color: Theme.text;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    if cell.subtitle != "": Text {
+        x: 2px;
+        y: root.tile-height + (cell.title != "" ? 23px : 6px);
+        width: parent.width - 4px;
+        height: 16px;
+        text: cell.subtitle;
+        font-size: 12px;
+        color: Theme.faint;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    area := TouchArea {
+        clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.move) {
+                root.moved(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    if cell.has-badge: Image {
+        x: parent.width - 18px;
+        y: root.tile-height + 6px;
+        width: 16px;
+        height: 16px;
+        source: cell.badge;
+        TouchArea {
+            clicked => { root.clicked(); }
+            changed has-hover => {
+                root.tip(self.has-hover ? cell.badge-tip : "", self.absolute-position.x + 8px, self.absolute-position.y);
+            }
+        }
+    }
+}
+
+// La casilla de un dato que pide un comando.
+export component InputBox inherits Rectangle {
+    in property <RowInput> input;
+    in property <image> icon;
+    in property <bool> has-icon;
+    in-out property <string> text;
+    out property <bool> focused: field.has-focus;
+    // Un selector: se elige con las flechas o con el mouse.
+    out property <bool> is-list: root.input.options.length > 0;
+    public function take-focus() {
+        field.focus();
+        field.set-selection-offsets(root.text.character-count, root.text.character-count);
+    }
+    property <length> lead: root.has-icon ? 32px : 11px;
+    height: 30px;
+    // Del tamaño de su texto de ayuda: no crece al escribir.
+    out property <length> wanted-width: clamp(hint.preferred-width, 44px, 200px) + root.lead + (root.is-list ? 26px : 12px);
+    width: self.wanted-width;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: field.has-focus ? Theme.text.with-alpha(0.5) : Theme.text.with-alpha(0.22);
+    background: Theme.text.with-alpha(field.has-focus ? 0.06 : 0.035);
+    if root.has-icon: Image {
+        x: 9px;
+        width: 16px;
+        height: 16px;
+        source: root.icon;
+    }
+    hint := Text {
+        x: root.lead;
+        width: parent.width - root.lead - (root.is-list ? 24px : 10px);
+        height: parent.height;
+        visible: root.text == "" || root.is-list;
+        text: root.is-list && root.text != "" ? root.text : root.input.hint;
+        font-size: 14px;
+        color: root.text == "" ? Theme.faint : Theme.text;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    field := TextInput {
+        x: root.lead;
+        width: parent.width - root.lead - 10px;
+        height: parent.height;
+        opacity: root.is-list ? 0 : 1;
+        read-only: root.is-list;
+        input-type: root.input.secret ? InputType.password : InputType.text;
+        vertical-alignment: center;
+        font-size: 14px;
+        color: Theme.text;
+        selection-background-color: Theme.accent.with-alpha(0.35);
+        single-line: true;
+        text <=> root.text;
+    }
+    if root.is-list: Path {
+        x: parent.width - 18px;
+        width: 8px;
+        height: 5px;
+        viewbox-width: 8;
+        viewbox-height: 5;
+        commands: "M 0.8 0.8 L 4 4.1 L 7.2 0.8";
+        stroke: Theme.dim;
+        stroke-width: 1.4px;
+    }
+    if root.is-list: TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.take-focus(); }
+    }
+}
+
+// Un campo de un formulario: el nombre a la izquierda, la casilla en el
+// medio y lo que está mal a la derecha.
+export component FormRow inherits Rectangle {
+    in property <FormField> field;
+    // Cuando `tick` cambia, el campo con `wanted` toma el cursor.
+    in property <bool> wanted;
+    in property <int> tick;
+    // Tiene su lista o su calendario abierto.
+    in property <bool> open;
+    callback edited(string);
+    callback toggled();
+    // Abrir su lista, calendario o selector de archivos (dónde queda).
+    callback pick(length, length, length);
+    callback clear();
+    callback focus-changed(bool);
+    callback tip(string, length, length);
+
+    property <bool> line: field.kind == "text" || field.kind == "password";
+    property <bool> picker: field.kind == "pick" || field.kind == "tags" || field.kind == "date" || field.kind == "files";
+    property <length> label-width: 168px;
+    property <length> box-x: root.label-width + 14px;
+    property <length> box-width: 372px;
+    height: body.preferred-height;
+
+    if field.title != "": Text {
+        x: 0px;
+        y: field.kind == "note" || field.kind == "check" ? 1px : 8px;
+        width: root.label-width;
+        text: field.title;
+        font-size: 13px;
+        color: Theme.faint;
+        horizontal-alignment: right;
+        wrap: word-wrap;
+    }
+    body := VerticalLayout {
+        x: root.box-x;
+        width: field.kind == "line" ? 0px : root.box-width;
+        if field.kind == "line": Rectangle { height: 13px; }
+        if field.kind == "note": Text {
+            text: field.text;
+            font-size: 13px;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        if root.line: Rectangle {
+            height: 32px;
+            border-radius: 7px;
+            border-width: 1px;
+            border-color: field.error != "" ? Theme.notice-bad : one.has-focus ? Theme.text.with-alpha(0.5) : Theme.text.with-alpha(0.16);
+            background: Theme.text.with-alpha(0.04);
+            clip: true;
+            one := TextInput {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height;
+                vertical-alignment: center;
+                font-size: 13px;
+                color: Theme.text;
+                selection-background-color: Theme.accent.with-alpha(0.35);
+                single-line: true;
+                input-type: field.kind == "password" ? InputType.password : InputType.text;
+                property <string> given: field.text;
+                changed given => { if (self.text != self.given) { self.text = self.given; } }
+                property <int> asked: root.tick;
+                changed asked => { if (root.wanted) { self.focus(); } }
+                init => {
+                    self.text = field.text;
+                    if (root.wanted) { self.focus(); }
+                }
+                edited => { root.edited(self.text); }
+                changed has-focus => { root.focus-changed(self.has-focus); }
+            }
+            if one.text == "" && one.preedit-text == "": Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height;
+                text: field.placeholder;
+                font-size: 13px;
+                color: Theme.faint;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        if field.kind == "area": Rectangle {
+            height: clamp(many.preferred-height + 18px, 84px, 220px);
+            border-radius: 7px;
+            border-width: 1px;
+            border-color: field.error != "" ? Theme.notice-bad : many.has-focus ? Theme.text.with-alpha(0.5) : Theme.text.with-alpha(0.16);
+            background: Theme.text.with-alpha(0.04);
+            clip: true;
+            TouchArea {
+                mouse-cursor: text;
+                clicked => { many.focus(); }
+            }
+            scroll := Flickable {
+                x: 10px;
+                y: 9px;
+                width: parent.width - 20px;
+                height: parent.height - 18px;
+                content-width: self.width;
+                content-height: max(self.height, many.preferred-height);
+                many := TextInput {
+                    width: scroll.width;
+                    height: scroll.content-height;
+                    font-size: 13px;
+                    color: Theme.text;
+                    selection-background-color: Theme.accent.with-alpha(0.35);
+                    single-line: false;
+                    wrap: word-wrap;
+                    property <string> given: field.text;
+                    changed given => { if (self.text != self.given) { self.text = self.given; } }
+                    property <int> asked: root.tick;
+                    changed asked => { if (root.wanted) { self.focus(); } }
+                    init => {
+                        self.text = field.text;
+                        if (root.wanted) { self.focus(); }
+                    }
+                    edited => { root.edited(self.text); }
+                    changed has-focus => { root.focus-changed(self.has-focus); }
+                    // El cursor siempre a la vista.
+                    cursor-position-changed(at) => {
+                        if (at.y + scroll.content-y < 0px) {
+                            scroll.content-y = -at.y;
+                        } else if (at.y + 20px + scroll.content-y > scroll.height) {
+                            scroll.content-y = scroll.height - at.y - 20px;
+                        }
+                    }
+                }
+            }
+            if many.text == "": Text {
+                x: 10px;
+                y: 9px;
+                width: parent.width - 20px;
+                text: field.placeholder;
+                font-size: 13px;
+                color: Theme.faint;
+                wrap: word-wrap;
+            }
+        }
+        if field.kind == "check": Rectangle {
+            height: max(20px, check-text.preferred-height);
+            check-keys := FocusScope {
+                property <int> asked: root.tick;
+                changed asked => { if (root.wanted) { self.focus(); } }
+                init => { if (root.wanted) { self.focus(); } }
+                changed has-focus => { root.focus-changed(self.has-focus); }
+                key-pressed(event) => {
+                    if (event.text == " " || event.text == Key.Return) {
+                        root.toggled();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            Rectangle {
+                x: 0px;
+                y: 1px;
+                width: 17px;
+                height: 17px;
+                border-radius: 5px;
+                border-width: check-keys.has-focus ? 1.5px : field.checked ? 0px : 1px;
+                border-color: check-keys.has-focus ? Theme.text.with-alpha(0.7) : Theme.text.with-alpha(0.3);
+                background: field.checked ? Theme.brand-strong : Theme.text.with-alpha(0.04);
+                if field.checked: Path {
+                    width: 9px;
+                    height: 7px;
+                    viewbox-width: 9;
+                    viewbox-height: 7;
+                    commands: "M 1 3.6 L 3.4 6 L 8 1";
+                    stroke: Theme.on-brand;
+                    stroke-width: 1.6px;
+                }
+            }
+            check-text := Text {
+                x: 26px;
+                y: 1px;
+                width: parent.width - 26px;
+                text: field.text;
+                font-size: 13px;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    check-keys.focus();
+                    root.toggled();
+                }
+            }
+        }
+        if root.picker: box := Rectangle {
+            height: max(32px, chip-lines.preferred-height);
+            border-radius: 7px;
+            border-width: 1px;
+            border-color: field.error != "" ? Theme.notice-bad
+                : box-keys.has-focus || root.open ? Theme.text.with-alpha(0.5) : Theme.text.with-alpha(0.16);
+            background: Theme.text.with-alpha(box-area.has-hover ? 0.07 : 0.04);
+            function show() {
+                root.pick(self.absolute-position.x, self.absolute-position.y + self.height, self.width);
+            }
+            box-keys := FocusScope {
+                property <int> asked: root.tick;
+                changed asked => { if (root.wanted) { self.focus(); } }
+                init => { if (root.wanted) { self.focus(); } }
+                changed has-focus => { root.focus-changed(self.has-focus); }
+                key-pressed(event) => {
+                    if (event.text == " " || event.text == Key.Return || event.text == Key.DownArrow) {
+                        box.show();
+                        return accept;
+                    }
+                    if (event.text == Key.Backspace || event.text == Key.Delete) {
+                        root.clear();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+            box-area := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    box-keys.focus();
+                    box.show();
+                }
+            }
+            chip-lines := VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width - 28px;
+                height: parent.height;
+                padding-left: (field.kind == "tags" || field.kind == "files") && field.chips.length > 0 ? 5px : 10px;
+                padding-top: 4px;
+                padding-bottom: 4px;
+                spacing: 4px;
+                alignment: center;
+                for chips in field.chips: HorizontalLayout {
+                    height: 24px;
+                    spacing: 5px;
+                    alignment: start;
+                    for chip in chips: Rectangle {
+                        property <bool> framed: field.kind == "tags" || field.kind == "files";
+                        border-radius: 5px;
+                        background: self.framed ? Theme.text.with-alpha(0.09) : transparent;
+                        width: min(chip-row.preferred-width, root.box-width - 40px);
+                        chip-row := HorizontalLayout {
+                            padding-left: parent.framed ? 7px : 0px;
+                            padding-right: parent.framed ? 7px : 0px;
+                            spacing: 7px;
+                            if chip.has-icon: Image {
+                                y: (parent.height - self.height) / 2;
+                                width: 16px;
+                                height: 16px;
+                                source: chip.icon;
+                            }
+                            if chip.emoji != "": Text {
+                                text: chip.emoji;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: chip.text;
+                                font-size: 13px;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+                if field.chips.length == 0: Text {
+                    height: 24px;
+                    text: field.placeholder;
+                    font-size: 13px;
+                    color: Theme.faint;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            if field.kind != "date": Path {
+                x: parent.width - 21px;
+                width: 8px;
+                height: 5px;
+                viewbox-width: 8;
+                viewbox-height: 5;
+                commands: "M 0.8 0.8 L 4 4.1 L 7.2 0.8";
+                stroke: Theme.dim;
+                stroke-width: 1.4px;
+            }
+            if field.kind == "date": Image {
+                x: parent.width - 25px;
+                width: 14px;
+                height: 14px;
+                source: @image-url("icons/calendar.svg");
+                colorize: Theme.dim;
+            }
+        }
+    }
+    if field.kind == "line": Rectangle {
+        y: 6px;
+        height: 1px;
+        background: Theme.line;
+    }
+    // La «i» con la explicación, y lo que está mal.
+    HorizontalLayout {
+        x: root.box-x + root.box-width + 9px;
+        y: 0px;
+        width: max(0px, parent.width - self.x);
+        height: field.kind == "check" || field.kind == "note" ? 20px : 32px;
+        spacing: 7px;
+        alignment: start;
+        if field.info != "": info-icon := ActionIcon {
+            y: (parent.height - self.height) / 2;
+            name: "info";
+            colorize: info-area.has-hover ? Theme.text : Theme.faint;
+            info-area := TouchArea {
+                changed has-hover => {
+                    root.tip(self.has-hover ? field.info : "", self.absolute-position.x + 8px, self.absolute-position.y);
+                }
+            }
+        }
+        if field.error != "": Text {
+            max-width: 142px;
+            text: field.error;
+            font-size: 12px;
+            color: Theme.notice-bad;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// El calendario de un campo de fecha.
+export component CalendarPanel inherits Rectangle {
+    in property <string> title;
+    in property <[CalendarDay]> days;
+    in property <[string]> week;
+    in property <bool> with-time;
+    in-out property <string> time;
+    callback move(int);
+    callback pick(int);
+    callback clear();
+    callback time-edited(string);
+    callback done();
+    width: 252px;
+    height: 40px + 22px + 6 * 32px + 44px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.card-tint;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: Theme.shadow-panel;
+    TouchArea { }
+    Text {
+        x: 14px;
+        y: 0px;
+        height: 40px;
+        text: root.title;
+        font-size: 13px;
+        font-weight: 600;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+    for step[k] in [-1, 1]: Rectangle {
+        x: root.width - 68px + k * 30px;
+        y: 6px;
+        width: 28px;
+        height: 28px;
+        border-radius: 6px;
+        background: step-area.has-hover ? Theme.text.with-alpha(0.09) : transparent;
+        Path {
+            width: 6px;
+            height: 10px;
+            viewbox-width: 6;
+            viewbox-height: 10;
+            commands: step < 0 ? "M 5 1 L 1 5 L 5 9" : "M 1 1 L 5 5 L 1 9";
+            stroke: Theme.dim;
+            stroke-width: 1.5px;
+        }
+        step-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.move(step); }
+        }
+    }
+    for name[k] in root.week: Text {
+        x: 14px + k * 32px;
+        y: 40px;
+        width: 32px;
+        height: 22px;
+        text: name;
+        font-size: 11px;
+        color: Theme.faint;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    for day[k] in root.days: Rectangle {
+        x: 14px + mod(k, 7) * 32px;
+        y: 62px + floor(k / 7) * 32px;
+        width: 32px;
+        height: 32px;
+        Rectangle {
+            width: 28px;
+            height: 28px;
+            border-radius: 7px;
+            background: day.chosen ? Theme.brand-strong : day-area.has-hover ? Theme.text.with-alpha(0.09) : transparent;
+            border-width: day.today && !day.chosen ? 1px : 0px;
+            border-color: Theme.text.with-alpha(0.35);
+        }
+        Text {
+            text: day.day;
+            font-size: 12.5px;
+            color: day.chosen ? Theme.on-brand : day.inside ? Theme.text : Theme.faint.with-alpha(0.6);
+        }
+        day-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.pick(k); }
+        }
+    }
+    HorizontalLayout {
+        x: 14px;
+        y: parent.height - 40px;
+        width: parent.width - 28px;
+        height: 30px;
+        spacing: 8px;
+        if root.with-time: Rectangle {
+            width: 74px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: hour.has-focus ? Theme.text.with-alpha(0.5) : Theme.text.with-alpha(0.18);
+            hour := TextInput {
+                x: 8px;
+                width: parent.width - 16px;
+                height: parent.height;
+                text <=> root.time;
+                single-line: true;
+                font-size: 12.5px;
+                color: Theme.text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                edited => { root.time-edited(self.text); }
+                accepted => { root.done(); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        for label[k] in [I18n.en ? "Clear" : "Quitar", I18n.en ? "Done" : "Listo"]: Rectangle {
+            width: option.preferred-width + 18px;
+            border-radius: 6px;
+            background: Theme.text.with-alpha(option-area.has-hover ? 0.12 : 0.06);
+            option := Text {
+                text: label;
+                font-size: 12.5px;
+                color: Theme.text;
+            }
+            option-area := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if (k == 0) { root.clear(); } else { root.done(); }
+                }
+            }
+        }
+    }
+}

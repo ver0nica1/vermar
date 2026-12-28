@@ -592,7 +592,7 @@ fn wire(w: &NotesWindow) {
 
 /// El color de cada parte del código: más claros sobre fondo oscuro, más
 /// oscuros sobre fondo claro (como los temas One Dark / One Light).
-fn token_color(token: Token, dark: bool) -> Option<&'static str> {
+pub(crate) fn token_color(token: Token, dark: bool) -> Option<&'static str> {
     let (on_dark, on_light) = match token {
         Token::Keyword => ("#c678dd", "#a626a4"),
         Token::String => ("#98c379", "#50a14f"),

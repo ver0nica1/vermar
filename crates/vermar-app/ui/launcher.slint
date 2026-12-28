@@ -7,6 +7,8 @@ import { Palette, ListView } from "std-widgets.slint";
 // dentro del .exe y vale para todas las ventanas.
 import "fonts/InterVariable.ttf";
 import { I18n, Theme, Keycap, Pill, GlyphTile, ActionIcon, ThemedScrollbar } from "common.slint";
+import { RowAccessory, RowInput, PageBlock, PageTag, PageFact, ExtCell, ExtGridRow, FormChip, FormField, CalendarDay, AccessoryView, LoadingLine, EmptyState, PageBody, PageFactView, ExtCellView, InputBox, FormRow, CalendarPanel } from "extension.slint";
+export { RowAccessory, RowInput, PageBlock, PageTag, PageFact, ExtCell, ExtGridRow, FormChip, FormField, CalendarDay }
 import { Toast } from "toast.slint";
 import { Settings, Picker } from "settings.slint";
 import { WelcomeWindow } from "welcome.slint";
@@ -54,9 +56,16 @@ export struct ResultRow {
     avatar-vermar: bool,
     // Tienda: sus descargas («553,4 mil»), o vacío.
     downloads: string,
-    // Si pide un dato antes de ejecutarse: el texto de ayuda de su casilla
-    // («Volumen»), como los argumentos de Raycast. Vacío si no pide nada.
-    argument: string,
+    // Lo que pide antes de ejecutarse («Volumen»), como los argumentos de
+    // Raycast: una casilla por dato, hasta tres.
+    inputs: [RowInput],
+    // El ícono, del tamaño de esa casilla.
+    arg-icon: image,
+    has-arg-icon: bool,
+    // Varios datos a la derecha (las filas de las extensiones).
+    accessories: [RowAccessory],
+    // Lo que va al lado del título de la sección, más claro.
+    header-note: string,
     // Si la casilla solo acepta porcentaje numérico (0–100, como Volumen).
     arg-numeric: bool,
 }
@@ -74,6 +83,11 @@ export struct ActionRow {
     index: int,
     separator-before: bool,
     destructive: bool,
+    // El título de su sección (va en la primera), y su propio ícono si trae uno.
+    section: string,
+    image: image,
+    has-image: bool,
+    emoji: string,
 }
 
 // Un pedazo de la expresión de la calculadora: número u operador (los
@@ -162,42 +176,6 @@ export struct PlaylistTag {
     has-art: bool,
 }
 
-// La pantalla de detalle de una extensión: sus bloques de texto e imágenes…
-export struct PageBlock {
-    // "h1", "h2", "h3", "text", "bullet", "quote", "code", "rule" o "image".
-    kind: string,
-    text: string,
-    image: image,
-    has-image: bool,
-    width: length,
-    height: length,
-}
-
-export struct PageTag {
-    text: string,
-    color: color,
-    has-color: bool,
-    icon: image,
-    has-icon: bool,
-}
-
-// … y los datos del costado.
-export struct PageFact {
-    // "value", "tags" o "line".
-    kind: string,
-    title: string,
-    text: string,
-    color: color,
-    has-color: bool,
-    url: string,
-    icon: image,
-    has-icon: bool,
-    glyph: string,
-    tint: color,
-    has-tint: bool,
-    tags: [[PageTag]],
-}
-
 // Tarjeta "Ahora suena" de Spotify (`sp `).
 export struct MediaCard {
     title: string,
@@ -254,6 +232,13 @@ export struct CategoryRow {
     label: string,
     icon: string,
     index: int,
+    // Las de una extensión: su ícono, el título de su sección (en la primera)
+    // y si ya está elegida, donde se eligen varias.
+    image: image,
+    has-image: bool,
+    emoji: string,
+    section: string,
+    checked: bool,
 }
 
 component CategoryIcon inherits Image {
@@ -377,92 +362,6 @@ component PlaylistChip inherits Rectangle {
             color: Theme.text;
             vertical-alignment: center;
             overflow: elide;
-        }
-    }
-}
-
-// Un dato de la pantalla de detalle de una extensión.
-component PageFactView inherits VerticalLayout {
-    in property <PageFact> fact;
-    callback open(string);
-    property <bool> is-link: root.fact.url != "";
-    spacing: root.fact.kind == "tags" ? 4px : 2px;
-    if root.fact.kind == "line": Rectangle {
-        height: 1px;
-        background: Theme.line;
-    }
-    if root.fact.kind != "line": Text {
-        text: root.fact.title;
-        font-size: 11px;
-        color: Theme.faint;
-        wrap: word-wrap;
-    }
-    if root.fact.kind == "value": Rectangle {
-        value-row := HorizontalLayout {
-            spacing: 6px;
-            if root.fact.has-icon: Image {
-                y: 1px;
-                width: 16px;
-                height: 16px;
-                source: root.fact.icon;
-            }
-            if root.fact.glyph == "clock": CategoryIcon {
-                y: 1px;
-                size: 16px;
-                icon: "recent";
-                colorize: root.fact.has-tint ? root.fact.tint : Theme.dim;
-            }
-            if root.fact.glyph != "" && root.fact.glyph != "clock": ActionIcon {
-                y: 1px;
-                name: root.fact.glyph;
-                colorize: root.fact.has-tint ? root.fact.tint : Theme.dim;
-            }
-            Text {
-                horizontal-stretch: 1;
-                text: root.fact.text;
-                font-size: 13px;
-                font-weight: 500;
-                color: root.is-link ? (link-area.has-hover ? Theme.text : Theme.accent)
-                    : root.fact.has-color ? root.fact.color : Theme.text;
-                wrap: word-wrap;
-            }
-        }
-        link-area := TouchArea {
-            enabled: root.is-link;
-            mouse-cursor: root.is-link ? pointer : default;
-            clicked => { root.open(root.fact.url); }
-        }
-    }
-    if root.fact.kind == "tags": VerticalLayout {
-        spacing: 5px;
-        for line in root.fact.tags: HorizontalLayout {
-            alignment: start;
-            spacing: 5px;
-            for tag in line: Rectangle {
-                height: 24px;
-                width: min(tag-row.preferred-width, 210px);
-                border-radius: 6px;
-                background: tag.has-color ? tag.color.with-alpha(0.16) : Theme.soft;
-                tag-row := HorizontalLayout {
-                    padding-left: tag.has-icon ? 5px : 8px;
-                    padding-right: 8px;
-                    spacing: 6px;
-                    if tag.has-icon: Image {
-                        y: (parent.height - self.height) / 2;
-                        width: 16px;
-                        height: 16px;
-                        source: tag.icon;
-                    }
-                    Text {
-                        text: tag.text;
-                        font-size: 12px;
-                        font-weight: 500;
-                        color: tag.has-color ? tag.color : Theme.text;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-            }
         }
     }
 }
@@ -618,6 +517,89 @@ export component Launcher inherits Window {
     in property <[PageBlock]> page-blocks;
     in property <[PageFact]> page-facts;
     property <bool> show-page: root.page-open && !root.emoji-mode && !root.detail-open;
+    // Qué muestra la extensión abierta: "list", "split" (la lista con el
+    // detalle al lado), "grid", "page", "form" o "empty". Vacío: no hay.
+    in property <string> ext-screen;
+    in property <bool> ext-loading: false;
+    // La lista normal, si nada ocupa su lugar.
+    property <bool> list-on: !root.emoji-mode && !root.detail-open && !root.show-wheel && !root.show-sheet && !root.show-page
+        && !root.show-form && !root.show-ext-grid && !root.show-ext-form && !root.show-ext-empty;
+    property <bool> ext-on: root.ext-screen != "" && !root.emoji-mode && !root.detail-open;
+    property <bool> show-split: root.ext-on && root.ext-screen == "split";
+    property <bool> show-ext-grid: root.ext-on && root.ext-screen == "grid";
+    property <bool> show-ext-form: root.ext-on && root.ext-screen == "form";
+    property <bool> show-ext-empty: root.ext-on && root.ext-screen == "empty";
+    property <length> split-x: 281px;
+    in property <image> empty-image;
+    in property <bool> empty-has-image;
+    in property <string> empty-emoji;
+    in property <string> empty-head;
+    in property <string> empty-note;
+    // La cuadrícula: sus renglones y dónde empieza cada uno.
+    in property <[ExtGridRow]> ext-rows;
+    callback ext-grid-move(int, int);
+    // El formulario: sus campos, a cuál va el cursor y cuál tiene su lista abierta.
+    in property <[FormField]> ext-fields;
+    in property <int> ext-focus: -1;
+    in property <int> ext-focus-tick;
+    in property <int> ext-open: -1;
+    in property <string> ext-link;
+    in property <string> ext-link-url;
+    callback ext-field-edited(int, string);
+    callback ext-field-toggled(int);
+    // (campo, x, y, ancho): dónde se abre su lista o calendario.
+    callback ext-field-pick(int, length, length, length);
+    callback ext-field-clear(int);
+    callback ext-field-focus(int, bool);
+    // El calendario de un campo de fecha.
+    in-out property <bool> calendar-open: false;
+    in property <length> calendar-x;
+    in property <length> calendar-y;
+    in property <string> calendar-title;
+    in property <[CalendarDay]> calendar-days;
+    in property <[string]> calendar-week;
+    in property <bool> calendar-with-time;
+    in-out property <string> calendar-time;
+    callback calendar-move(int);
+    callback calendar-pick(int);
+    callback calendar-clear();
+    callback calendar-time-edited(string);
+    callback calendar-closed();
+    function close-calendar() {
+        if (root.calendar-open) {
+            root.calendar-open = false;
+            root.calendar-closed();
+        }
+    }
+    // La lista desplegable, pegada a un campo en vez de arriba a la derecha.
+    in-out property <bool> picker-anchored: false;
+    in property <length> picker-x;
+    in property <length> picker-y;
+    // Lo que se lee al pasar el mouse por un dato.
+    in-out property <string> tip-text;
+    in-out property <length> tip-x;
+    in-out property <length> tip-y;
+    function show-tip(text: string, x: length, y: length) {
+        root.tip-text = text;
+        root.tip-x = x;
+        root.tip-y = y;
+    }
+    // Quedó elegido otro resultado (mueve el detalle de al lado).
+    callback row-selected(int);
+    changed selected => { if (root.ext-on) { root.row-selected(self.selected); } }
+    // Deja a la vista un renglón de la cuadrícula: dónde empieza y su alto.
+    public function show-ext-row(top: length, tall: length) {
+        if (top < -ext-list.content-y) {
+            ext-list.content-y = -top;
+        } else if (top + tall > -ext-list.content-y + ext-list.height) {
+            ext-list.content-y = -(top + tall - ext-list.height);
+        }
+    }
+    // El detalle de al lado es otro: empieza arriba.
+    public function reset-side() {
+        page-text.content-y = 0;
+        split-facts.content-y = 0;
+    }
     in property <StoreDetail> detail;
     in-out property <bool> detail-open: false;
     callback detail-activate();
@@ -630,11 +612,15 @@ export component Launcher inherits Window {
     in property <string> emoji-selected-name: "";
     in property <[CategoryRow]> emoji-categories;
     in property <string> emoji-category-label: I18n.en ? "All Categories" : "Todas las categorías";
+    // "image": el de `emoji-category-image`; vacío: sin ícono.
     in property <string> emoji-category-icon: "all";
+    in property <image> emoji-category-image;
     in-out property <int> emoji-category: 0;
     in-out property <bool> category-open: false;
     // El ancho del selector (más ancho para los conjuntos de idiomas).
     in property <length> category-width: 212px;
+    // Cuántas secciones con título tiene la lista.
+    in property <int> category-heads: 0;
     in-out property <int> category-hover: 0;
     in-out property <bool> emoji-hover-visible: false;
     in-out property <string> emoji-hover-name: "";
@@ -657,6 +643,9 @@ export component Launcher inherits Window {
     in-out property <string> toast-kind: "success";
     in property <bool> toast-morph: false;
     callback toast-dismiss();
+    // El botón que trae («Deshacer»), o vacío.
+    in-out property <string> toast-action;
+    callback toast-act();
 
     // Diálogo de confirmación en medio de la ventana (como "Shut Down" en
     // Raycast). Rust lo abre con `confirm-open` y responde a los callbacks.
@@ -665,6 +654,11 @@ export component Launcher inherits Window {
     in property <string> confirm-message;
     in property <string> confirm-button;
     in property <string> confirm-icon: "power";
+    // Las preguntas de las extensiones: su ícono, el otro botón y si es algo
+    // que no se puede deshacer (en rojo).
+    in property <image> confirm-image;
+    in property <string> confirm-dismiss;
+    in property <bool> confirm-danger: true;
     // 0 = el botón que confirma (lo de Enter), 1 = Cancelar.
     in-out property <int> confirm-focus: 0;
     callback confirm-accepted();
@@ -721,18 +715,68 @@ export component Launcher inherits Window {
     property <int> offset: root.has-card ? 1 : 0;
     // La fila elegida, si pide un dato (su casilla va al lado de la búsqueda).
     property <bool> sel-in-list: root.selected >= root.offset && root.selected - root.offset < root.results.length;
-    property <string> arg-hint: root.sel-in-list && !root.emoji-mode && !root.store-mode && !root.detail-open
-        ? root.results[root.selected - root.offset].argument : "";
-    property <bool> arg-numeric: root.sel-in-list && !root.emoji-mode && !root.store-mode && !root.detail-open
-        && root.results[root.selected - root.offset].arg-numeric;
-    property <image> arg-icon: root.sel-in-list ? root.results[root.selected - root.offset].icon : @image-url("");
-    property <bool> arg-has-icon: root.sel-in-list && root.results[root.selected - root.offset].has-icon;
-    property <string> arg-glyph: root.sel-in-list ? root.results[root.selected - root.offset].glyph : "";
+    property <[RowInput]> args: root.sel-in-list && !root.emoji-mode && !root.store-mode && !root.detail-open
+        ? root.results[root.selected - root.offset].inputs : [];
+    // Cuáles son: al cambiar, las casillas quedan vacías.
+    property <string> arg-hint: (root.args.length > 0 ? root.args[0].hint : "") + (root.args.length > 1 ? "/" + root.args[1].hint : "")
+        + (root.args.length > 2 ? "/" + root.args[2].hint : "");
+    property <bool> arg-numeric: root.args.length > 0 && root.results[root.selected - root.offset].arg-numeric;
+    property <image> arg-icon: root.sel-in-list ? root.results[root.selected - root.offset].arg-icon : @image-url("");
+    property <bool> arg-has-icon: root.args.length == 1 && root.results[root.selected - root.offset].has-arg-icon;
     in-out property <string> arg-text;
+    in-out property <string> arg-text-2;
+    in-out property <string> arg-text-3;
+    // La casilla que tiene el cursor (−1: ninguna), y la opción señalada si es
+    // un selector.
+    property <int> arg-focus: arg-1.focused ? 0 : arg-2.focused ? 1 : arg-3.focused ? 2 : -1;
+    property <int> arg-option: 0;
+    property <[string]> arg-options: root.arg-focus >= 0 && root.arg-focus < root.args.length ? root.args[root.arg-focus].options : [];
+    changed arg-focus => { root.arg-option = 0; }
     changed arg-hint => {
         root.arg-text = "";
-        if (root.arg-hint == "" && arg-input.has-focus) {
+        root.arg-text-2 = "";
+        root.arg-text-3 = "";
+        if (root.arg-hint == "" && root.arg-focus >= 0) {
             input.focus();
+        }
+    }
+    function arg-value(index: int) -> string {
+        index == 0 ? root.arg-text : index == 1 ? root.arg-text-2 : root.arg-text-3
+    }
+    // Pone el cursor en la casilla `index`, o de vuelta en la búsqueda.
+    function focus-arg(index: int) {
+        if (index == 0 && root.args.length > 0) {
+            arg-1.take-focus();
+        } else if (index == 1 && root.args.length > 1) {
+            arg-2.take-focus();
+        } else if (index == 2 && root.args.length > 2) {
+            arg-3.take-focus();
+        } else {
+            input.focus();
+        }
+    }
+    function choose-arg(option: string) {
+        if (root.arg-focus == 0) {
+            root.arg-text = option;
+        } else if (root.arg-focus == 1) {
+            root.arg-text-2 = option;
+        } else {
+            root.arg-text-3 = option;
+        }
+        root.focus-arg(root.arg-focus + 1 < root.args.length ? root.arg-focus + 1 : root.arg-focus);
+    }
+    // Enter: sin un dato obligatorio lleva a su casilla; si no, lo ejecuta.
+    function run-with-args() {
+        if (root.args[0].required && root.arg-text == "") {
+            root.focus-arg(0);
+        } else if (root.args.length > 1 && root.args[1].required && root.arg-text-2 == "") {
+            root.focus-arg(1);
+        } else if (root.args.length > 2 && root.args[2].required && root.arg-text-3 == "") {
+            root.focus-arg(2);
+        } else {
+            root.activate-with(root.selected, root.args.length == 1 ? root.arg-text
+                : root.args.length == 2 ? root.arg-text + "\u{1f}" + root.arg-text-2
+                : root.arg-text + "\u{1f}" + root.arg-text-2 + "\u{1f}" + root.arg-text-3);
         }
     }
     property <int> total: root.results.length + root.offset;
@@ -896,9 +940,23 @@ export component Launcher inherits Window {
         form-input.set-selection-offsets(root.form-text.character-count, root.form-text.character-count);
     }
 
+    // Donde se eligen varias, la lista sigue abierta.
+    in property <bool> category-many: false;
+    function choose-category(index: int) {
+        if (root.category-many) {
+            root.emoji-category-changed(index);
+            return;
+        }
+        root.emoji-category = index;
+        root.close-category-dropdown();
+        root.emoji-category-changed(index);
+    }
+
     function close-category-dropdown() {
         root.category-open = false;
-        if (root.show-form) {
+        if (root.show-ext-form) {
+            // El cursor vuelve a su campo (lo pone Rust al cerrarse).
+        } else if (root.show-form) {
             form-input.focus();
         } else {
             input.focus();
@@ -965,9 +1023,25 @@ export component Launcher inherits Window {
         root.open-submenu(index);
     }
 
+    // Al salir de un formulario se sigue escribiendo en la búsqueda.
+    changed show-ext-form => {
+        if (!self.show-ext-form) {
+            input.focus();
+        }
+    }
+    // El cursor de vuelta a la búsqueda, o a su campo en un formulario.
+    callback ext-refocus();
+    function focus-back() {
+        if (root.show-ext-form) {
+            root.ext-refocus();
+        } else {
+            input.focus();
+        }
+    }
+
     function close-actions-panel() {
         root.actions-open = false;
-        input.focus();
+        root.focus-back();
     }
 
     function open-menu() {
@@ -981,7 +1055,7 @@ export component Launcher inherits Window {
 
     function close-menu() {
         root.menu-open = false;
-        input.focus();
+        root.focus-back();
     }
 
     function run-selected-menu-item() {
@@ -1025,7 +1099,7 @@ export component Launcher inherits Window {
     // Cierra el diálogo de confirmación: `yes` = el usuario aceptó.
     function answer-confirm(yes: bool) {
         root.confirm-open = false;
-        input.focus();
+        root.focus-back();
         if (yes) {
             root.confirm-accepted();
         } else {
@@ -1052,6 +1126,8 @@ export component Launcher inherits Window {
     // si no, al filtrar estando abajo quedaría corrida y vacía.
     public function scroll-to-top() {
         list.content-y = 0;
+        ext-list.content-y = 0;
+        ext-form.content-y = 0;
         emoji-list.content-y = 0;
         sheet.content-y = 0;
         page-text.content-y = 0;
@@ -1082,7 +1158,8 @@ export component Launcher inherits Window {
             root.confirm-cancelled();
         }
         input.select-all();
-        input.focus();
+        root.tip-text = "";
+        root.focus-back();
     }
 
     // Vuelve de la página de detalle de la Tienda a la lista.
@@ -1131,22 +1208,45 @@ export component Launcher inherits Window {
                     return reject;
                 }
             }
+            if (root.show-ext-form && !root.actions-open && !root.menu-open && !root.category-open) {
+                if (event.text == Key.Escape && root.calendar-open) {
+                    root.close-calendar();
+                    return accept;
+                }
+                if (event.modifiers.control && event.text == Key.Return) {
+                    root.close-calendar();
+                    root.activate(0);
+                    return accept;
+                }
+                // En sus casillas se escribe normal: solo siguen Esc y los atajos.
+                if (event.text != Key.Escape && !(event.modifiers.control && (event.text == "k" || event.text == "K" || event.text == ","))) {
+                    if (event.modifiers.control && !event.modifiers.alt && event.text != "a" && event.text != "c" && event.text != "v"
+                            && event.text != "x" && event.text != "z" && event.text != "y"
+                            && root.key-shortcut((event.modifiers.shift ? "Ctrl+Shift+" : "Ctrl+") + event.text)) {
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            // El botón del aviso («Deshacer»).
+            if (event.modifiers.control && (event.text == "t" || event.text == "T") && root.toast-on && root.toast-action != "") {
+                root.toast-act();
+                return accept;
+            }
             if (root.arg-hint != "" && !root.actions-open && !root.menu-open && !root.category-open) {
                 // El volumen: un número escrito en la búsqueda se pasa a su
                 // casilla («vol40» deja «vol» arriba y 40 en la casilla).
-                if (!arg-input.has-focus && root.arg-numeric && !event.modifiers.control
+                if (root.arg-focus < 0 && root.arg-numeric && !event.modifiers.control
                         && !event.modifiers.alt && event.text.character-count == 1
                         && event.text >= "0" && event.text <= "9") {
-                    arg-input.focus();
                     if (root.arg-text.character-count < 3 && (root.arg-text + event.text).to-float() <= 100) {
                         root.arg-text += event.text;
                     }
-                    // El cursor al final, para seguir escribiendo ahí.
-                    arg-input.set-selection-offsets(root.arg-text.character-count, root.arg-text.character-count);
+                    root.focus-arg(0);
                     return accept;
                 }
                 // El volumen: solo números, y hasta 100.
-                if (arg-input.has-focus && root.arg-numeric && !event.modifiers.control
+                if (root.arg-focus == 0 && root.arg-numeric && !event.modifiers.control
                         && event.text.character-count == 1 && event.text >= " " && event.text <= "~") {
                     if (!event.text.is-float() || event.text == "." || event.text == "-" || event.text == "+"
                             || root.arg-text.character-count >= 3
@@ -1154,12 +1254,42 @@ export component Launcher inherits Window {
                         return accept;
                     }
                 }
-                if (event.text == Key.Tab && !arg-input.has-focus) {
-                    arg-input.focus();
+                if (root.arg-options.length > 0) {
+                    if (event.text == Key.DownArrow) {
+                        root.arg-option = min(root.arg-option + 1, root.arg-options.length - 1);
+                        return accept;
+                    }
+                    if (event.text == Key.UpArrow) {
+                        root.arg-option = max(root.arg-option - 1, 0);
+                        return accept;
+                    }
+                    if (event.text == Key.Return && root.arg-value(root.arg-focus) == "") {
+                        root.choose-arg(root.arg-options[root.arg-option]);
+                        return accept;
+                    }
+                }
+                if (event.text == Key.Tab) {
+                    // De una casilla a la otra, y de la última a la búsqueda.
+                    root.focus-arg(root.arg-focus + 1);
                     return accept;
                 }
-                if (arg-input.has-focus && (event.text == Key.Escape || event.text == Key.Backtab
-                        || (event.text == Key.Backspace && root.arg-text == ""))) {
+                if (root.arg-focus >= 0 && event.text == Key.Backspace && root.arg-options.length > 0
+                        && root.arg-value(root.arg-focus) != "") {
+                    if (root.arg-focus == 0) {
+                        root.arg-text = "";
+                    } else if (root.arg-focus == 1) {
+                        root.arg-text-2 = "";
+                    } else {
+                        root.arg-text-3 = "";
+                    }
+                    return accept;
+                }
+                if (root.arg-focus >= 0 && (event.text == Key.Backtab
+                        || (event.text == Key.Backspace && root.arg-value(root.arg-focus) == ""))) {
+                    root.focus-arg(root.arg-focus - 1);
+                    return accept;
+                }
+                if (root.arg-focus >= 0 && event.text == Key.Escape) {
                     input.focus();
                     return accept;
                 }
@@ -1190,7 +1320,7 @@ export component Launcher inherits Window {
             // texto largo manteniendo la tecla, no te saca de la vista.
             if (event.text == Key.Backspace && !event.repeat && root.query == ""
                     && (root.picker || root.detail-open)
-                    && !root.category-open && !root.menu-open && !root.actions-open) {
+                    && !root.category-open && !root.menu-open && !root.actions-open && !root.show-ext-form) {
                 if (root.detail-open) {
                     root.close-detail();
                 } else {
@@ -1266,10 +1396,7 @@ export component Launcher inherits Window {
                 }
                 if (event.text == Key.Return) {
                     if (root.category-hover < root.emoji-categories.length) {
-                        let idx = root.emoji-categories[root.category-hover].index;
-                        root.emoji-category = idx;
-                        root.close-category-dropdown();
-                        root.emoji-category-changed(idx);
+                        root.choose-category(root.emoji-categories[root.category-hover].index);
                     }
                     return accept;
                 }
@@ -1354,6 +1481,14 @@ export component Launcher inherits Window {
                 }
                 return reject;
             }
+            if (root.show-ext-grid) {
+                if (event.text == Key.DownArrow || event.text == Key.UpArrow || event.text == Key.LeftArrow || event.text == Key.RightArrow
+                        || event.text == Key.PageDown || event.text == Key.PageUp) {
+                    root.ext-grid-move(event.text == Key.LeftArrow ? -1 : event.text == Key.RightArrow ? 1 : 0,
+                        event.text == Key.DownArrow ? 1 : event.text == Key.UpArrow ? -1 : event.text == Key.PageDown ? 3 : event.text == Key.PageUp ? -3 : 0);
+                    return accept;
+                }
+            }
             if (root.show-page) {
                 if (event.text == Key.DownArrow) {
                     root.scroll-page(72px);
@@ -1412,12 +1547,7 @@ export component Launcher inherits Window {
                         // Ctrl+Enter: la segunda acción (la primera de Ctrl+K).
                         root.run-action(root.selected, 1);
                     } else if (root.arg-hint != "") {
-                        // Como en Raycast: sin el dato, Enter lleva a su casilla.
-                        if (root.arg-text.is-empty) {
-                            arg-input.focus();
-                        } else {
-                            root.activate-with(root.selected, root.arg-text);
-                        }
+                        root.run-with-args();
                     } else {
                         root.activate(root.selected);
                     }
@@ -1501,7 +1631,8 @@ export component Launcher inherits Window {
                         single-line: true;
                         // En el formulario se escribe en sus casillas; en el detalle se oculta el texto.
                         read-only: root.show-form || root.show-page;
-                        opacity: root.detail-open || root.show-page ? 0 : 1;
+                        enabled: !root.show-ext-form;
+                        opacity: root.detail-open || root.show-page || root.show-ext-form ? 0 : 1;
                         text <=> root.query;
                         edited => {
                             root.selected = 0;
@@ -1531,9 +1662,22 @@ export component Launcher inherits Window {
                             vertical-alignment: center;
                         }
                     }
+                    // El enlace de ayuda de un formulario.
+                    if root.show-ext-form && root.ext-link != "": Text {
+                        text: root.ext-link;
+                        font-size: 13px;
+                        color: link-touch.has-hover ? Theme.text : Theme.accent;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                        link-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-url(root.ext-link-url); }
+                        }
+                    }
                     // Selector de categoría en modo Emoji (estilo Raycast).
                     if root.picker && !root.detail-open
-                            && (root.emoji-categories.length > 0 || root.category-open): Rectangle {
+                            && (root.emoji-categories.length > 0 || root.category-open)
+                            && !root.show-ext-form && !root.picker-anchored: Rectangle {
                         y: (parent.height - self.height) / 2;
                         // Como el de Raycast: mismo ancho que el menú desplegable en la Tienda,
                         // alto entero (32 px = 40 phx a 125 %) e ícono de 16 px (20 phx exactos).
@@ -1548,7 +1692,13 @@ export component Launcher inherits Window {
                             padding-left: 12px;
                             padding-right: 12px;
                             spacing: 8px;
-                            CategoryIcon {
+                            if root.emoji-category-icon == "image": Image {
+                                y: (parent.height - self.height) / 2;
+                                width: 16px;
+                                height: 16px;
+                                source: root.emoji-category-image;
+                            }
+                            if root.emoji-category-icon != "image" && root.emoji-category-icon != "": CategoryIcon {
                                 y: (parent.height - self.height) / 2;
                                 size: 16px;
                                 icon: root.emoji-category-icon;
@@ -1556,6 +1706,7 @@ export component Launcher inherits Window {
                             }
                             Text {
                                 text: root.emoji-category-label;
+                                max-width: 210px;
                                 font-size: 13px;
                                 color: Theme.text;
                                 vertical-alignment: center;
@@ -1591,57 +1742,39 @@ export component Launcher inherits Window {
                     }
                 }
 
-                // La casilla del dato que pide la fila elegida («Volumen»),
-                // pegada a lo escrito, como los argumentos de Raycast.
-                arg-box := Rectangle {
+                // Las casillas de lo que pide la fila elegida («Volumen»),
+                // pegadas a lo escrito, como los argumentos de Raycast.
+                arg-box := HorizontalLayout {
                     visible: root.arg-hint != "";
                     property <length> start: input.x + (root.query == "" ? 0px : input.preferred-width + 12px);
                     x: min(self.start, parent.width - root.pad - self.width);
                     y: (parent.height - self.height) / 2;
+                    width: self.preferred-width;
                     height: 30px;
-                    // Del tamaño de su texto de ayuda: no crece al escribir.
-                    width: arg-hint-text.preferred-width + 32px + 12px;
-                    border-radius: 8px;
-                    border-width: 1px;
-                    border-color: arg-input.has-focus ? Theme.text.with-alpha(0.5) : Theme.text.with-alpha(0.22);
-                    background: Theme.text.with-alpha(arg-input.has-focus ? 0.06 : 0.035);
-                    if root.arg-has-icon: Image {
-                        x: 9px;
-                        y: (parent.height - self.height) / 2;
-                        width: 16px;
-                        height: 16px;
-                        source: root.arg-icon;
-                    }
-                    if !root.arg-has-icon && root.arg-glyph != "": GlyphTile {
-                        x: 9px;
-                        y: (parent.height - self.height) / 2;
-                        name: root.arg-glyph;
-                        size: 16px;
-                    }
-                    arg-hint-text := Text {
-                        x: 32px;
-                        height: parent.height;
-                        visible: root.arg-text == "";
-                        text: root.arg-hint;
-                        font-size: 14px;
-                        color: Theme.faint;
-                        vertical-alignment: center;
-                    }
-                    arg-input := TextInput {
-                        x: 32px;
-                        width: parent.width - 32px - 10px;
-                        height: parent.height;
-                        vertical-alignment: center;
-                        font-size: 14px;
-                        color: Theme.text;
-                        selection-background-color: Theme.accent.with-alpha(0.35);
-                        single-line: true;
+                    spacing: 8px;
+                    arg-1 := InputBox {
+                        visible: root.args.length > 0;
+                        input: root.args.length > 0 ? root.args[0] : { hint: "" };
+                        icon: root.arg-icon;
+                        has-icon: root.arg-has-icon;
                         text <=> root.arg-text;
+                    }
+                    arg-2 := InputBox {
+                        visible: root.args.length > 1;
+                        input: root.args.length > 1 ? root.args[1] : { hint: "" };
+                        width: root.args.length > 1 ? self.wanted-width : 0px;
+                        text <=> root.arg-text-2;
+                    }
+                    arg-3 := InputBox {
+                        visible: root.args.length > 2;
+                        input: root.args.length > 2 ? root.args[2] : { hint: "" };
+                        width: root.args.length > 2 ? self.wanted-width : 0px;
+                        text <=> root.arg-text-3;
                     }
                 }
 
                 // Texto de ayuda cuando la barra está vacía (oculto en la página de detalle).
-                if root.query == "" && root.arg-hint == "" && !root.detail-open: Text {
+                if root.query == "" && root.arg-hint == "" && !root.detail-open && !root.show-ext-form: Text {
                     x: root.pad + 2px + 24px + 12px;
                     vertical-alignment: center;
                     height: parent.height;
@@ -1658,6 +1791,7 @@ export component Launcher inherits Window {
             Rectangle {
                 height: root.collapsed ? 0px : 1px;
                 background: Theme.line;
+                if root.ext-on && root.ext-loading: LoadingLine { width: parent.width; }
             }
 
             // --- Panel "Ahora suena" de Spotify (estilo Raycast Detail + controles minimalistas Apple) ---
@@ -2652,23 +2786,38 @@ export component Launcher inherits Window {
                             self.content-y = 0px;
                         }
                     }
-                    visible: !root.emoji-mode && !parent.hidden-by-media && !root.detail-open && !root.show-wheel && !root.show-sheet && !root.show-page && !root.show-form;
-                    width: parent.width;
-                    height: parent.hidden-by-media ? 0px : parent.height;
+                    visible: root.list-on && !parent.hidden-by-media;
+                    x: 0px;
+                    // Sin título de sección arriba, un poco de aire.
+                    property <length> air: root.ext-on && root.results.length > 0 && root.results[0].header == "" ? 8px : 0px;
+                    y: self.air;
+                    width: root.show-split ? root.split-x : parent.width;
+                    height: parent.hidden-by-media ? 0px : parent.height - self.air;
                     for row[i] in root.results: Rectangle {
                     property <bool> is-selected: i + root.offset == root.selected;
                     property <length> head: row.header != "" ? root.header-h : 0px;
                     height: root.row-h + self.head;
 
                     // Título de sección, pequeño y gris (como en Raycast).
-                    if row.header != "": Text {
+                    if row.header != "": HorizontalLayout {
                         x: 16px;
                         y: 0;
+                        width: parent.width - 32px;
                         height: root.header-h;
-                        text: row.header;
-                        font-size: 11px;
-                        color: Theme.faint;
-                        vertical-alignment: center;
+                        spacing: 7px;
+                        alignment: start;
+                        Text {
+                            text: row.header;
+                            font-size: 11px;
+                            color: Theme.faint;
+                            vertical-alignment: center;
+                        }
+                        if row.header-note != "": Text {
+                            text: row.header-note;
+                            font-size: 11px;
+                            color: Theme.faint.with-alpha(0.65);
+                            vertical-alignment: center;
+                        }
                     }
 
                     Rectangle {
@@ -2840,6 +2989,16 @@ export component Launcher inherits Window {
                             font-size: 13px;
                             color: Theme.faint;
                             vertical-alignment: center;
+                        }
+                        for data in row.accessories: AccessoryView {
+                            data: data;
+                            hovered(x, y) => { root.show-tip(data.tooltip, x, y); }
+                            left => { root.tip-text = ""; }
+                            moved(x, y) => { root.hover-result(i + root.offset, x, y); }
+                            clicked => {
+                                root.selected = i + root.offset;
+                                root.activate(i + root.offset);
+                            }
                         }
                         if row.accessory != "": Text {
                             text: row.accessory;
@@ -3117,86 +3276,22 @@ export component Launcher inherits Window {
                 // y, si trae datos, una columna a la derecha.
                 page-text := Flickable {
                     property <length> side: root.page-facts.length > 0 ? page-side.width + 1px : 0px;
-                    visible: root.show-page;
-                    x: 0px;
-                    width: parent.width - self.side;
-                    height: parent.height;
+                    visible: root.show-page || (root.show-split && root.page-blocks.length > 0);
+                    x: root.show-split ? root.split-x + 1px : 0px;
+                    y: 0px;
+                    width: root.show-split ? parent.width - self.x : parent.width - self.side;
+                    height: root.show-split && split-facts.visible ? parent.height - split-facts.height - 1px : parent.height;
                     content-width: self.width;
                     content-height: page-column.preferred-height;
-                    page-column := VerticalLayout {
+                    page-column := PageBody {
                         width: page-text.width;
-                        padding-left: 24px;
-                        padding-right: 24px;
-                        padding-top: 16px;
-                        padding-bottom: 20px;
-                        spacing: 10px;
-                        for block in root.show-page ? root.page-blocks : []: VerticalLayout {
-                            if block.kind == "image": HorizontalLayout {
-                                alignment: center;
-                                padding-top: 6px;
-                                Rectangle {
-                                    width: block.width;
-                                    height: block.height;
-                                    border-radius: 10px;
-                                    background: block.has-image ? transparent : Theme.soft;
-                                    if block.has-image: Image {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        source: block.image;
-                                    }
-                                }
-                            }
-                            if block.kind == "rule": Rectangle {
-                                height: 1px;
-                                background: Theme.line;
-                            }
-                            if block.kind == "code": Rectangle {
-                                border-radius: 8px;
-                                background: Theme.soft;
-                                VerticalLayout {
-                                    padding: 10px;
-                                    Text {
-                                        text: block.text;
-                                        font-family: "Consolas";
-                                        font-size: 12.5px;
-                                        color: Theme.text;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                            }
-                            if block.kind == "bullet" || block.kind == "quote": HorizontalLayout {
-                                spacing: 9px;
-                                if block.kind == "bullet": Text {
-                                    text: "•";
-                                    font-size: 13.5px;
-                                    color: Theme.dim;
-                                }
-                                if block.kind == "quote": Rectangle {
-                                    width: 3px;
-                                    border-radius: 1.5px;
-                                    background: Theme.line;
-                                }
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: block.text;
-                                    font-size: 13.5px;
-                                    color: block.kind == "quote" ? Theme.dim : Theme.text;
-                                    wrap: word-wrap;
-                                }
-                            }
-                            if block.kind == "h1" || block.kind == "h2" || block.kind == "h3" || block.kind == "text": Text {
-                                text: block.text;
-                                font-size: block.kind == "h1" ? 21px : block.kind == "h2" ? 17px : block.kind == "h3" ? 14.5px : 13.5px;
-                                font-weight: block.kind == "text" ? 400 : 700;
-                                color: Theme.text;
-                                wrap: word-wrap;
-                            }
-                        }
+                        blocks: root.show-page || root.show-split ? root.page-blocks : [];
+                        open(url) => { root.open-url(url); }
                     }
                 }
-                if root.show-page: ThemedScrollbar {
-                    x: page-text.width - self.width;
-                    height: parent.height;
+                if page-text.visible: ThemedScrollbar {
+                    x: page-text.x + page-text.width - self.width;
+                    height: page-text.height;
                     content-height: page-text.content-height;
                     visible-height: page-text.height;
                     content-y <=> page-text.content-y;
@@ -3225,6 +3320,169 @@ export component Launcher inherits Window {
                             open(url) => { root.open-url(url); }
                         }
                     }
+                }
+                // Al lado de una lista: el texto arriba y los datos abajo, hasta
+                // la mitad del panel (o todo, si no hay texto).
+                if root.show-split: Rectangle {
+                    x: root.split-x;
+                    width: 1px;
+                    background: Theme.line;
+                }
+                split-facts := Flickable {
+                    visible: root.show-split && root.page-facts.length > 0;
+                    x: root.split-x + 1px;
+                    y: parent.height - self.height;
+                    width: parent.width - self.x;
+                    height: root.page-blocks.length == 0 ? parent.height
+                        : min(facts-column.preferred-height, parent.height * 0.52);
+                    content-width: self.width;
+                    content-height: facts-column.preferred-height;
+                    facts-column := VerticalLayout {
+                        width: split-facts.width;
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        padding-top: 13px;
+                        padding-bottom: 15px;
+                        spacing: 10px;
+                        for fact in root.show-split ? root.page-facts : []: PageFactView {
+                            fact: fact;
+                            wide: true;
+                            open(url) => { root.open-url(url); }
+                        }
+                    }
+                }
+                if split-facts.visible && root.page-blocks.length > 0: Rectangle {
+                    x: split-facts.x;
+                    y: split-facts.y - 1px;
+                    width: split-facts.width;
+                    height: 1px;
+                    background: Theme.line;
+                }
+                if split-facts.visible: ThemedScrollbar {
+                    x: split-facts.x + split-facts.width - self.width;
+                    y: split-facts.y;
+                    height: split-facts.height;
+                    content-height: split-facts.content-height;
+                    visible-height: split-facts.height;
+                    content-y <=> split-facts.content-y;
+                }
+                // Una extensión sin nada que mostrar.
+                if root.show-ext-empty: EmptyState {
+                    width: parent.width;
+                    height: parent.height;
+                    icon: root.empty-image;
+                    has-icon: root.empty-has-image;
+                    emoji: root.empty-emoji;
+                    title: root.empty-head;
+                    description: root.empty-note;
+                }
+                // La cuadrícula de una extensión.
+                ext-list := ListView {
+                    vertical-scrollbar-policy: always-off;
+                    visible: root.show-ext-grid;
+                    width: parent.width;
+                    height: parent.height;
+                    changed content-y => {
+                        if (self.content-y > 0px) {
+                            self.content-y = 0px;
+                        }
+                    }
+                    for row in root.show-ext-grid ? root.ext-rows : []: Rectangle {
+                        property <length> head: row.header != "" ? 32px : 0px;
+                        height: self.head + row.tile-height + row.label-height + 10px;
+                        if row.header != "": HorizontalLayout {
+                            x: 16px;
+                            y: 0px;
+                            height: 32px;
+                            alignment: start;
+                            spacing: 7px;
+                            Text {
+                                text: row.header;
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: Theme.faint;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: row.note;
+                                font-size: 12px;
+                                color: Theme.faint.with-alpha(0.65);
+                                vertical-alignment: center;
+                            }
+                        }
+                        for cell[k] in row.cells: ExtCellView {
+                            x: 16px + k * (row.cell-width + 10px);
+                            y: parent.head;
+                            width: row.cell-width;
+                            height: row.tile-height + row.label-height;
+                            tile-height: row.tile-height;
+                            cell: cell;
+                            selected: cell.index == root.selected;
+                            moved(x, y) => { root.hover-result(cell.index, x, y); }
+                            tip(text, x, y) => { root.show-tip(text, x, y); }
+                            clicked => {
+                                root.selected = cell.index;
+                                root.activate(cell.index);
+                            }
+                        }
+                    }
+                }
+                if root.show-ext-grid: ThemedScrollbar {
+                    x: parent.width - self.width;
+                    height: parent.height;
+                    content-height: ext-list.content-height;
+                    visible-height: ext-list.visible-height;
+                    content-y <=> ext-list.content-y;
+                }
+                // El formulario de una extensión.
+                ext-form := Flickable {
+                    visible: root.show-ext-form;
+                    width: parent.width;
+                    height: parent.height;
+                    content-width: self.width;
+                    content-height: ext-form-page.preferred-height;
+                    changed content-y => { root.close-calendar(); }
+                    // Un clic en lo vacío no saca el cursor de su campo.
+                    TouchArea {
+                        width: ext-form.width;
+                        height: max(ext-form.height, ext-form-page.preferred-height);
+                        clicked => { root.ext-refocus(); }
+                    }
+                    ext-form-page := VerticalLayout {
+                        y: 0px;
+                        width: ext-form.width;
+                        padding-left: 16px;
+                        padding-right: 14px;
+                        padding-top: 18px;
+                        padding-bottom: 22px;
+                        spacing: 13px;
+                        for field[k] in root.show-ext-form ? root.ext-fields : []: form-row := FormRow {
+                            field: field;
+                            wanted: k == root.ext-focus;
+                            tick: root.ext-focus-tick;
+                            open: k == root.ext-open;
+                            edited(text) => { root.ext-field-edited(k, text); }
+                            toggled => { root.ext-field-toggled(k); }
+                            pick(x, y, w) => { root.ext-field-pick(k, x, y, w); }
+                            clear => { root.ext-field-clear(k); }
+                            tip(text, x, y) => { root.show-tip(text, x, y); }
+                            focus-changed(on) => {
+                                root.ext-field-focus(k, on);
+                                // El campo con el cursor, siempre a la vista.
+                                if (on) {
+                                    ext-form.content-y = min(0px, max(-form-row.y + 14px, min(ext-form.content-y,
+                                        ext-form.height - form-row.y - form-row.height - 18px)));
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.show-ext-form: ThemedScrollbar {
+                    x: parent.width - self.width;
+                    height: parent.height;
+                    content-height: ext-form.content-height;
+                    visible-height: ext-form.height;
+                    content-y <=> ext-form.content-y;
                 }
                 // Formulario de traducción, como el de Raycast: el nombre de
                 // cada casilla a la izquierda y la casilla a la derecha.
@@ -3408,8 +3666,8 @@ export component Launcher inherits Window {
                     content-y <=> form.content-y;
                 }
                 // Barras de desplazamiento con los colores del tema.
-                if !root.emoji-mode && !root.detail-open && !root.show-wheel && !root.show-sheet && !root.show-page && !root.show-form: ThemedScrollbar {
-                    x: parent.width - self.width;
+                if root.list-on: ThemedScrollbar {
+                    x: list.width - self.width;
                     height: parent.height;
                     content-height: list.content-height;
                     visible-height: list.visible-height;
@@ -3444,7 +3702,9 @@ export component Launcher inherits Window {
                     kind: root.toast-kind;
                     morph: root.toast-morph;
                     limit: left-text.x + left-text.width;
+                    action: root.toast-action;
                     dismiss => { root.toast-dismiss(); }
+                    act => { root.toast-act(); }
                 }
                 HorizontalLayout {
                     padding-left: root.pad - 8px;
@@ -3549,6 +3809,18 @@ export component Launcher inherits Window {
                             font-size: 12px;
                             color: Theme.text;
                             vertical-alignment: center;
+                            // En las extensiones también se hace clic en ella.
+                            if root.ext-on: TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.activate(root.selected);
+                                    root.focus-back();
+                                }
+                            }
+                        }
+                        if root.show-ext-form: Keycap {
+                            y: (parent.height - self.height) / 2;
+                            text: "Ctrl";
                         }
                         Keycap {
                             y: (parent.height - self.height) / 2;
@@ -3630,6 +3902,90 @@ export component Launcher inherits Window {
             }
         }
 
+        // --- Lo que se lee al pasar el mouse por un dato ---
+        if root.tip-text != "" && !root.actions-open && !root.category-open && !root.menu-open: Rectangle {
+            width: min(300px, tip-label.preferred-width + 20px);
+            height: tip-label.preferred-height + 10px;
+            x: Math.clamp(root.tip-x - self.width / 2, 8px, parent.width - self.width - 8px);
+            y: root.tip-y - self.height - 6px;
+            border-radius: 7px;
+            border-width: 1px;
+            border-color: Theme.line;
+            background: Theme.background;
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-color: Theme.shadow-panel;
+            tip-label := Text {
+                x: 10px;
+                y: 5px;
+                width: parent.width - 20px;
+                text: root.tip-text;
+                font-size: 12px;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+        }
+
+        // --- Las opciones de una casilla que es un selector ---
+        if root.arg-options.length > 0 && root.arg-value(root.arg-focus) == "": Rectangle {
+            x: min(arg-box.x + (root.arg-focus == 0 ? arg-1.x : root.arg-focus == 1 ? arg-2.x : arg-3.x), parent.width - self.width - 14px);
+            y: 54px;
+            width: 212px;
+            height: min(root.arg-options.length, 8) * 32px + 12px;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.line;
+            background: Theme.card-tint;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.shadow-panel;
+            clip: true;
+            property <int> first: max(0, root.arg-option - 7);
+            TouchArea { }
+            for option[k] in root.arg-options: Rectangle {
+                x: 6px;
+                y: 6px + (k - parent.first) * 32px;
+                width: parent.width - 12px;
+                height: 32px;
+                border-radius: 6px;
+                background: k == root.arg-option ? Theme.tint.mix(Theme.background, 0.3) : transparent;
+                Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text: option;
+                    font-size: 13px;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => { if (self.has-hover) { root.arg-option = k; } }
+                    clicked => { root.choose-arg(option); }
+                }
+            }
+        }
+
+        // --- El calendario de un campo de fecha ---
+        if root.calendar-open && root.show-ext-form: TouchArea {
+            clicked => { root.close-calendar(); }
+        }
+        if root.calendar-open && root.show-ext-form: CalendarPanel {
+            x: root.calendar-x;
+            y: root.calendar-y + 4px + self.height <= parent.height - 8px ? root.calendar-y + 4px : max(8px, root.calendar-y - 36px - self.height);
+            title: root.calendar-title;
+            days: root.calendar-days;
+            week: root.calendar-week;
+            with-time: root.calendar-with-time;
+            time <=> root.calendar-time;
+            move(by) => { root.calendar-move(by); }
+            pick(day) => { root.calendar-pick(day); }
+            clear => { root.calendar-clear(); }
+            time-edited(text) => { root.calendar-time-edited(text); }
+            done => { root.close-calendar(); }
+        }
+
         // --- Panel de acciones (Ctrl+K), abajo a la derecha ---
         if root.actions-open || root.menu-open || root.category-open: TouchArea {
             // Clic fuera del panel, menú o selector de categoría: cerrarlo.
@@ -3646,13 +4002,17 @@ export component Launcher inherits Window {
         // --- Selector de categorías (arriba a la derecha, tamaño compacto estilo Raycast) ---
         category-panel := Rectangle {
             visible: root.picker && root.category-open;
-            x: parent.width - self.width - 14px;
-            y: 52px;
+            // Pegada a un campo, si no cabe abajo va encima.
+            x: root.picker-anchored ? root.picker-x : parent.width - self.width - 14px;
+            y: !root.picker-anchored ? 52px
+                : root.picker-y + 4px + self.height <= parent.height - 8px ? root.picker-y + 4px
+                : max(8px, root.picker-y - 36px - self.height);
             width: root.category-width;
+
             // En la Tienda hay dos separadores (16 px = 20 phx exactos a 125 %):
             // antes de "Vermar" (2) y antes de la primera categoría (4).
             property <bool> store-sep: root.store-mode && cat-filter.text == "" && root.emoji-categories.length > 4;
-            height: Math.min(292px, 38px + Math.max(1, root.emoji-categories.length) * 32px + 12px + (self.store-sep ? 32px : 0px));
+            height: Math.min(292px, 38px + Math.max(1, root.emoji-categories.length) * 32px + 12px + (self.store-sep ? 32px : 0px) + root.category-heads * 26px);
             border-radius: 10px;
             border-width: 1px;
             border-color: Theme.line;
@@ -3716,8 +4076,21 @@ export component Launcher inherits Window {
                         vertical-scrollbar-policy: always-off;
                         for cat[c] in root.emoji-categories: cat-row-item := Rectangle {
                             property <bool> sep: category-panel.store-sep && (cat.index == 2 || cat.index == 4) && c > 0;
-                            height: 32px + (self.sep ? 16px : 0px);
+                            property <length> top: (self.sep ? 16px : 0px) + (cat.section != "" ? 26px : 0px);
+                            height: 32px + self.top;
                             background: transparent;
+                            if cat.section != "": Text {
+                                x: 16px;
+                                y: 0px;
+                                width: parent.width - 32px;
+                                height: 26px;
+                                text: cat.section;
+                                font-size: 11px;
+                                font-weight: 500;
+                                color: Theme.faint;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
                             if cat-row-item.sep: Rectangle {
                                 x: 0;
                                 y: 8px;
@@ -3727,7 +4100,7 @@ export component Launcher inherits Window {
                             }
                             Rectangle {
                                 x: 6px;
-                                y: cat-row-item.sep ? 16px : 0px;
+                                y: cat-row-item.top;
                                 width: parent.width - 12px;
                                 height: 32px;
                                 border-radius: 6px;
@@ -3735,9 +4108,7 @@ export component Launcher inherits Window {
                                 TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => {
-                                        root.emoji-category = cat.index;
-                                        root.close-category-dropdown();
-                                        root.emoji-category-changed(cat.index);
+                                        root.choose-category(cat.index);
                                     }
                                     changed has-hover => {
                                         if (self.has-hover) {
@@ -3749,7 +4120,18 @@ export component Launcher inherits Window {
                                     padding-left: 10px;
                                     padding-right: 10px;
                                     spacing: 10px;
-                                    CategoryIcon {
+                                    if cat.has-image: Image {
+                                        y: (parent.height - self.height) / 2;
+                                        width: 16px;
+                                        height: 16px;
+                                        source: cat.image;
+                                    }
+                                    if cat.emoji != "": Text {
+                                        text: cat.emoji;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                    }
+                                    if cat.icon != "": CategoryIcon {
                                         y: (parent.height - self.height) / 2;
                                         size: 16px;
                                         icon: cat.icon;
@@ -3762,6 +4144,16 @@ export component Launcher inherits Window {
                                         vertical-alignment: center;
                                         horizontal-stretch: 1;
                                         overflow: elide;
+                                    }
+                                    if cat.checked: Path {
+                                        y: (parent.height - self.height) / 2;
+                                        width: 11px;
+                                        height: 8px;
+                                        viewbox-width: 11;
+                                        viewbox-height: 8;
+                                        commands: "M 1 4.2 L 4 7 L 10 1";
+                                        stroke: Theme.text;
+                                        stroke-width: 1.6px;
                                     }
                                 }
                             }
@@ -3859,6 +4251,15 @@ export component Launcher inherits Window {
                                 background: Theme.line.with-alpha(0.65);
                             }
                         }
+                        if action.section != "": Text {
+                            height: 24px;
+                            text: "   " + action.section;
+                            font-size: 11px;
+                            font-weight: 500;
+                            color: Theme.faint;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
                         Rectangle {
                             height: 30px;
                             border-radius: 7px;
@@ -3883,7 +4284,20 @@ export component Launcher inherits Window {
                                 padding-left: 10px;
                                 padding-right: 10px;
                                 spacing: 10px;
-                                ActionIcon {
+                                if action.has-image: Image {
+                                    y: (parent.height - self.height) / 2;
+                                    width: 16px;
+                                    height: 16px;
+                                    source: action.image;
+                                }
+                                if action.emoji != "": Text {
+                                    width: 16px;
+                                    text: action.emoji;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: center;
+                                }
+                                if !action.has-image && action.emoji == "": ActionIcon {
                                     y: (parent.height - self.height) / 2;
                                     name: action.icon;
                                     colorize: action.destructive ? Theme.danger
@@ -4134,9 +4548,14 @@ export component Launcher inherits Window {
                 spacing: 0px;
                 HorizontalLayout {
                     alignment: center;
-                    GlyphTile {
+                    if root.confirm-icon != "image": GlyphTile {
                         name: root.confirm-icon;
                         size: 30px;
+                    }
+                    if root.confirm-icon == "image": Image {
+                        width: 30px;
+                        height: 30px;
+                        source: root.confirm-image;
                     }
                 }
                 Rectangle { height: 12px; }
@@ -4163,10 +4582,11 @@ export component Launcher inherits Window {
                     Rectangle {
                         height: 40px;
                         border-radius: 7px;
-                        background: Theme.danger.with-alpha(yes-area.pressed ? 0.3
+                        property <color> tone: root.confirm-danger ? Theme.danger : Theme.accent;
+                        background: self.tone.with-alpha(yes-area.pressed ? 0.3
                             : root.confirm-focus == 0 || yes-area.has-hover ? 0.22 : 0.14);
                         border-width: root.confirm-focus == 0 ? 1px : 0px;
-                        border-color: Theme.danger.with-alpha(0.55);
+                        border-color: self.tone.with-alpha(0.55);
                         yes-area := TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
@@ -4182,7 +4602,7 @@ export component Launcher inherits Window {
                             text: root.confirm-button;
                             font-size: 14px;
                             font-weight: 500;
-                            color: Theme.danger;
+                            color: root.confirm-danger ? Theme.danger : Theme.text;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
@@ -4206,7 +4626,7 @@ export component Launcher inherits Window {
                             }
                         }
                         Text {
-                            text: I18n.en ? "Cancel" : "Cancelar";
+                            text: root.confirm-dismiss != "" ? root.confirm-dismiss : I18n.en ? "Cancel" : "Cancelar";
                             font-size: 14px;
                             color: Theme.text;
                             horizontal-alignment: center;

@@ -32,6 +32,11 @@ const secrets = JSON.parse(process.env.VERMAR_SECRETS || "{}");
 delete process.env.VERMAR_SECRETS;
 const login = JSON.parse(process.env.VERMAR_LOGIN || "{}");
 delete process.env.VERMAR_LOGIN;
+/** Con qué se abrió: los datos escritos al lado de la búsqueda, o lo que
+ * mandó otro comando (`{ arguments, context, type }`). */
+const launch = JSON.parse(process.env.VERMAR_LAUNCH || "{}");
+delete process.env.VERMAR_LAUNCH;
+const theme = process.env.VERMAR_THEME === "light" ? "light" : "dark";
 
 function fail(error) {
   send({ t: "error", message: String(error?.message || error), stack: error?.stack });
@@ -183,6 +188,21 @@ async function bundle() {
   return outfile;
 }
 
+/** Lo que manda Vermar, un mensaje por renglón. */
+function listen(handle) {
+  const input = readline.createInterface({ input: process.stdin });
+  input.on("line", (line) => {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    handle(message);
+  });
+  input.on("close", () => process.exit(0));
+}
+
 async function main() {
   oauth.setup({ slug, ...login });
   const api = require("./src/api");
@@ -191,6 +211,9 @@ async function main() {
       extensionName: manifest.name,
       commandName,
       commandMode: command.mode,
+      launchType: launch.type || "userInitiated",
+      appearance: theme,
+      theme,
       assetsPath: path.join(extDir, "assets"),
       supportPath: supportDir,
       ownerOrAuthorName: manifest.owner || manifest.author,
@@ -200,11 +223,17 @@ async function main() {
   const file = await bundle();
   const mod = require(file);
   const run = mod.default || mod;
-  // Vermar todavía no pregunta los argumentos: llegan vacíos, como cuando no se llenan.
+  // Los que no se llenan llegan vacíos.
   const args = Object.fromEntries((command.arguments || []).map((a) => [a.name, ""]));
-  const props = { arguments: args, launchType: "userInitiated", launchContext: undefined, fallbackText: undefined };
+  const props = {
+    arguments: { ...args, ...launch.arguments },
+    launchType: launch.type || "userInitiated",
+    launchContext: launch.context,
+    fallbackText: launch.fallbackText,
+  };
 
   if (command.mode !== "view") {
+    listen((message) => message.t === "reply" ? reply(message) : undefined);
     await run(props);
     send({ t: "done" });
     return setImmediate(() => process.exit(0));
@@ -244,15 +273,9 @@ async function main() {
   };
   // Con `throttle`, la extensión busca cuando se deja de escribir, no en cada letra.
   let typing;
-  const input = readline.createInterface({ input: process.stdin });
-  input.on("line", (line) => {
-    let message;
-    try {
-      message = JSON.parse(line);
-    } catch {
-      return;
-    }
+  listen((message) => {
     if (message.t === "reply") return reply(message);
+    if (message.t === "toastAction") return Promise.resolve(api.__toastAction()).catch(fail);
     if (message.t === "pop") return api.__navigation()?.pop();
     if (message.t !== "event") return;
     if (message.name === "onSearchTextChange") {
@@ -264,7 +287,6 @@ async function main() {
     }
     dispatch(message);
   });
-  input.on("close", () => process.exit(0));
 }
 
 main().catch((e) => {

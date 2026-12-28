@@ -20,7 +20,7 @@ use vermar_core::{
 };
 
 use history::{Data, Entry, History};
-pub use winclip::{Pasted, read_for_paste, set_text};
+pub use winclip::{Pasted, read_for_paste, set_file, set_text};
 
 /// El texto que hay ahora en el portapapeles (si hay texto).
 pub fn read_text() -> Option<String> {

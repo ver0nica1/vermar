@@ -1,4 +1,4 @@
-import { Theme } from "common.slint";
+import { Theme, Keycap } from "common.slint";
 
 // El aviso de la barra de abajo, como el de Raycast: mientras algo va en camino
 // gira un anillo; al terminar se vuelve un punto con resplandor y su color se
@@ -13,6 +13,9 @@ export component Toast inherits Rectangle {
     // Hasta dónde puede llegar el texto (después van las acciones).
     in property <length> limit;
     callback dismiss();
+    // El botón que trae el aviso, o vacío.
+    in property <string> action;
+    callback act();
 
     property <color> tone: root.kind == "success" ? Theme.notice-ok
         : root.kind == "warning" ? Theme.notice-warn
@@ -41,7 +44,7 @@ export component Toast inherits Rectangle {
     // Al quitarse, el texto se va de una y vuelve el nombre de la vista.
     if root.on: box := Rectangle {
         x: 0px;
-        width: min(root.limit, label.x + label.preferred-width + 10px);
+        width: min(root.limit - (root.action != "" ? button.width + 6px : 0px), label.x + label.preferred-width + 10px);
         property <bool> close: area.has-hover;
 
         if root.dot < 1 && !box.close: Image {
@@ -85,5 +88,37 @@ export component Toast inherits Rectangle {
             mouse-cursor: pointer;
             clicked => { root.dismiss(); }
         }
+    }
+    // «Deshacer Ctrl T»: al lado del texto.
+    button := Rectangle {
+        visible: root.on && root.action != "";
+        x: root.on ? min(root.limit - self.width, 35px + text-size.preferred-width + 16px) : 0px;
+        width: button-row.preferred-width;
+        height: 26px;
+        border-radius: 6px;
+        background: button-area.has-hover ? Theme.soft : transparent;
+        button-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.act(); }
+        }
+        button-row := HorizontalLayout {
+            padding-left: 7px;
+            padding-right: 6px;
+            spacing: 5px;
+            Text {
+                text: root.action;
+                font-size: 12px;
+                font-weight: 500;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+            Keycap { y: (parent.height - self.height) / 2; text: "Ctrl"; }
+            Keycap { y: (parent.height - self.height) / 2; text: "T"; }
+        }
+    }
+    text-size := Text {
+        visible: false;
+        text: root.text;
+        font-size: 12px;
     }
 }

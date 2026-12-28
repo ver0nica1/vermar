@@ -133,7 +133,7 @@ function serialize(node) {
   const props = {};
   const on = [];
   for (const [key, value] of Object.entries(node.props || {})) {
-    if (key === "children" || key === "key") continue;
+    if (key === "children" || key === "key" || key === "ref") continue;
     if (typeof value === "function") on.push(key);
     else if (value !== undefined && !React.isValidElement(value)) props[key] = plain(value);
   }

@@ -39,6 +39,7 @@ impl Session {
     pub fn start(
         ext: &Extension,
         command: &str,
+        launch: &Value,
         on_line: impl Fn(Value) + Send + 'static,
         on_exit: impl FnOnce(String) + Send + 'static,
     ) -> Result<Session, String> {
@@ -58,6 +59,8 @@ impl Session {
             Some(secrets) => cmd.env("VERMAR_SECRETS", secrets),
             None => cmd.env_remove("VERMAR_SECRETS"),
         };
+        cmd.env("VERMAR_LAUNCH", launch.to_string());
+        cmd.env("VERMAR_THEME", if crate::tree::is_light() { "light" } else { "dark" });
         cmd.env("VERMAR_LOGIN", crate::login::for_bridge(&ext.name, &ext.preferences));
         cmd.arg(bridge.join("host.js"))
             .arg("--ext")
@@ -127,6 +130,10 @@ impl Session {
         Ok(Session { child, stdin })
     }
 
+    pub fn is_running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     /// Le manda un mensaje al puente.
     pub fn send(&mut self, message: &Value) {
         let mut line = message.to_string();
@@ -140,5 +147,27 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// El API que usan las extensiones tiene que cargar: un error ahí las
+    /// tumba a todas.
+    #[test]
+    fn el_puente_carga() {
+        let Some(bridge) = bridge_dir().filter(|d| d.join("node_modules").is_dir()) else {
+            return;
+        };
+        let run = Command::new("node")
+            .args(["-e", "const a = require('./src/api'); if (!a.List || !a.Action.Push || !a.ActionPanel.Item) process.exit(3)"])
+            .current_dir(bridge)
+            .output();
+        // Sin Node no hay qué probar.
+        if let Ok(out) = run {
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
     }
 }
