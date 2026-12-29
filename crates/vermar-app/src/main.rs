@@ -5,6 +5,7 @@ mod actions;
 mod autostart;
 mod boottrace;
 mod builtin;
+mod closeup;
 mod config;
 mod emoji;
 mod engine;
@@ -758,7 +759,6 @@ fn apply_theme(app: &App, animate: bool) {
     app.ui.invoke_set_dark(def.dark);
     app.model.set_dark(def.dark);
     settings::set_dark(def.dark);
-    welcome::set_dark(def.dark);
     notes::set_dark(def.dark);
     let from = app.colors.get();
     let to = def.colors;

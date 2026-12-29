@@ -288,66 +288,6 @@ pub fn vermar_logo(logical: f32, scale: f32, small: bool) -> Image {
     })
 }
 
-/// Logo de Vermar a tamaño físico exacto con un haz de luz diagonal vítreo
-/// recorriéndolo de la esquina superior izquierda (`progress = 0.0`) a la
-/// esquina inferior derecha (`progress = 1.0`), recortado exactamente a su
-/// silueta squircle.
-pub fn vermar_logo_sheen(logical: f32, scale: f32, progress: f32) -> Image {
-    let base = vermar_logo(logical, scale, false);
-    if progress <= 0.0 || progress >= 1.0 {
-        return base;
-    }
-    let Some(buf) = base.to_rgba8_premultiplied() else {
-        return base;
-    };
-    let (w, h) = (buf.width(), buf.height());
-    if w < 2 || h < 2 {
-        return base;
-    }
-    let src = buf.as_bytes();
-    let mut out = vec![0u8; src.len()];
-    let inv_w = 1.0 / (w - 1) as f32;
-    let inv_h = 1.0 / (h - 1) as f32;
-    let center = -0.28 + 1.56 * progress;
-    let tint = [240.0f32, 247.0, 255.0];
-
-    for y in 0..h {
-        let ny = y as f32 * inv_h;
-        for x in 0..w {
-            let i = ((y * w + x) * 4) as usize;
-            let a_u8 = src[i + 3];
-            if a_u8 == 0 {
-                continue;
-            }
-            let d = (x as f32 * inv_w + ny) * 0.5;
-            let dist = d - center;
-            let s1 = dist / 0.135;
-            let s2 = dist / 0.044;
-            let s3 = (dist + 0.085) / 0.026;
-            let intensity =
-                ((-s1 * s1).exp() * 0.36 + (-s2 * s2).exp() * 0.46 + (-s3 * s3).exp() * 0.18)
-                    .clamp(0.0, 0.88);
-            if intensity < 0.004 {
-                out[i..i + 4].copy_from_slice(&src[i..i + 4]);
-                continue;
-            }
-            let a = a_u8 as f32 / 255.0;
-            for c in 0..3 {
-                // `src` está premultiplicado: recuperamos el canal recto, aplicamos
-                // el brillo vítreo y volvemos a premultiplicar.
-                let straight = (src[i + c] as f32 / a).min(255.0);
-                let lifted =
-                    straight + (tint[c] - straight) * intensity * 0.78 + tint[c] * intensity * 0.14;
-                out[i + c] = (lifted.clamp(0.0, 255.0) * a).round().clamp(0.0, 255.0) as u8;
-            }
-            out[i + 3] = a_u8;
-        }
-    }
-    Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-        &out, w, h,
-    ))
-}
-
 #[inline]
 fn sinc(x: f32) -> f32 {
     if x.abs() < 1e-6 {
@@ -817,16 +757,6 @@ mod tests {
 
         let img70 = vermar_logo(56.0, 1.25, false);
         assert_eq!((img70.size().width, img70.size().height), (70, 70));
-
-        // Destello diagonal: esquina transparente intacta y centro más luminoso en p=0.5.
-        let base84 = vermar_logo(84.0, 1.25, false);
-        let sheen84 = vermar_logo_sheen(84.0, 1.25, 0.5);
-        assert_eq!(base84.size(), sheen84.size());
-        let b = base84.to_rgba8_premultiplied().unwrap();
-        let s = sheen84.to_rgba8_premultiplied().unwrap();
-        assert_eq!(s.as_bytes()[3], 0);
-        let mid = ((52 * 105 + 52) * 4) as usize;
-        assert!(s.as_bytes()[mid] > b.as_bytes()[mid]);
     }
 
     #[test]

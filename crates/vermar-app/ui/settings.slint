@@ -556,7 +556,7 @@ component Toggle inherits Rectangle {
 
 // Los temas, un círculo con los colores de cada uno, como el color de
 // énfasis en los Ajustes de Apple. El elegido lleva un anillo.
-component ThemePicker inherits Rectangle {
+export component ThemePicker inherits Rectangle {
     in property <[ThemeTile]> themes;
     in property <int> current;
     callback picked(string);
@@ -912,8 +912,10 @@ component ResetIconButton inherits Rectangle {
 }
 
 // Selector en píldora (Claro | Oscuro, Pequeño | Mediano | Grande).
-component Segmented inherits Rectangle {
+export component Segmented inherits Rectangle {
     in property <[string]> options;
+    // El fondo de la opción elegida.
+    in property <color> pill: Theme.background;
     in property <int> current;
     in property <bool> enabled: true;
     callback changed(int);
@@ -936,7 +938,7 @@ component Segmented inherits Rectangle {
         width: root.pill-w;
         height: root.height - 6px;
         border-radius: 6px;
-        background: Theme.background;
+        background: root.pill;
         drop-shadow-blur: 3px;
         drop-shadow-offset-y: 1px;
         drop-shadow-color: Theme.shadow-subtle;
@@ -1033,7 +1035,7 @@ component SizePicker inherits Rectangle {
 }
 
 // Un botón de la ventana (como los de Windows): "min" o "close".
-component WindowButton inherits Rectangle {
+export component WindowButton inherits Rectangle {
     in property <string> kind;
     callback clicked();
     width: 46px;

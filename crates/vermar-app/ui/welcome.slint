@@ -1,56 +1,72 @@
 // Configuración inicial: la primera vez que abres Vermar (o desde el menú).
-// Cinco pasos: bienvenida y atajo, apariencia, herramientas, cuentas y listo.
-// Cuentas solo ofrece las de las herramientas que dejaste activadas (y se
-// salta si no queda ninguna). Todo se puede saltar y cambiar después en
+// Cinco pasos: bienvenida y atajo, apariencia, herramientas, Spotify y listo.
+// Después de la bienvenida, a la izquierda va lo que eliges y a la derecha
+// Vermar, que cambia al momento con cada elección. El paso de Spotify se
+// salta si esa herramienta quedó apagada. Todo se puede cambiar después en
 // Ajustes. Ver welcome.rs.
+//
+// La ventana lleva siempre los colores del logo (`Theme`, que welcome.rs llena
+// con ellos); los del tema elegido solo van en la vista de Vermar (`Preview`).
 
-import { I18n, Theme, Keycap, KeyText, GlyphTile } from "common.slint";
-import { ToolNav } from "settings.slint";
+import { I18n, Theme, Keycap, GlyphTile, ActionIcon, Pill } from "common.slint";
+import { Segmented, ThemePicker, ThemeTile, WindowButton } from "settings.slint";
 
-// Interruptor estilo Apple (el mismo aspecto que en Ajustes).
-component Switch inherits Rectangle {
-    in-out property <bool> checked;
-    callback toggled();
-    // Igual al de Raycast en Windows: 28 × 16, bolita de 10, sin sombra.
-    width: 28px;
-    height: 16px;
-    border-radius: 8px;
-    background: root.checked ? Theme.accent : Theme.text.with-alpha(0.2);
-    animate background { duration: 140ms; }
-    Rectangle {
-        x: root.checked ? parent.width - self.width - 3px : 3px;
-        y: (parent.height - self.height) / 2;
-        width: 10px;
-        height: 10px;
-        border-radius: 5px;
-        background: root.checked ? #fffffff2 : #ffffffe6;
-        animate x { duration: 140ms; easing: ease-out; }
-    }
-    TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            root.checked = !root.checked;
-            root.toggled();
-        }
-    }
+// Los colores del tema elegido, para la vista de Vermar. Los tonos que salen de
+// ellos son los mismos de `Theme` (ver common.slint).
+export global Preview {
+    in-out property <color> background: #1c1c1c;
+    in-out property <color> background-secondary: #161616;
+    in-out property <color> selection: #ffffff17;
+    in-out property <color> text: #f5f5f5;
+    in-out property <color> text-secondary: #ffffff73;
+    in-out property <color> tint: #ffffff;
+    in-out property <color> border: #ffffff1f;
+    out property <color> selected: selection;
+    out property <color> faint: text-secondary.with-alpha(1).mix(background, text-secondary.alpha / 255);
+    out property <color> dim: text.mix(faint, 0.5);
+    out property <color> line: border.with-alpha(1).mix(background, border.alpha / 255);
+    out property <color> card-tint: tint.mix(background, 0.12);
+    out property <color> card-tint-strong: text.mix(card-tint, 0.1);
 }
 
-// Botón estilo Apple con contraste adaptativo sobre el acento.
+// Una herramienta en la cuadrícula del paso 3.
+export struct WelcomeTool {
+    id: string,
+    name: string,
+    description: string,
+    glyph: string,
+    active: bool,
+}
+
+// Una fila de la vista de Vermar.
+struct DemoRow {
+    glyph: string,
+    title: string,
+    kind: string,
+}
+
+// Una búsqueda de ejemplo del último paso.
+struct Tip {
+    key: string,
+    text: string,
+    on: bool,
+}
+
+// Botón con el azul del logo.
 component WButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary;
-    in property <bool> enabled: true;
     callback clicked();
     height: 36px;
-    width: max(100px, label.preferred-width + 36px);
-    border-radius: 10px;
-    opacity: root.enabled ? 1 : 0.45;
+    min-width: label.preferred-width + 36px;
+    border-radius: 9px;
     background: root.primary
-        ? (area.pressed ? Theme.accent.darker(0.1) : area.has-hover ? Theme.accent.brighter(0.06) : Theme.accent)
-        : (area.pressed ? Theme.selected : area.has-hover ? Theme.text.with-alpha(0.09) : Theme.text.with-alpha(0.05));
-    border-width: root.primary ? 0px : 1px;
-    border-color: Theme.line.with-alpha(0.85);
-    animate background { duration: 100ms; }
+        ? (area.pressed ? Theme.accent.darker(0.12) : area.has-hover ? Theme.accent.brighter(0.12) : Theme.accent)
+        : (area.pressed ? Theme.text.with-alpha(0.14) : area.has-hover ? Theme.text.with-alpha(0.1) : Theme.text.with-alpha(0.06));
+    animate background { duration: 120ms; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
     label := Text {
         text: root.text;
         font-size: 13px;
@@ -61,323 +77,455 @@ component WButton inherits Rectangle {
     }
     area := TouchArea {
         mouse-cursor: pointer;
-        clicked => {
-            if (root.enabled) {
-                root.clicked();
-            }
-        }
+        clicked => { root.clicked(); }
     }
 }
 
-// Miniatura del launcher para las tarjetas de apariencia (estilo macOS).
-component MiniLauncher inherits Rectangle {
-    in property <color> bg;
-    in property <color> fg;
-    in property <color> border-col;
-    in property <color> row-hi;
-    background: root.bg;
-
-    // Barra superior de búsqueda.
-    Rectangle {
-        x: 10px;
-        y: 10px;
-        width: 12px;
-        height: 12px;
-        border-radius: 3.5px;
-        background: Theme.accent;
-    }
-    Rectangle {
-        x: 28px;
-        y: 13px;
-        width: max(0px, parent.width * 0.48);
-        height: 6px;
-        border-radius: 3px;
-        background: root.fg.with-alpha(0.75);
-    }
-    // Separador fino.
-    Rectangle {
-        x: 0px;
-        y: 30px;
-        width: parent.width;
-        height: 1px;
-        background: root.border-col;
-    }
-    // Fila seleccionada.
-    Rectangle {
-        x: 6px;
-        y: 36px;
-        width: max(0px, parent.width - 12px);
-        height: 20px;
-        border-radius: 5px;
-        background: root.row-hi;
-        Rectangle {
-            x: 6px;
-            y: 5px;
-            width: 10px;
-            height: 10px;
-            border-radius: 3px;
-            background: Theme.accent.with-alpha(0.85);
-        }
-        Rectangle {
-            x: 22px;
-            y: 7px;
-            width: max(0px, parent.width * 0.52);
-            height: 6px;
-            border-radius: 3px;
-            background: root.fg.with-alpha(0.78);
-        }
-    }
-    // Segunda fila.
-    Rectangle {
-        x: 12px;
-        y: 65px;
-        width: 10px;
-        height: 10px;
-        border-radius: 3px;
-        background: root.fg.with-alpha(0.22);
-    }
-    Rectangle {
-        x: 28px;
-        y: 67px;
-        width: max(0px, parent.width * 0.44);
-        height: 6px;
-        border-radius: 3px;
-        background: root.fg.with-alpha(0.32);
-    }
-}
-
-// Tarjeta de apariencia (siempre del mismo ancho y alto entre las tres opciones).
-component Choice inherits Rectangle {
-    in property <string> title;
-    in property <string> subtitle;
-    in property <bool> selected;
-    in property <bool> split-preview: false;
-    in property <color> preview-bg;
-    in property <color> preview-fg;
-    in property <color> preview-border;
-    in property <color> preview-row;
+// Volver al paso anterior.
+component BackButton inherits Rectangle {
     callback clicked();
-
-    horizontal-stretch: 1;
-    min-width: 0px;
-    preferred-width: 0px;
-    height: 184px;
-    border-radius: 14px;
-    background: root.selected ? Theme.accent.with-alpha(0.11)
-        : area.has-hover ? Theme.text.with-alpha(0.055) : Theme.text.with-alpha(0.035);
-    border-width: root.selected ? 2px : 1px;
-    border-color: root.selected ? Theme.accent
-        : area.has-hover ? Theme.dim.with-alpha(0.55) : Theme.line.with-alpha(0.8);
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    background: area.pressed ? Theme.text.with-alpha(0.14) : area.has-hover ? Theme.text.with-alpha(0.1) : Theme.text.with-alpha(0.06);
     animate background { duration: 120ms; }
-    animate border-color { duration: 120ms; }
-
-    VerticalLayout {
-        padding: 12px;
-        spacing: 11px;
-
-        // Vista previa estilo macOS (dividida claro/oscuro para "Como Windows").
-        Rectangle {
-            height: 88px;
-            border-radius: 9px;
-            clip: true;
-            border-width: 1px;
-            border-color: Theme.line.with-alpha(0.75);
-
-            if !root.split-preview: MiniLauncher {
-                width: parent.width;
-                height: parent.height;
-                bg: root.preview-bg;
-                fg: root.preview-fg;
-                border-col: root.preview-border;
-                row-hi: root.preview-row;
-            }
-
-            if root.split-preview: Rectangle {
-                width: parent.width;
-                height: parent.height;
-                // Mitad izquierda: modo claro.
-                Rectangle {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width / 2;
-                    height: parent.height;
-                    clip: true;
-                    MiniLauncher {
-                        width: parent.width * 2;
-                        height: parent.height;
-                        bg: #f5f5f7;
-                        fg: #1d1d1f;
-                        border-col: #00000018;
-                        row-hi: Theme.accent.with-alpha(0.16);
-                    }
-                }
-                // Mitad derecha: modo oscuro.
-                Rectangle {
-                    x: parent.width / 2;
-                    y: 0px;
-                    width: parent.width - self.x;
-                    height: parent.height;
-                    clip: true;
-                    MiniLauncher {
-                        x: -parent.width;
-                        width: parent.width * 2;
-                        height: parent.height;
-                        bg: #1c1c22;
-                        fg: #f5f5f7;
-                        border-col: #ffffff1c;
-                        row-hi: Theme.accent.with-alpha(0.22);
-                    }
-                }
-                // Línea central de separación.
-                Rectangle {
-                    x: parent.width / 2;
-                    y: 0px;
-                    width: 1px;
-                    height: parent.height;
-                    background: #80808040;
-                }
-            }
-        }
-
-        // Título y subtítulo centrados, con el mismo ritmo en las 3 tarjetas.
-        VerticalLayout {
-            spacing: 3px;
-            alignment: center;
-            HorizontalLayout {
-                alignment: center;
-                spacing: 6px;
-                if root.selected: Rectangle {
-                    y: (parent.height - self.height) / 2;
-                    width: 15px;
-                    height: 15px;
-                    border-radius: 7.5px;
-                    background: Theme.accent;
-                    Image {
-                        width: 9px;
-                        height: 9px;
-                        source: @image-url("icons/check.svg");
-                        colorize: Theme.on-accent;
-                    }
-                }
-                Text {
-                    text: root.title;
-                    font-size: 13.5px;
-                    font-weight: 600;
-                    color: Theme.text;
-                    vertical-alignment: center;
-                }
-            }
-            Text {
-                text: root.subtitle;
-                font-size: 11.5px;
-                color: Theme.faint;
-                horizontal-alignment: center;
-                wrap: word-wrap;
-            }
-        }
+    accessible-role: button;
+    accessible-label: I18n.en ? "Back" : "Atrás";
+    accessible-action-default => { root.clicked(); }
+    Image {
+        width: 16px;
+        height: 16px;
+        source: @image-url("icons/arrow-left.svg");
+        colorize: Theme.text;
     }
-
     area := TouchArea {
         mouse-cursor: pointer;
-        clicked => {
-            root.clicked();
-        }
+        clicked => { root.clicked(); }
     }
 }
 
-// Una cuenta para conectar (paso 4).
-component AccountRow inherits Rectangle {
-    in property <string> glyph;
-    in property <string> title;
-    in property <string> status;
-    in property <bool> done;
-    in property <string> action;
-    callback clicked();
-    height: 72px;
-    border-radius: 13px;
-    background: Theme.text.with-alpha(0.04);
-    border-width: 1px;
-    border-color: Theme.line.with-alpha(0.75);
-    HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        spacing: 14px;
-        GlyphTile {
-            y: (parent.height - self.height) / 2;
-            name: root.glyph;
-            size: 36px;
-        }
-        VerticalLayout {
-            alignment: center;
-            spacing: 3px;
-            horizontal-stretch: 1;
-            Text {
-                text: root.title;
-                font-size: 14px;
-                font-weight: 600;
-                color: Theme.text;
-            }
-            Text {
-                text: root.status;
-                font-size: 12px;
-                color: root.done ? #22c55e : Theme.faint;
-                overflow: elide;
-            }
-        }
-        WButton {
-            y: (parent.height - self.height) / 2;
-            text: root.action;
-            primary: !root.done;
-            clicked => {
-                root.clicked();
-            }
-        }
+// Un idioma, escrito en su propio idioma.
+component LanguageWord inherits Text {
+    in property <bool> on;
+    callback picked();
+    font-size: 12.5px;
+    font-weight: root.on ? 600 : 400;
+    color: root.on ? Theme.text : ta.has-hover ? Theme.text.with-alpha(0.8) : Theme.dim;
+    vertical-alignment: center;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
     }
 }
 
-// Un consejo del paso final: la tecla a la derecha de una columna fija y el texto.
-component TipRow inherits VerticalLayout {
-    in property <string> key;
+// Una fila del final: qué hacer y, a la derecha, lo que se escribe o se presiona.
+component TipRow inherits Rectangle {
     in property <string> text;
-    in property <bool> first: false;
-    if !root.first: Rectangle {
-        height: 1px;
-        background: Theme.line.with-alpha(0.55);
-    }
+    in property <string> typed;
+    in property <[string]> keys;
+    in property <bool> on;
+    out property <bool> hovered: ta.has-hover;
+    height: 44px;
+    border-radius: 10px;
+    background: root.on ? Theme.nav-selected : transparent;
+    animate background { duration: 220ms; }
     HorizontalLayout {
-        height: 40px;
-        padding-left: 16px;
-        padding-right: 16px;
-        spacing: 16px;
-        Rectangle {
-            width: 74px;
-            HorizontalLayout {
-                alignment: end;
-                Keycap {
-                    size: 19px;
-                    y: (parent.height - self.height) / 2;
-                    text: root.key;
-                }
-            }
-        }
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
         Text {
             text: root.text;
-            font-size: 13px;
+            font-size: 14px;
+            font-weight: 600;
             color: Theme.text;
             vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.typed != "": Text {
+            text: root.typed;
+            font-size: 13px;
+            color: Theme.dim;
+            vertical-alignment: center;
+        }
+        for key in root.keys: Keycap {
+            y: (parent.height - self.height) / 2;
+            size: 20px;
+            text: key;
+        }
+    }
+    ta := TouchArea { }
+}
+
+// Título y explicación de un paso.
+component StepHead inherits VerticalLayout {
+    in property <string> title;
+    in property <string> text;
+    spacing: 10px;
+    Text {
+        text: root.title;
+        font-size: 29px;
+        font-weight: 700;
+        letter-spacing: -0.7px;
+        color: Theme.text;
+        wrap: word-wrap;
+    }
+    Text {
+        text: root.text;
+        font-size: 13.5px;
+        color: Theme.dim;
+        wrap: word-wrap;
+    }
+}
+
+// Lo que va a la izquierda en un paso. Al cambiar de paso entra desde el lado
+// hacia el que se avanza.
+component StepBody inherits VerticalLayout {
+    in property <length> from;
+    property <float> shown: 0;
+    animate shown { duration: 320ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    init => { root.shown = 1; }
+    x: root.from * (1 - root.shown);
+    width: 268px;
+    alignment: start;
+    spacing: 24px;
+    opacity: root.shown;
+    @children
+}
+
+// Los temas de un modo, con el nombre del elegido (o del que se señala).
+component ThemeChoice inherits VerticalLayout {
+    in property <string> label;
+    in property <[ThemeTile]> themes;
+    in property <int> current;
+    callback picked(string);
+    property <int> shown: picker.hovered >= 0 ? picker.hovered : root.current;
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.label;
+            font-size: 13px;
+            font-weight: 500;
+            color: Theme.text;
+        }
+        Text {
+            text: root.shown >= 0 && root.shown < root.themes.length ? root.themes[root.shown].name : "";
+            font-size: 13px;
+            color: Theme.faint;
             horizontal-stretch: 1;
             overflow: elide;
         }
     }
+    HorizontalLayout {
+        alignment: start;
+        picker := ThemePicker {
+            themes: root.themes;
+            current: root.current;
+            picked(id) => { root.picked(id); }
+        }
+    }
+}
+
+// Una tecla de la vista de Vermar (como `Keycap`, con los colores del tema).
+component DemoKey inherits Rectangle {
+    in property <string> text;
+    height: 17px;
+    width: root.text == "↵" ? 17px : max(17px, label.preferred-width + 7px);
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Preview.text.with-alpha(0.22);
+    label := Text {
+        visible: root.text != "↵";
+        text: root.text;
+        font-size: 9px;
+        font-weight: 500;
+        color: Preview.dim;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if root.text == "↵": Image {
+        width: 11px;
+        height: 11px;
+        source: @image-url("icons/enter.svg");
+        colorize: Preview.dim;
+    }
+}
+
+// Vermar en pequeño, con los colores del tema elegido.
+component Demo inherits Rectangle {
+    in property <string> query;
+    in property <string> section;
+    in property <[DemoRow]> rows;
+    // La cuenta y su resultado (la tarjeta de la calculadora), o vacío.
+    in property <string> sum;
+    in property <string> result;
+    in property <string> primary: I18n.en ? "Open" : "Abrir";
+    in property <bool> actions-open;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Preview.text.with-alpha(0.16);
+    background: @linear-gradient(180deg, Preview.background 0%, Preview.background-secondary 100%);
+    clip: true;
+
+    VerticalLayout {
+        // La barra de búsqueda.
+        Rectangle {
+            height: 50px;
+            HorizontalLayout {
+                padding-left: 18px;
+                padding-right: 18px;
+                spacing: 1px;
+                // Se descubre de izquierda a derecha, como si se escribiera.
+                for typed-text in root.query == "" ? [] : [root.query]: Rectangle {
+                    property <float> typed: 0;
+                    animate typed { duration: 420ms; easing: ease-out; }
+                    init => { self.typed = 1; }
+                    width: typed-label.preferred-width * self.typed;
+                    clip: true;
+                    typed-label := Text {
+                        x: 0px;
+                        width: self.preferred-width;
+                        height: parent.height;
+                        text: typed-text;
+                        font-size: 16px;
+                        color: Preview.text;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 1.5px;
+                    height: 20px;
+                    background: Preview.text;
+                }
+                if root.query == "": Text {
+                    text: I18n.en ? "Search apps, commands, files…" : "Buscar apps, comandos, archivos…";
+                    font-size: 16px;
+                    color: Preview.faint;
+                    vertical-alignment: center;
+                }
+                Rectangle { }
+            }
+        }
+        Rectangle { height: 1px; background: Preview.line; }
+        Rectangle {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                padding: 8px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    Text {
+                        height: 26px;
+                        text: root.section;
+                        font-size: 11.5px;
+                        font-weight: 500;
+                        color: Preview.faint;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.sum != "": Rectangle {
+                    property <float> shown: 0;
+                    animate shown { delay: 240ms; duration: 260ms; easing: ease-out; }
+                    init => { self.shown = 1; }
+                    opacity: self.shown;
+                    height: 112px;
+                    border-radius: 10px;
+                    background: Preview.card-tint;
+                    for side[i] in [root.sum, root.result]: VerticalLayout {
+                        x: i * (parent.width / 2);
+                        width: parent.width / 2;
+                        padding-top: 26px;
+                        padding-bottom: 16px;
+                        spacing: 14px;
+                        Text {
+                            text: side;
+                            font-size: 23px;
+                            font-weight: 600;
+                            color: Preview.text;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            Pill {
+                                fill: Preview.card-tint-strong;
+                                label-color: Preview.text;
+                                text: i == 0 ? (I18n.en ? "Expression" : "Expresión") : (I18n.en ? "Result" : "Resultado");
+                            }
+                        }
+                    }
+                    Rectangle {
+                        width: 1px;
+                        height: parent.height;
+                        background: Preview.card-tint-strong;
+                    }
+                }
+                for row[i] in root.rows: Rectangle {
+                    property <float> shown: 0;
+                    animate shown { delay: i * 40ms; duration: 240ms; easing: ease-out; }
+                    init => { self.shown = 1; }
+                    opacity: self.shown;
+                    height: 38px;
+                    border-radius: 8px;
+                    background: i == 0 ? Preview.selected : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        GlyphTile {
+                            y: (parent.height - self.height) / 2;
+                            name: row.glyph;
+                            size: 22px;
+                        }
+                        Text {
+                            text: row.title;
+                            font-size: 13px;
+                            font-weight: 500;
+                            color: Preview.text;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: row.kind;
+                            font-size: 12px;
+                            color: Preview.faint;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Preview.line; }
+        // La barra de abajo.
+        HorizontalLayout {
+            height: 36px;
+            padding-left: 16px;
+            padding-right: 12px;
+            spacing: 6px;
+            Image {
+                y: (parent.height - self.height) / 2;
+                width: 14px;
+                height: 14px;
+                source: @image-url("icons/menu.svg");
+                colorize: Preview.dim;
+            }
+            Rectangle { }
+            Text {
+                text: root.primary;
+                font-size: 12px;
+                font-weight: 500;
+                color: Preview.text;
+                vertical-alignment: center;
+            }
+            DemoKey { y: (parent.height - self.height) / 2; text: "↵"; }
+            Rectangle { width: 4px; }
+            Text {
+                text: I18n.en ? "Actions" : "Acciones";
+                font-size: 12px;
+                font-weight: 500;
+                color: Preview.dim;
+                vertical-alignment: center;
+            }
+            DemoKey { y: (parent.height - self.height) / 2; text: "Ctrl"; }
+            DemoKey { y: (parent.height - self.height) / 2; text: "K"; }
+        }
+    }
+
+    // El panel de acciones (Ctrl+K).
+    if root.actions-open: Rectangle {
+        property <float> shown: 0;
+        animate shown { delay: 650ms; duration: 200ms; easing: ease-out; }
+        init => { self.shown = 1; }
+        opacity: self.shown;
+        x: parent.width - self.width - 10px;
+        y: parent.height - self.height - 44px;
+        width: 210px;
+        height: 114px;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Preview.line;
+        background: Preview.card-tint;
+        VerticalLayout {
+            padding: 6px;
+            for action[i] in [
+                { icon: "app", text: I18n.en ? "Open" : "Abrir" },
+                { icon: "folder", text: I18n.en ? "Show in Folder" : "Mostrar en la carpeta" },
+                { icon: "clipboard", text: I18n.en ? "Copy Path" : "Copiar ruta" },
+            ]: Rectangle {
+                height: 34px;
+                border-radius: 6px;
+                background: i == 0 ? Preview.tint.mix(Preview.background, 0.3) : transparent;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    spacing: 10px;
+                    ActionIcon {
+                        y: (parent.height - self.height) / 2;
+                        name: action.icon;
+                        colorize: Preview.text;
+                    }
+                    Text {
+                        text: action.text;
+                        font-size: 13px;
+                        color: Preview.text;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Una herramienta: su ícono y su nombre. Un clic la prende o la apaga; las
+// apagadas quedan atenuadas.
+component ToolCell inherits Rectangle {
+    in property <WelcomeTool> tool;
+    out property <bool> hovered: area.has-hover;
+    callback toggled();
+    border-radius: 10px;
+    background: area.pressed ? Theme.text.with-alpha(0.1) : area.has-hover ? Theme.text.with-alpha(0.06) : transparent;
+    animate background { duration: 120ms; }
+    accessible-role: checkbox;
+    accessible-label: root.tool.name;
+    accessible-checkable: true;
+    accessible-checked: root.tool.active;
+    accessible-action-default => { root.toggled(); }
+    GlyphTile {
+        y: 10px;
+        name: root.tool.glyph;
+        size: 42px;
+        opacity: root.tool.active ? 1 : 0.25;
+        animate opacity { duration: 160ms; }
+    }
+    Text {
+        x: 2px;
+        y: 60px;
+        width: parent.width - 4px;
+        text: root.tool.name;
+        font-size: 11.5px;
+        font-weight: 500;
+        color: root.tool.active ? Theme.text : Theme.faint;
+        horizontal-alignment: center;
+        overflow: elide;
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
 }
 
 export component WelcomeWindow inherits Window {
-    title: I18n.en ? "Welcome to Vermar" : "Bienvenida a Vermar";
-    preferred-width: 700px;
-    preferred-height: 550px;
-    min-width: 620px;
-    min-height: 510px;
-    background: Theme.background;
+    title: I18n.en ? "Vermar Welcome Setup" : "Configuración inicial de Vermar";
+    // Tamaño fijo, como Ajustes: el diseño está hecho para este tamaño.
+    preferred-width: 860px;
+    preferred-height: 540px;
+    min-width: 860px;
+    max-width: 860px;
+    min-height: 540px;
+    max-height: 540px;
+    background: Theme.window-solid;
     // Inter (la misma de Raycast), incrustada en ui/fonts.
     default-font-family: "Inter Variable";
     default-font-size: 14px;
@@ -386,438 +534,359 @@ export component WelcomeWindow inherits Window {
     in property <[string]> hotkey-keys;
     // 0 = seguir a Windows, 1 = claro, 2 = oscuro.
     in-out property <int> appearance: 0;
+    in property <[ThemeTile]> light-themes;
+    in property <int> light-theme;
+    in property <[ThemeTile]> dark-themes;
+    in property <int> dark-theme;
     in property <int> language; // 0 = system, 1 = es, 2 = en
-    in property <[ToolNav]> tools;
-    // ¿Está instalado Spotify? Si no, su cuenta no se ofrece y el paso de
-    // Cuentas se salta. Con el Traductor sale su consejo al final.
+    in property <[WelcomeTool]> tools;
+    in property <int> tools-on;
+    // Qué herramientas quedaron prendidas: sin Spotify, su paso se salta, y
+    // al final solo salen los ejemplos de las que tienes.
     in property <bool> spotify-on;
     in property <bool> translate-on;
+    in property <bool> calc-on;
     in property <string> spotify-status;
     in property <bool> spotify-done;
     in-out property <int> step: 0;
-    // Animación continua a 60 fps impulsada desde welcome.rs:
-    // logo-zoom (0 = pantalla completa → 1 = 84 px en su sitio), hero-logo (con destello diagonal),
-    // y revelado escalonado de título, subtítulo y atajo.
-    in-out property <float> logo-opacity: 0.0;
-    in-out property <float> logo-zoom: 0.0;
-    in-out property <bool> logo-settled: false;
-    in-out property <image> hero-logo: @image-url("icons/vermar-app-256.png");
-    in-out property <float> title-p: 0.0;
-    in-out property <float> sub-p: 0.0;
-    in-out property <float> keys-p: 0.0;
+    // La entrada, a 60 fps, la mueve welcome.rs: la V en primer plano (un cuadro
+    // del tamaño de la ventana, ver closeup.rs) y después el título y el botón.
+    in property <image> hero;
+    in property <float> hero-p: 0.0;
+    in property <float> title-p: 0.0;
+    in property <float> keys-p: 0.0;
+
+    // --- Botones de la ventana (la barra de Windows se quita: ver win::remove_title_bar) ---
+    callback window-drag();
+    callback window-minimize();
+    callback window-close();
 
     callback set-appearance(int);
+    callback pick-theme(string, bool);
+    // Al cambiar de paso, la vista vuelve al tema que se está usando.
+    callback show-active-theme();
     callback set-language(int);
     callback set-tool(string, bool);
     callback connect-spotify();
     callback finish();
 
-    property <bool> has-accounts: root.spotify-on;
     // Índice del último paso ("Todo listo").
     property <int> last-step: 4;
-    // Puntos de progreso: sin cuentas que conectar hay un paso menos.
-    property <int> steps: root.has-accounts ? 5 : 4;
-    property <int> dot: !root.has-accounts && root.step == root.last-step ? 3 : root.step;
-    // Posición vertical de reposo del bloque de bienvenida (idéntica durante y después del zoom).
-    property <length> hero-base-y: max(24px, ((root.height - 67px) - 266px) / 2);
+    // Puntos de progreso, sin contar la bienvenida ni el paso que se salta.
+    property <int> steps: root.spotify-on ? 4 : 3;
+    property <int> dot: !root.spotify-on && root.step == root.last-step ? 2 : root.step - 1;
+    // Hacia dónde se mueve el texto al cambiar de paso.
+    property <length> slide: 18px;
+    // La herramienta que se señala con el mouse, o -1.
+    property <int> tool-hover: -1;
+    // La fila del último paso que se ve (4 es abrir Vermar; las demás, `tips`),
+    // y si se eligió con el mouse.
+    property <int> tip: 0;
+    property <bool> tip-held: false;
+    // Tres ejemplos: el de Spotify (que ya se vio en su paso) solo sale si falta
+    // la Calculadora o el Traductor.
+    property <bool> spotify-tip: root.spotify-on && !(root.calc-on && root.translate-on);
+    property <[Tip]> tips: [
+        { key: "200 * 15%", text: I18n.en ? "Do the math" : "Haz una cuenta", on: root.calc-on },
+        { key: I18n.en ? "tr hello world" : "tr hola mundo", text: I18n.en ? "Translate" : "Traduce", on: root.translate-on },
+        { key: "sp", text: I18n.en ? "Control your music" : "Controla tu música", on: root.spotify-tip },
+        { key: "", text: I18n.en ? "See more actions" : "Mira más acciones", on: true },
+    ];
+    property <[DemoRow]> home-rows: [
+        { glyph: "clipboard", title: I18n.en ? "Clipboard History" : "Historial del portapapeles", kind: I18n.en ? "Command" : "Comando" },
+        { glyph: "emoji", title: I18n.en ? "Search Emoji" : "Buscar emoji", kind: I18n.en ? "Command" : "Comando" },
+        { glyph: "translate", title: I18n.en ? "Translate" : "Traducir", kind: I18n.en ? "Command" : "Comando" },
+        { glyph: "search", title: I18n.en ? "Search Files" : "Buscar archivos", kind: I18n.en ? "Command" : "Comando" },
+        { glyph: "note", title: I18n.en ? "Notes" : "Notas", kind: I18n.en ? "Command" : "Comando" },
+    ];
+    property <[DemoRow]> spotify-rows: [
+        { glyph: "music", title: I18n.en ? "Now Playing" : "Ahora suena", kind: "Spotify" },
+        { glyph: "sp-play", title: I18n.en ? "Play / Pause" : "Reproducir o pausar", kind: "Spotify" },
+        { glyph: "sp-next", title: I18n.en ? "Next Track" : "Siguiente canción", kind: "Spotify" },
+        { glyph: "sp-like", title: I18n.en ? "Like Current Track" : "Me gusta", kind: "Spotify" },
+        { glyph: "sp-library", title: I18n.en ? "Your Library" : "Tu biblioteca", kind: "Spotify" },
+    ];
 
-    VerticalLayout {
-        // --- Contenido del paso activo ---
+    property <[DemoRow]> file-rows: [
+        { glyph: "file", title: I18n.en ? "Final report.docx" : "Informe final.docx", kind: I18n.en ? "File" : "Archivo" },
+        { glyph: "file", title: I18n.en ? "Report draft.docx" : "Informe borrador.docx", kind: I18n.en ? "File" : "Archivo" },
+        { glyph: "folder", title: I18n.en ? "Reports" : "Informes", kind: I18n.en ? "Folder" : "Carpeta" },
+    ];
+
+    function first-example() -> int {
+        root.calc-on ? 0 : root.translate-on ? 1 : root.spotify-tip ? 2 : 3
+    }
+    function next-tip() {
+        root.tip = root.tip == 4 ? root.first-example()
+            : root.tip == 3 ? 4
+            : root.tip < 1 && root.translate-on ? 1
+            : root.tip < 2 && root.spotify-tip ? 2 : 3;
+    }
+    function next() {
+        root.tool-hover = -1;
+        root.show-active-theme();
+        if (root.step == root.last-step) {
+            root.finish();
+        } else {
+            root.slide = 18px;
+            // Sin Spotify no hay cuenta que conectar.
+            root.step = root.step == 2 && !root.spotify-on ? root.last-step : root.step + 1;
+            if (root.step == root.last-step) {
+                root.tip = 4;
+            }
+        }
+    }
+    function back() {
+        root.tool-hover = -1;
+        root.show-active-theme();
+        if (root.step > 0) {
+            root.slide = -18px;
+            root.step = root.step == root.last-step && !root.spotify-on ? 2 : root.step - 1;
+        }
+    }
+
+    // Los ejemplos del final pasan solos, hasta que señalas uno.
+    Timer {
+        interval: 3.5s;
+        running: root.step == root.last-step && !root.tip-held;
+        triggered => { root.next-tip(); }
+    }
+
+    forward-focus: keys;
+    // Con el teclado: Enter sigue; la flecha izquierda o borrar, atrás.
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return) {
+                root.next();
+                return accept;
+            }
+            if (event.text == Key.LeftArrow || event.text == Key.Backspace) {
+                root.back();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    // Arrastrar la ventana desde arriba, como con una barra de título.
+    TouchArea {
+        y: 0px;
+        height: 44px;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.window-drag();
+            }
+        }
+    }
+
+    // --- 1. Bienvenida ---
+    // La V, tan cerca que se sale de la ventana y señala el título. Al seguir,
+    // se va hacia arriba y le deja el lugar a Vermar.
+    Image {
+        property <float> here: root.step == 0 ? 1 : 0;
+        animate here { duration: root.step == 0 ? 340ms : 170ms; easing: ease-out; }
+        x: 0px;
+        y: -90px * (1 - self.here);
+        width: 860px;
+        height: 540px;
+        opacity: root.hero-p * self.here;
+        visible: self.opacity > 0;
+        source: root.hero;
+    }
+    if root.step == 0: Rectangle {
+        // Al volver desde el primer paso, el texto aparece con la V.
+        property <float> shown: 0;
+        animate shown { duration: 300ms; easing: ease-out; }
+        init => { self.shown = 1; }
+        opacity: self.shown;
+        Text {
+            x: 48px;
+            width: parent.width - 96px;
+            y: 362px + 14px * (1.0 - root.title-p);
+            opacity: root.title-p;
+            text: I18n.en ? "Welcome to Vermar" : "Te damos la bienvenida a Vermar";
+            font-size: 36px;
+            font-weight: 700;
+            letter-spacing: -1px;
+            color: Theme.text;
+            horizontal-alignment: center;
+        }
+        WButton {
+            x: (parent.width - self.width) / 2;
+            y: 432px + 12px * (1.0 - root.keys-p);
+            width: 200px;
+            height: 40px;
+            opacity: root.keys-p;
+            text: I18n.en ? "Get Started" : "Comenzar";
+            primary: true;
+            clicked => { root.next(); }
+        }
+        // Mientras no se elija, va marcado el idioma de Windows.
+        HorizontalLayout {
+            x: 0px;
+            width: parent.width;
+            y: 488px;
+            height: 28px;
+            opacity: root.keys-p;
+            alignment: center;
+            spacing: 20px;
+            LanguageWord {
+                text: "Español";
+                on: !I18n.en;
+                picked => { root.set-language(1); }
+            }
+            LanguageWord {
+                text: "English";
+                on: I18n.en;
+                picked => { root.set-language(2); }
+            }
+        }
+    }
+
+    // --- 2 a 5: a la izquierda lo que eliges, a la derecha Vermar ---
+    if root.step > 0: Rectangle {
+        // Aparece una sola vez, al salir de la bienvenida.
+        property <float> shown: 0;
+        animate shown { duration: 380ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+        init => { self.shown = 1; }
+
+        // Progreso.
+        HorizontalLayout {
+            x: 32px;
+            y: 34px;
+            height: 6px;
+            spacing: 6px;
+            alignment: start;
+            opacity: parent.shown;
+            for i in root.steps: Rectangle {
+                width: i == root.dot ? 22px : 6px;
+                border-radius: 3px;
+                background: i <= root.dot ? Theme.brand : Theme.text.with-alpha(0.16);
+                animate width, background { duration: 220ms; easing: ease-out; }
+            }
+        }
+
+        // El texto y las opciones del paso.
         Rectangle {
-            vertical-stretch: 1;
+            x: 32px;
+            y: 68px;
+            width: 268px;
+            height: parent.height - 68px - 84px;
+            opacity: parent.shown;
 
-            // 1. Bienvenida minimalista estilo Apple.
-            if root.step == 0: Rectangle {
-                // Logo ya asentado en 84 px con destello diagonal píxel a píxel.
-                if root.logo-settled: Image {
-                    width: 84px;
-                    height: 84px;
-                    x: (parent.width - self.width) / 2;
-                    y: root.hero-base-y;
-                    source: root.hero-logo;
+            // 2. Apariencia.
+            if root.step == 1: StepBody {
+                from: root.slide;
+                StepHead {
+                    title: I18n.en ? "Make it yours" : "Ponle tu color";
+                    text: root.appearance == 0
+                        ? (I18n.en ? "Vermar switches between light and dark along with Windows. Pick a theme for each." : "Vermar pasa de claro a oscuro junto con Windows. Elige un tema para cada uno.")
+                        : (I18n.en ? "Pick the theme you like best." : "Elige el tema que más te guste.");
                 }
-
-                // Título conciso.
-                Text {
-                    x: 48px;
-                    width: parent.width - 96px;
-                    y: root.hero-base-y + 104px + 14px * (1.0 - root.title-p);
-                    opacity: root.title-p;
-                    text: I18n.en ? "Welcome to Vermar" : "Bienvenido a Vermar";
-                    font-size: 30px;
-                    font-weight: 700;
-                    color: Theme.text;
-                    horizontal-alignment: center;
-                }
-
-                // Una sola línea limpia.
-                Text {
-                    x: 48px;
-                    width: parent.width - 96px;
-                    y: root.hero-base-y + 148px + 12px * (1.0 - root.sub-p);
-                    opacity: root.sub-p;
-                    text: I18n.en ? "Everything, one shortcut away." : "Todo a un atajo de distancia.";
-                    font-size: 15px;
-                    color: Theme.dim;
-                    horizontal-alignment: center;
-                }
-
-                // Atajo discreto dentro de un contenedor de altura fija (sin solapamientos).
-                Rectangle {
-                    x: 48px;
-                    width: parent.width - 96px;
-                    height: 70px;
-                    y: root.hero-base-y + 196px + 12px * (1.0 - root.keys-p);
-                    opacity: root.keys-p;
-                    VerticalLayout {
-                        spacing: 10px;
-                        alignment: start;
-                        HorizontalLayout {
-                            alignment: center;
-                            spacing: 7px;
-                            for key[idx] in root.hotkey-keys: HorizontalLayout {
-                                spacing: 7px;
-                                if idx > 0: Text {
-                                    text: "+";
-                                    font-size: 13px;
-                                    font-weight: 500;
-                                    color: Theme.faint;
-                                    vertical-alignment: center;
-                                }
-                                Rectangle {
-                                    height: 36px;
-                                    width: max(38px, key-label.preferred-width + 22px);
-                                    border-radius: 9px;
-                                    // Un velo suave del color del texto sobre el fondo: la tecla
-                                    // se distingue del fondo y la letra se lee en claro y en oscuro.
-                                    background: Theme.text.with-alpha(0.07);
-                                    border-width: 1px;
-                                    border-color: Theme.text.with-alpha(0.16);
-                                    drop-shadow-offset-y: 2px;
-                                    drop-shadow-blur: 4px;
-                                    drop-shadow-color: Theme.shadow-subtle;
-                                    key-label := KeyText {
-                                        width: parent.width;
-                                        height: parent.height;
-                                        text: key;
-                                        font-size: 14.5px;
-                                        font-weight: 600;
-                                        color: Theme.text;
-                                    }
-                                }
-                            }
-                        }
-                        Text {
-                            text: I18n.en ? "Open it anytime · Customizable in Settings" : "Ábrelo cuando quieras · Personalizable en Ajustes";
-                            font-size: 11.5px;
-                            color: Theme.faint;
-                            horizontal-alignment: center;
-                        }
+                Segmented {
+                    pill: Theme.brand.mix(Theme.background, 0.32);
+                    options: [I18n.en ? "Automatic" : "Automático", I18n.en ? "Light" : "Claro", I18n.en ? "Dark" : "Oscuro"];
+                    current: root.appearance;
+                    changed(i) => {
+                        root.appearance = i;
+                        root.set-appearance(i);
                     }
                 }
+                if root.appearance != 2: ThemeChoice {
+                    label: I18n.en ? "Light theme" : "Tema claro";
+                    themes: root.light-themes;
+                    current: root.light-theme;
+                    picked(id) => { root.pick-theme(id, false); }
+                }
+                if root.appearance != 1: ThemeChoice {
+                    label: I18n.en ? "Dark theme" : "Tema oscuro";
+                    themes: root.dark-themes;
+                    current: root.dark-theme;
+                    picked(id) => { root.pick-theme(id, true); }
+                }
+            }
 
-                // Selector discreto de idioma (Sistema · Español · English).
-                Rectangle {
-                    x: (parent.width - self.width) / 2;
-                    y: parent.height - self.height - 20px + 8px * (1.0 - root.keys-p);
-                    height: 30px;
-                    width: lang-row.preferred-width;
-                    border-radius: 15px;
-                    background: Theme.soft;
-                    border-width: 1px;
-                    border-color: Theme.line.with-alpha(0.75);
-                    opacity: root.keys-p;
-                    visible: root.keys-p > 0.01;
-                    lang-row := HorizontalLayout {
-                        padding: 3px;
-                        spacing: 2px;
-                        for opt[i] in [
-                            I18n.en ? "System" : "Sistema",
-                            "Español",
-                            "English",
-                        ]: Rectangle {
-                            property <bool> on: root.language == i;
-                            height: 24px;
-                            width: opt-lbl.preferred-width + 20px;
-                            border-radius: 12px;
-                            background: self.on ? Theme.accent
-                                : opt-area.has-hover ? Theme.text.with-alpha(0.08) : transparent;
-                            animate background { duration: 120ms; }
-                            opt-lbl := Text {
-                                text: opt;
-                                font-size: 11.5px;
-                                font-weight: parent.on ? 600 : 500;
-                                color: parent.on ? Theme.on-accent : (opt-area.has-hover ? Theme.text : Theme.dim);
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                            opt-area := TouchArea {
-                                mouse-cursor: pointer;
-                                enabled: root.keys-p > 0.5;
-                                clicked => {
-                                    root.set-language(i);
-                                }
-                            }
-                        }
+            // 3. Herramientas.
+            if root.step == 2: StepBody {
+                from: root.slide;
+                StepHead {
+                    title: I18n.en ? "Your tools" : "Tus herramientas";
+                    text: I18n.en ? "They're all ready. Click any you won't use to turn it off." : "Todo está listo para usar. Haz clic en las que no necesites para apagarlas.";
+                }
+                // Qué hace la que señalas; si no, cuántas van.
+                VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: root.tool-hover >= 0 ? root.tools[root.tool-hover].name
+                            : I18n.en ? root.tools-on + " of " + root.tools.length + " on"
+                            : root.tools-on + " de " + root.tools.length + " prendidas";
+                        font-size: 13.5px;
+                        font-weight: 600;
+                        color: Theme.text;
+                    }
+                    Text {
+                        text: root.tool-hover >= 0 ? root.tools[root.tool-hover].description
+                            : I18n.en ? "Point at one to see what it does." : "Señala una para ver qué hace.";
+                        font-size: 13px;
+                        color: Theme.dim;
+                        wrap: word-wrap;
+                    }
+                    if root.tool-hover >= 0 && !root.tools[root.tool-hover].active: Text {
+                        text: I18n.en ? "It's off. Click to turn it on." : "Está apagada. Haz clic para prenderla.";
+                        font-size: 13px;
+                        color: Theme.brand;
+                        wrap: word-wrap;
                     }
                 }
             }
 
-            // 2. Apariencia (tres tarjetas idénticas estilo macOS).
-            if root.step == 1: VerticalLayout {
-                padding-left: 44px;
-                padding-right: 44px;
-                padding-top: 28px;
-                padding-bottom: 24px;
-                spacing: 10px;
-                alignment: center;
-
-                Text {
-                    text: I18n.en ? "Choose your appearance" : "Elige tu apariencia";
-                    font-size: 26px;
-                    font-weight: 700;
-                    color: Theme.text;
-                    horizontal-alignment: center;
+            // 4. Spotify.
+            if root.step == 3: StepBody {
+                from: root.slide;
+                StepHead {
+                    title: I18n.en ? "Bring your music" : "Trae tu música";
+                    text: I18n.en ? "Connect Spotify to see what's playing and control it without leaving what you're doing." : "Conecta Spotify para ver qué suena y controlarlo sin dejar lo que haces.";
                 }
-                Text {
-                    text: I18n.en ? "More themes available in Settings." : "Más temas disponibles en Ajustes.";
-                    font-size: 14px;
-                    color: Theme.dim;
-                    horizontal-alignment: center;
-                }
-                Rectangle {
-                    height: 14px;
-                }
-                HorizontalLayout {
-                    spacing: 14px;
-                    Choice {
-                        title: I18n.en ? "Automatic" : "Automático";
-                        subtitle: I18n.en ? "Match Windows" : "Igual que Windows";
-                        selected: root.appearance == 0;
-                        split-preview: true;
-                        clicked => {
-                            root.appearance = 0;
-                            root.set-appearance(0);
-                        }
-                    }
-                    Choice {
-                        title: I18n.en ? "Light" : "Claro";
-                        subtitle: I18n.en ? "Always light" : "Siempre claro";
-                        selected: root.appearance == 1;
-                        preview-bg: #f5f5f7;
-                        preview-fg: #1d1d1f;
-                        preview-border: #00000018;
-                        preview-row: Theme.accent.with-alpha(0.16);
-                        clicked => {
-                            root.appearance = 1;
-                            root.set-appearance(1);
-                        }
-                    }
-                    Choice {
-                        title: I18n.en ? "Dark" : "Oscuro";
-                        subtitle: I18n.en ? "Always dark" : "Siempre oscuro";
-                        selected: root.appearance == 2;
-                        preview-bg: #1c1c22;
-                        preview-fg: #f5f5f7;
-                        preview-border: #ffffff1c;
-                        preview-row: Theme.accent.with-alpha(0.22);
-                        clicked => {
-                            root.appearance = 2;
-                            root.set-appearance(2);
-                        }
-                    }
-                }
-            }
-
-            // 3. Herramientas (lista agrupada estilo Ajustes de Apple).
-            if root.step == 2: VerticalLayout {
-                padding-left: 40px;
-                padding-right: 40px;
-                padding-top: 28px;
-                padding-bottom: 16px;
-                spacing: 8px;
-                Text {
-                    text: I18n.en ? "Tools" : "Herramientas";
-                    font-size: 25px;
-                    font-weight: 700;
-                    color: Theme.text;
-                    horizontal-alignment: center;
-                }
-                Text {
-                    text: I18n.en ? "Enable only the ones you want to use." : "Activa solo las que quieras usar.";
+                // Solo mientras se conecta y cuando ya quedó.
+                if root.spotify-status != "": Text {
+                    text: root.spotify-status;
                     font-size: 13.5px;
-                    color: Theme.dim;
-                    horizontal-alignment: center;
-                }
-                Rectangle {
-                    height: 6px;
-                }
-                Rectangle {
-                    vertical-stretch: 1;
-                    border-radius: 13px;
-                    background: Theme.text.with-alpha(0.035);
-                    border-width: 1px;
-                    border-color: Theme.line.with-alpha(0.75);
-                    clip: true;
-                    Flickable {
-                        width: parent.width;
-                        height: parent.height;
-                        content-width: parent.width;
-                        content-height: tool-grid.preferred-height;
-                        tool-grid := VerticalLayout {
-                            width: parent.width;
-                            for tool[idx] in root.tools: VerticalLayout {
-                                if idx > 0: HorizontalLayout {
-                                    padding-left: 50px;
-                                    Rectangle {
-                                        height: 1px;
-                                        background: Theme.line.with-alpha(0.55);
-                                    }
-                                }
-                                Rectangle {
-                                    height: 46px;
-                                    HorizontalLayout {
-                                        padding-left: 14px;
-                                        padding-right: 14px;
-                                        spacing: 12px;
-                                        GlyphTile {
-                                            y: (parent.height - self.height) / 2;
-                                            name: tool.glyph;
-                                            size: 24px;
-                                        }
-                                        Text {
-                                            text: tool.name;
-                                            font-size: 13.5px;
-                                            font-weight: 500;
-                                            color: Theme.text;
-                                            vertical-alignment: center;
-                                            horizontal-stretch: 1;
-                                        }
-                                        Switch {
-                                            y: (parent.height - self.height) / 2;
-                                            checked: tool.active;
-                                            toggled => {
-                                                root.set-tool(tool.id, self.checked);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 4. Cuentas.
-            if root.step == 3: VerticalLayout {
-                padding-left: 44px;
-                padding-right: 44px;
-                padding-top: 28px;
-                padding-bottom: 24px;
-                spacing: 10px;
-                alignment: center;
-                Text {
-                    text: I18n.en ? "Accounts" : "Cuentas";
-                    font-size: 26px;
-                    font-weight: 700;
-                    color: Theme.text;
-                    horizontal-alignment: center;
-                }
-                Text {
-                    text: I18n.en ? "Optional. You can connect them later." : "Opcional. Puedes conectarlas más tarde.";
-                    font-size: 14px;
-                    color: Theme.dim;
-                    horizontal-alignment: center;
-                }
-                Rectangle {
-                    height: 10px;
-                }
-                HorizontalLayout {
-                    alignment: center;
-                    VerticalLayout {
-                        width: min(parent.width, 520px);
-                        spacing: 10px;
-                        if root.spotify-on: AccountRow {
-                            glyph: "music";
-                            title: "Spotify";
-                            status: root.spotify-status;
-                            done: root.spotify-done;
-                            action: root.spotify-done ? (I18n.en ? "View" : "Ver") : (I18n.en ? "Connect" : "Conectar");
-                            clicked => {
-                                root.connect-spotify();
-                            }
-                        }
-                    }
+                    font-weight: 600;
+                    color: root.spotify-done ? Theme.notice-ok : Theme.brand;
+                    wrap: word-wrap;
                 }
             }
 
             // 5. Listo.
-            if root.step == 4: VerticalLayout {
-                padding-left: 44px;
-                padding-right: 44px;
-                padding-top: 24px;
-                padding-bottom: 20px;
-                spacing: 10px;
-                alignment: center;
-                HorizontalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 64px;
-                        height: 64px;
-                        border-radius: 32px;
-                        background: #22c55e.with-alpha(0.14);
-                        border-width: 1px;
-                        border-color: #22c55e.with-alpha(0.32);
-                        Image {
-                            width: 28px;
-                            height: 28px;
-                            source: @image-url("icons/check.svg");
-                            colorize: #22c55e;
+            if root.step == 4: StepBody {
+                from: root.slide;
+                StepHead {
+                    title: I18n.en ? "All set" : "Todo listo";
+                    text: I18n.en ? "Try this to get started." : "Prueba esto para empezar.";
+                }
+                VerticalLayout {
+                    TipRow {
+                        text: I18n.en ? "Open Vermar" : "Abre Vermar";
+                        keys: root.hotkey-keys;
+                        on: root.tip == 4;
+                        changed hovered => {
+                            root.tip-held = self.hovered;
+                            if (self.hovered) {
+                                root.tip = 4;
+                            }
                         }
                     }
-                }
-                Text {
-                    text: I18n.en ? "All set" : "Todo listo";
-                    font-size: 26px;
-                    font-weight: 700;
-                    color: Theme.text;
-                    horizontal-alignment: center;
-                }
-                Text {
-                    text: I18n.en ? "A few shortcuts to get started:" : "Algunos atajos para empezar:";
-                    font-size: 13.5px;
-                    color: Theme.dim;
-                    horizontal-alignment: center;
-                }
-                Rectangle {
-                    height: 4px;
-                }
-                HorizontalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: min(parent.width, 430px);
-                        border-radius: 13px;
-                        background: Theme.text.with-alpha(0.04);
-                        border-width: 1px;
-                        border-color: Theme.line.with-alpha(0.75);
-                        // Spotify y el Traductor solo si quedaron instalados.
-                        VerticalLayout {
-                            TipRow {
-                                key: "Ctrl K";
-                                text: I18n.en ? "More actions" : "Más acciones";
-                                first: true;
-                            }
-                            TipRow {
-                                key: "Ctrl ,";
-                                text: I18n.en ? "Settings" : "Ajustes";
-                            }
-                            if root.spotify-on: TipRow {
-                                key: "sp";
-                                text: I18n.en ? "Spotify controls" : "Control de Spotify";
-                            }
-                            if root.translate-on: TipRow {
-                                key: "tr";
-                                text: I18n.en ? "Quick translator" : "Traductor rápido";
+                    for t[i] in root.tips: TipRow {
+                        height: t.on ? 44px : 0px;
+                        visible: t.on;
+                        text: t.text;
+                        typed: t.key;
+                        keys: t.key == "" ? ["Ctrl", "K"] : [];
+                        on: i == root.tip;
+                        changed hovered => {
+                            root.tip-held = self.hovered;
+                            if (self.hovered) {
+                                root.tip = i;
                             }
                         }
                     }
@@ -825,57 +894,92 @@ export component WelcomeWindow inherits Window {
             }
         }
 
-        // --- Barra inferior: progreso y navegación ---
-        Rectangle {
-            height: 67px;
-            opacity: root.step == 0 ? root.keys-p : 1.0;
-            VerticalLayout {
-                Rectangle {
-                    height: 1px;
-                    background: Theme.line.with-alpha(0.7);
-                }
-                HorizontalLayout {
-                    height: 66px;
-                    padding-left: 28px;
-                    padding-right: 28px;
-                    spacing: 10px;
-                    HorizontalLayout {
-                        spacing: 7px;
-                        alignment: start;
-                        horizontal-stretch: 1;
-                        for i in root.steps: Rectangle {
-                            y: (parent.height - self.height) / 2;
-                            width: i == root.dot ? 22px : 7px;
-                            height: 7px;
-                            border-radius: 3.5px;
-                            background: i == root.dot ? Theme.accent : Theme.text.with-alpha(0.2);
-                            animate width { duration: 160ms; easing: ease-out; }
-                            animate background { duration: 160ms; }
-                        }
-                    }
-                    if root.step > 0 && root.step < root.last-step: WButton {
-                        y: (parent.height - self.height) / 2;
-                        text: I18n.en ? "Back" : "Atrás";
-                        clicked => {
-                            root.step -= 1;
-                        }
-                    }
-                    if root.step < root.last-step: WButton {
-                        y: (parent.height - self.height) / 2;
-                        text: root.step == 3 && !(root.spotify-on && root.spotify-done)
-                            ? (I18n.en ? "Skip" : "Omitir") : (I18n.en ? "Continue" : "Continuar");
-                        primary: true;
-                        clicked => {
-                            // Sin Spotify no hay cuentas que conectar.
-                            root.step = root.step == 2 && !root.has-accounts ? root.last-step : root.step + 1;
-                        }
-                    }
-                    if root.step == root.last-step: WButton {
-                        y: (parent.height - self.height) / 2;
-                        text: I18n.en ? "Get Started" : "Empezar";
-                        primary: true;
-                        clicked => {
-                            root.finish();
+        // Atrás y continuar.
+        HorizontalLayout {
+            x: 32px;
+            y: parent.height - 32px - 36px;
+            width: 268px;
+            height: 36px;
+            spacing: 8px;
+            opacity: parent.shown;
+            BackButton {
+                clicked => { root.back(); }
+            }
+            if root.step == 3 && !root.spotify-done: WButton {
+                text: I18n.en ? "Not Now" : "Ahora no";
+                clicked => { root.next(); }
+            }
+            if root.step == 3 && !root.spotify-done: WButton {
+                horizontal-stretch: 1;
+                text: I18n.en ? "Connect" : "Conectar";
+                primary: true;
+                clicked => { root.connect-spotify(); }
+            }
+            if root.step != 3 || root.spotify-done: WButton {
+                horizontal-stretch: 1;
+                text: root.step == root.last-step ? (I18n.en ? "Open Vermar" : "Abrir Vermar") : (I18n.en ? "Continue" : "Continuar");
+                primary: true;
+                clicked => { root.next(); }
+            }
+        }
+
+        // El escenario: sin panel, solo una luz detrás de Vermar, como la que
+        // tiene la V en el logo.
+        stage := Rectangle {
+            x: 316px + 28px * (1 - parent.shown);
+            width: parent.width - 316px;
+            opacity: parent.shown;
+            background: @radial-gradient(circle,
+                Theme.accent.with-alpha(0.62) 0%,
+                Theme.accent.with-alpha(0.4) 28%,
+                Theme.accent.with-alpha(0.12) 52%,
+                Theme.accent.with-alpha(0) 72%);
+
+            // La vista se queda en su sitio y cambia por dentro; en el paso de
+            // las herramientas les deja el lugar.
+            Demo {
+                opacity: root.step == 2 ? 0 : 1;
+                visible: self.opacity > 0;
+                animate opacity { duration: root.step == 2 ? 130ms : 260ms; easing: ease-out; }
+                width: 436px;
+                height: 330px;
+                // 0 a 3, el ejemplo de `tips`; 4, la pantalla de inicio.
+                property <int> show: root.step < 3 ? 4 : root.step == 3 ? 2 : root.tip;
+                query: self.show == 4 ? "" : self.show == 3 ? (I18n.en ? "f report" : "f informe") : root.tips[self.show].key;
+                section: self.show == 0 ? (I18n.en ? "Calculator" : "Calculadora")
+                    : self.show == 1 ? (I18n.en ? "Translate" : "Traducir")
+                    : self.show == 2 ? "Spotify"
+                    : self.show == 3 ? (I18n.en ? "Files" : "Archivos")
+                    : (I18n.en ? "Suggestions" : "Sugerencias");
+                sum: self.show == 0 ? "200 * 15%" : "";
+                result: "30";
+                rows: self.show == 0 ? [] : self.show == 1 ? [
+                    { glyph: "translate", title: I18n.en ? "Hola mundo" : "Hello world", kind: I18n.en ? "Translation" : "Traducción" },
+                ] : self.show == 2 ? root.spotify-rows : self.show == 3 ? root.file-rows : root.home-rows;
+                primary: self.show < 2 ? (I18n.en ? "Copy" : "Copiar") : (I18n.en ? "Open" : "Abrir");
+                actions-open: root.step == root.last-step && self.show == 3;
+            }
+
+            // Todas las herramientas a la vista, sin desplazarse.
+            if root.step == 2: Rectangle {
+                property <float> shown: 0;
+                animate shown { delay: 130ms; duration: 280ms; easing: ease-out; }
+                init => { self.shown = 1; }
+                opacity: self.shown;
+                width: 464px;
+                height: 456px;
+                for tool[i] in root.tools: ToolCell {
+                    x: 12px + Math.mod(i, 4) * 110px;
+                    y: 12px + floor(i / 4) * 87px;
+                    width: 110px;
+                    height: 84px;
+                    tool: tool;
+                    toggled => { root.set-tool(tool.id, !tool.active); }
+                    changed hovered => {
+                        if (self.hovered) {
+                            root.tool-hover = i;
+                        } else if (root.tool-hover == i) {
+                            root.tool-hover = -1;
                         }
                     }
                 }
@@ -883,17 +987,19 @@ export component WelcomeWindow inherits Window {
         }
     }
 
-    // Logo inicial entrando desde toda la ventana de Vermar hasta aterrizar en 84 px.
-    // Usa mipmaps dedicados (1024 → 512 → 256 → 1:1) para mantenerse siempre nítido sin estirarlo.
-    if root.step == 0 && !root.logo-settled: Image {
-        property <length> start-size: max(root.width, root.height) * 0.94;
-        width: start-size * (1.0 - root.logo-zoom) + 84px * root.logo-zoom;
-        height: self.width;
-        x: (root.width - self.width) / 2;
-        y: ((root.height - self.height) / 2) * (1.0 - root.logo-zoom) + root.hero-base-y * root.logo-zoom;
-        opacity: root.logo-opacity;
-        source: self.width > 320px ? @image-url("../assets/logo.png")
-            : self.width > 160px ? @image-url("icons/vermar-app-512.png")
-            : @image-url("icons/vermar-app-256.png");
+    // Los botones de la ventana.
+    HorizontalLayout {
+        x: parent.width - self.width;
+        y: 0px;
+        width: 92px;
+        height: 34px;
+        WindowButton {
+            kind: "min";
+            clicked => { root.window-minimize(); }
+        }
+        WindowButton {
+            kind: "close";
+            clicked => { root.window-close(); }
+        }
     }
 }

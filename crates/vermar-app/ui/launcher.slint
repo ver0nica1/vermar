@@ -11,14 +11,14 @@ import { RowAccessory, RowInput, PageBlock, PageTag, PageFact, ExtCell, ExtGridR
 export { RowAccessory, RowInput, PageBlock, PageTag, PageFact, ExtCell, ExtGridRow, FormChip, FormField, CalendarDay }
 import { Toast } from "toast.slint";
 import { Settings, Picker } from "settings.slint";
-import { WelcomeWindow } from "welcome.slint";
+import { WelcomeWindow, WelcomeTool, Preview } from "welcome.slint";
 import { NotesWindow, NoteBlock, NoteRow, NoteAction } from "notes.slint";
 import { TrayMenuWindow, TrayRow } from "traymenu.slint";
 
 // Las ventanas de ajustes y de notas se compilan junto con el launcher, pero
 // se crean solo cuando se abren (ver settings.rs y notes.rs). `Theme` se exporta para que Rust ponga
 // los colores del tema en las dos ventanas.
-export { Settings, Picker, WelcomeWindow, I18n, Theme, NotesWindow, NoteBlock, NoteRow, NoteAction, TrayMenuWindow, TrayRow }
+export { Settings, Picker, WelcomeWindow, WelcomeTool, Preview, I18n, Theme, NotesWindow, NoteBlock, NoteRow, NoteAction, TrayMenuWindow, TrayRow }
 
 // Un renglón de la lista. Rust lo arma cuando Slint lo pide (solo los visibles).
 export struct ResultRow {

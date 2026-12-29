@@ -1,9 +1,12 @@
 //! Configuración inicial (bienvenida): la primera vez que abres Vermar, o
 //! desde el menú de Vermar → "Configuración inicial".
 //!
-//! Cinco pasos: el atajo, la apariencia, qué herramientas quieres, tu
-//! cuenta de Spotify (opcional) y unos consejos para empezar. Todo se
-//! aplica al momento y se puede cambiar después en Ajustes.
+//! Cinco pasos: el saludo y el idioma, la apariencia con sus temas, qué herramientas
+//! quieres, tu cuenta de Spotify (opcional) y el atajo con unos ejemplos.
+//! Todo se aplica al momento y se puede cambiar después en Ajustes.
+//!
+//! La ventana lleva siempre los colores del logo ([`logo_colors`]). Los del
+//! tema elegido solo se ven en la vista de Vermar, a la derecha.
 //!
 //! Como Ajustes, la ventana se crea al abrirla y se destruye al cerrarla.
 
@@ -11,20 +14,55 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use vermar_core::{i18n, t};
 
+use crate::closeup::Closeup;
 use crate::config::{self, Theme};
-use crate::{APP, ToolNav, WelcomeWindow, live, settings, theme, tools, win};
+use crate::{APP, Preview, WelcomeTool, WelcomeWindow, live, settings, theme, tools, win};
+
+/// Tamaño de la ventana (fijo: el de welcome.slint).
+const WIDTH: f32 = 860.0;
+const HEIGHT: f32 = 540.0;
 
 thread_local! {
     static WINDOW: RefCell<Option<WelcomeWindow>> = const { RefCell::new(None) };
     /// Actualiza el estado de las cuentas (se conectan desde Ajustes).
     static TICK: slint::Timer = slint::Timer::default();
-    /// Anima la entrada escalonada estilo Apple en el paso 1 (logo → título → subtítulo → atajo).
+    /// Anima la entrada escalonada estilo Apple en el paso 1 (la V → título → botón).
     static INTRO: slint::Timer = slint::Timer::default();
     /// Última escala DPI aplicada al logo e ícono de la ventana de bienvenida.
     static LAST_LOGO_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Los colores del logo (tomados de `assets/logo.png`): el azul noche del
+/// fondo, el azul vivo de la base de la V y el celeste de sus puntas.
+fn logo_colors() -> theme::Colors {
+    let color = |hex: &str| theme::parse_color(hex).expect("color válido");
+    theme::Colors {
+        background: color("#101a3c"),
+        background_secondary: color("#0b1130"),
+        selection: color("#e6f3ff1f"),
+        text: color("#e6f3ff"),
+        text_secondary: color("#a9c8ea99"),
+        accent: color("#2a63dd"),
+        tint: color("#5fb0f5"),
+        border: color("#8fc1e72e"),
+        shadow: color("#00000040"),
+        danger: color("#ff6363"),
+    }
+}
+
+/// Pone los colores de un tema en la vista de Vermar.
+fn set_preview(window: &WelcomeWindow, colors: theme::Colors) {
+    let preview = window.global::<Preview>();
+    preview.set_background(theme::slint_color(colors.background));
+    preview.set_background_secondary(theme::slint_color(colors.background_secondary));
+    preview.set_selection(theme::slint_color(colors.selection));
+    preview.set_text(theme::slint_color(colors.text));
+    preview.set_text_secondary(theme::slint_color(colors.text_secondary));
+    preview.set_tint(theme::slint_color(colors.tint));
+    preview.set_border(theme::slint_color(colors.border));
 }
 
 /// Si existe, ya se vio la bienvenida (`%APPDATA%\vermar\bienvenida-vista`).
@@ -63,10 +101,10 @@ pub fn open() {
     let Some(app) = APP.with(|a| a.borrow().clone()) else {
         return;
     };
-    theme::set_colors!(window, app.colors.get());
-    let (x, y, init_scale) = win::placement_near_cursor(700.0, 550.0);
+    theme::set_colors!(window, logo_colors());
+    set_preview(&window, app.colors.get());
+    let (x, y, init_scale) = win::placement_near_cursor(WIDTH, HEIGHT);
     theme::set_logos!(window, init_scale);
-    window.set_hero_logo(crate::imgscale::vermar_logo(84.0, init_scale, false));
     LAST_LOGO_SCALE.with(|s| s.set(init_scale));
     window.set_appearance(match app.config.borrow().theme {
         Theme::System => 0,
@@ -88,8 +126,11 @@ pub fn open() {
                     if (LAST_LOGO_SCALE.with(|s| s.get()) - scale).abs() > 0.01 {
                         LAST_LOGO_SCALE.with(|s| s.set(scale));
                         theme::set_logos!(window, scale);
-                        if window.get_logo_settled() {
-                            window.set_hero_logo(crate::imgscale::vermar_logo(84.0, scale, false));
+                        // Durante la entrada, cada cuadro ya sale a la escala nueva.
+                        if !INTRO.with(|t| t.running()) {
+                            if let Some(v) = Closeup::load() {
+                                window.set_hero(v.frame(scale, 1.0, None));
+                            }
                         }
                         win::set_window_icon(h);
                     }
@@ -101,21 +142,27 @@ pub fn open() {
     finish_when_ready(0);
 }
 
-/// Barra de título del color del tema, ícono multi-resolución y foco, en cuanto Windows creó la ventana.
+/// Sin la barra de título de Windows (la ventana dibuja sus botones), con el
+/// ícono multi-resolución y el foco, en cuanto Windows creó la ventana.
 fn finish_when_ready(attempt: u32) {
     let hwnd = WINDOW.with(|w| w.borrow().as_ref().and_then(|s| win::hwnd_of(s.window())));
     match hwnd {
         Some(h) => {
-            if let Some(app) = APP.with(|a| a.borrow().clone()) {
-                win::set_dark_title_bar(h, theme::active(&app.config.borrow()).dark);
-                let colors = app.colors.get();
-                win::set_title_bar_colors(h, colors.background, colors.text);
-            }
+            let colors = logo_colors();
+            win::set_dark_title_bar(h, true);
+            win::set_title_bar_colors(h, colors.background, colors.text);
             win::set_window_icon(h);
+            win::remove_title_bar(h);
+            if let Some((x, y, w, _)) = win::outer_rect(h) {
+                // winit le sumó el alto de una barra que ya no tiene. A los
+                // lados y abajo queda el borde invisible de Windows.
+                let scale = win::monitor_scale(h);
+                let border = ((w as f32 - WIDTH * scale) / 2.0).max(0.0);
+                win::set_rect(h, x, y, w, (HEIGHT * scale + border).round() as i32);
+            }
             if let Some(window) = WINDOW.with(|w| w.borrow().as_ref().map(|s| s.clone_strong())) {
                 let scale = win::monitor_scale(h);
                 theme::set_logos!(window, scale);
-                window.set_hero_logo(crate::imgscale::vermar_logo(84.0, scale, false));
                 LAST_LOGO_SCALE.with(|s| s.set(scale));
             }
             win::center_visible(h);
@@ -151,48 +198,37 @@ fn ease_in_out_sine(u: f32) -> f32 {
 }
 
 /// Coreografía continua a 60 fps estilo Apple:
-/// 1. 0..1150 ms: el logo entra ocupando toda la ventana y se encoge suavemente hasta su sitio exacto (84 px);
-/// 2. 1150..1950 ms: al llegar, cruza un destello de luz diagonal de la esquina superior izquierda a la inferior derecha;
-/// 3. 1680..2420 ms: surgen suavemente el título, la línea corta, el atajo y la barra inferior.
+/// 1. 0..1300 ms: la cámara empieza dentro del vidrio y se aleja hasta que se lee la V;
+/// 2. 1150..2050 ms: al llegar, la cruza un destello diagonal;
+/// 3. 1550..2250 ms: surgen el título y, después, el botón y el idioma.
 fn play_intro() {
+    let Some(v) = Closeup::load() else {
+        return;
+    };
     let start = std::time::Instant::now();
+    // Al terminar se suelta la imagen grande: solo hace falta para animar.
+    let mut closeup = Some(v);
     INTRO.with(|t| {
         t.start(
             slint::TimerMode::Repeated,
             Duration::from_millis(16),
             move || {
                 let ms = start.elapsed().as_secs_f32() * 1000.0;
-                let opacity = ease_out_cubic(ms / 260.0);
-                let zoom = apple_zoom_ease(ms / 1150.0);
-                let settled = ms >= 1150.0;
-                let sheen_u = ((ms - 1150.0) / 800.0).clamp(0.0, 1.0);
-                let title_p = ease_out_cubic((ms - 1680.0) / 420.0);
-                let sub_p = ease_out_cubic((ms - 1850.0) / 400.0);
-                let keys_p = ease_out_cubic((ms - 2020.0) / 400.0);
-
+                let sheen = (ms - 1150.0) / 900.0;
+                let done = ms >= 2300.0;
                 WINDOW.with(|w| {
-                    let Some(window) = &*w.borrow() else {
+                    let (Some(window), Some(v)) = (&*w.borrow(), &closeup) else {
                         return;
                     };
-                    window.set_logo_opacity(opacity);
-                    window.set_logo_zoom(zoom);
-                    window.set_logo_settled(settled);
-                    if settled {
-                        let scale = LAST_LOGO_SCALE.with(|s| s.get()).max(1.0);
-                        if sheen_u < 1.0 {
-                            let p = ease_in_out_sine(sheen_u);
-                            window
-                                .set_hero_logo(crate::imgscale::vermar_logo_sheen(84.0, scale, p));
-                        } else {
-                            window.set_hero_logo(crate::imgscale::vermar_logo(84.0, scale, false));
-                        }
-                    }
-                    window.set_title_p(title_p);
-                    window.set_sub_p(sub_p);
-                    window.set_keys_p(keys_p);
+                    let scale = LAST_LOGO_SCALE.with(|s| s.get()).max(1.0);
+                    let sheen = (sheen > 0.0 && sheen < 1.0).then(|| ease_in_out_sine(sheen));
+                    window.set_hero(v.frame(scale, apple_zoom_ease(ms / 1300.0), sheen));
+                    window.set_hero_p(ease_out_cubic(ms / 420.0));
+                    window.set_title_p(ease_out_cubic((ms - 1550.0) / 450.0));
+                    window.set_keys_p(ease_out_cubic((ms - 1800.0) / 450.0));
                 });
-
-                if ms >= 2450.0 {
+                if done {
+                    closeup = None;
                     INTRO.with(|t| t.stop());
                 }
             },
@@ -210,26 +246,11 @@ pub fn set_lang() {
     });
 }
 
-/// Modo claro/oscuro de la barra de título en la ventana (si está abierta).
-pub fn set_dark(dark: bool) {
-    WINDOW.with(|w| {
-        if let Some(window) = &*w.borrow()
-            && let Some(h) = win::hwnd_of(window.window())
-        {
-            win::set_dark_title_bar(h, dark);
-        }
-    });
-}
-
-/// Colores del tema en la ventana (si está abierta).
+/// Colores del tema en la vista de Vermar (si la ventana está abierta).
 pub fn set_colors(colors: theme::Colors) {
     WINDOW.with(|w| {
         if let Some(window) = &*w.borrow() {
-            theme::set_colors!(window, colors);
-            // La barra de título también, con el fondo y el texto del tema.
-            if let Some(h) = win::hwnd_of(window.window()) {
-                win::set_title_bar_colors(h, colors.background, colors.text);
-            }
+            set_preview(window, colors);
         }
     });
 }
@@ -243,7 +264,27 @@ fn close() {
     }
 }
 
-/// Lo que cambia mientras está abierta: el atajo, las herramientas y las cuentas.
+/// Pone `items` en la lista que ya se ve, cambiando solo las filas distintas.
+/// `refresh` corre cada segundo: con una lista nueva cada vez, la ventana
+/// volvería a crear las filas y se perdería la que señalas con el mouse.
+fn sync<T: Clone + PartialEq + 'static>(
+    current: ModelRc<T>,
+    items: Vec<T>,
+    replace: impl FnOnce(ModelRc<T>),
+) {
+    if current.row_count() != items.len() {
+        replace(ModelRc::new(VecModel::from(items)));
+        return;
+    }
+    for (i, item) in items.into_iter().enumerate() {
+        if current.row_data(i).as_ref() != Some(&item) {
+            current.set_row_data(i, item);
+        }
+    }
+}
+
+/// Lo que cambia mientras está abierta: el atajo, los temas, las herramientas
+/// y la cuenta de Spotify.
 fn refresh(window: &WelcomeWindow) {
     let Some(app) = APP.with(|a| a.borrow().clone()) else {
         return;
@@ -254,7 +295,7 @@ fn refresh(window: &WelcomeWindow) {
         .filter(|k| !k.is_empty())
         .map(Into::into)
         .collect();
-    window.set_hotkey_keys(ModelRc::new(VecModel::from(keys)));
+    sync(window.get_hotkey_keys(), keys, |m| window.set_hotkey_keys(m));
 
     let cfg = app.config.borrow().clone();
     window.set_language(match cfg.language {
@@ -262,20 +303,14 @@ fn refresh(window: &WelcomeWindow) {
         config::Language::Es => 1,
         config::Language::En => 2,
     });
-    // Las que vienen con Vermar (Aplicaciones) no se pueden apagar.
-    let list: Vec<ToolNav> = tools::TOOLS
-        .iter()
-        .filter(|t| !t.core)
-        .map(|t| ToolNav {
-            id: t.id.into(),
-            name: t.title().into(),
-            glyph: t.glyph.into(),
-            installed: t.store.is_none() || tools::is_active(&cfg, t.id),
-            active: tools::is_active(&cfg, t.id),
-        })
-        .collect();
-    window.set_tools(ModelRc::new(VecModel::from(list)));
-    set_account_tools(window, &cfg);
+    let (themes, _) = theme::all();
+    let (tiles, current) = settings::theme_tiles(&themes, false, &cfg);
+    sync(window.get_light_themes(), tiles, |m| window.set_light_themes(m));
+    window.set_light_theme(current);
+    let (tiles, current) = settings::theme_tiles(&themes, true, &cfg);
+    sync(window.get_dark_themes(), tiles, |m| window.set_dark_themes(m));
+    window.set_dark_theme(current);
+    set_tools(window, &cfg);
 
     let (spotify, spotify_done) = match app.spotify.auth_status() {
         vermar_media::AuthStatus::Connected(name) => (
@@ -290,27 +325,57 @@ fn refresh(window: &WelcomeWindow) {
             t("Esperando al navegador…", "Waiting for browser…").into(),
             false,
         ),
-        vermar_media::AuthStatus::Disconnected => (
-            t(
-                "Controla tu música con «sp».",
-                "Control your music with “sp”.",
-            )
-            .into(),
-            false,
-        ),
+        // Sin conectar no hay estado que mostrar.
+        vermar_media::AuthStatus::Disconnected => (String::new(), false),
     };
     window.set_spotify_status(spotify.into());
     window.set_spotify_done(spotify_done);
 }
 
-/// Qué cuentas y consejos tiene sentido ofrecer: solo los de herramientas
-/// prendidas (la cuenta de Spotify y el consejo del Traductor).
-fn set_account_tools(window: &WelcomeWindow, cfg: &config::Config) {
+/// `refresh` al momento, si la ventana sigue abierta.
+fn with_refresh() {
+    if let Some(window) = WINDOW.with(|w| w.borrow().as_ref().map(|s| s.clone_strong())) {
+        refresh(&window);
+    }
+}
+
+/// Las herramientas, cuántas van prendidas, y qué pasos y ejemplos tiene
+/// sentido mostrar (los de Spotify, el Traductor y la Calculadora).
+fn set_tools(window: &WelcomeWindow, cfg: &config::Config) {
+    // Las que vienen con Vermar (Aplicaciones) no se pueden apagar.
+    let list: Vec<WelcomeTool> = tools::TOOLS
+        .iter()
+        .filter(|t| !t.core)
+        .map(|t| WelcomeTool {
+            id: t.id.into(),
+            name: t.title().into(),
+            description: t.desc().into(),
+            glyph: t.glyph.into(),
+            active: tools::is_active(cfg, t.id),
+        })
+        .collect();
+    window.set_tools_on(list.iter().filter(|t| t.active).count() as i32);
+    sync(window.get_tools(), list, |m| window.set_tools(m));
+    window.set_calc_on(tools::is_active(cfg, "calc"));
     window.set_spotify_on(tools::is_active(cfg, "spotify"));
     window.set_translate_on(tools::is_active(cfg, "translate"));
 }
 
 fn wire(window: &WelcomeWindow) {
+    let weak = window.as_weak();
+    window.on_window_drag(move || settings::drag_window(&weak));
+    let weak = window.as_weak();
+    window.on_window_minimize(move || {
+        if let Some(window) = weak.upgrade() {
+            window.window().set_minimized(true);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_window_close(move || {
+        if let Some(h) = weak.upgrade().and_then(|w| win::hwnd_of(w.window())) {
+            win::request_close(h);
+        }
+    });
     window.on_set_language(|i| {
         let lang = match i {
             1 => config::Language::Es,
@@ -329,6 +394,25 @@ fn wire(window: &WelcomeWindow) {
             settings::show_status(&e, true);
         }
     });
+    window.on_pick_theme(|id, dark| {
+        settings::pick_theme(&id, dark);
+        with_refresh();
+        // El tema del modo que no está activo (p. ej. el oscuro, de día)
+        // también se ve al elegirlo.
+        let Some(app) = APP.with(|a| a.borrow().clone()) else {
+            return;
+        };
+        if theme::active(&app.config.borrow()).dark != dark
+            && let Some(def) = theme::all().0.into_iter().find(|t| t.id == id.as_str())
+        {
+            set_colors(def.colors);
+        }
+    });
+    window.on_show_active_theme(|| {
+        if let Some(app) = APP.with(|a| a.borrow().clone()) {
+            set_colors(app.colors.get());
+        }
+    });
     window.on_set_tool(|id, on| {
         if let Some(i) = tools::TOOLS.iter().position(|t| t.id == id.as_str())
             && let Err(e) = tools::set_active(i, on)
@@ -338,12 +422,11 @@ fn wire(window: &WelcomeWindow) {
                 true,
             );
         }
-        // Al momento (sin esperar al refresco de cada segundo), para que el
-        // paso de Cuentas ya muestre solo lo elegido.
+        // Al momento, sin esperar al refresco de cada segundo.
         if let Some(app) = APP.with(|a| a.borrow().clone()) {
             WINDOW.with(|w| {
                 if let Some(window) = &*w.borrow() {
-                    set_account_tools(window, &app.config.borrow());
+                    set_tools(window, &app.config.borrow());
                 }
             });
         }

@@ -946,14 +946,21 @@ fn finish_when_ready(attempt: u32) {
     }
 }
 
-/// Los temas del selector (oscuros o claros) y la posición del elegido.
-fn theme_tiles(
+/// Los temas del selector (oscuros o claros) y la posición del elegido. Si el
+/// elegido no existe, se marca el que se usa en su lugar.
+pub fn theme_tiles(
     themes: &[theme::ThemeDef],
     dark: bool,
-    current: &str,
-) -> (ModelRc<ThemeTile>, i32) {
+    cfg: &config::Config,
+) -> (Vec<ThemeTile>, i32) {
+    let (wanted, fallback) = if dark {
+        (cfg.theme_dark.as_str(), theme::DEFAULT_DARK)
+    } else {
+        (cfg.theme_light.as_str(), theme::DEFAULT_LIGHT)
+    };
     let themes: Vec<_> = themes.iter().filter(|t| t.dark == dark).collect();
-    let index = themes.iter().position(|t| t.id == current);
+    let find = |id: &str| themes.iter().position(|t| t.id == id);
+    let index = find(wanted).or_else(|| find(fallback));
     let tiles: Vec<ThemeTile> = themes
         .iter()
         .map(|t| ThemeTile {
@@ -963,7 +970,7 @@ fn theme_tiles(
             vivid_secondary: theme::slint_color(theme::vivid(t.colors.background_secondary, dark)),
         })
         .collect();
-    (ModelRc::new(VecModel::from(tiles)), index.map_or(-1, |i| i as i32))
+    (tiles, index.map_or(-1, |i| i as i32))
 }
 
 /// Actualiza el idioma en la ventana de ajustes si está abierta.
@@ -1015,23 +1022,13 @@ pub fn refresh() {
     });
     window.set_follow_system(cfg.theme == Theme::System);
     window.set_theme(live::dark_mode(cfg.theme) as i32);
-    // Temas: los de fábrica y los propios. Si el elegido no existe, se marca
-    // el que se usa en su lugar.
+    // Temas: los de fábrica y los propios.
     let (themes, errors) = theme::all();
-    let current = |id: &str, dark: bool, fallback: &str| {
-        if themes.iter().any(|t| t.id == id && t.dark == dark) {
-            id.to_string()
-        } else {
-            fallback.to_string()
-        }
-    };
-    let dark_id = current(&cfg.theme_dark, true, theme::DEFAULT_DARK);
-    let light_id = current(&cfg.theme_light, false, theme::DEFAULT_LIGHT);
-    let (tiles, current) = theme_tiles(&themes, true, &dark_id);
-    window.set_dark_themes(tiles);
+    let (tiles, current) = theme_tiles(&themes, true, &cfg);
+    window.set_dark_themes(ModelRc::new(VecModel::from(tiles)));
     window.set_dark_theme(current);
-    let (tiles, current) = theme_tiles(&themes, false, &light_id);
-    window.set_light_themes(tiles);
+    let (tiles, current) = theme_tiles(&themes, false, &cfg);
+    window.set_light_themes(ModelRc::new(VecModel::from(tiles)));
     window.set_light_theme(current);
     window.set_themes_error(
         errors
@@ -1581,6 +1578,21 @@ fn save(edit: impl FnOnce(&mut toml_edit::DocumentMut)) {
     }
 }
 
+/// Elige el tema de un modo (también desde la configuración inicial).
+pub fn pick_theme(id: &str, dark: bool) {
+    let key = if dark { "theme_dark" } else { "theme_light" };
+    let follow = current_config().is_some_and(|c| c.theme == Theme::System);
+    save(|doc| {
+        config::set(doc, None, key, id);
+        // Sin seguir al sistema, elegir un tema también cambia al modo de
+        // ese tema: así se ve al instante.
+        if !follow {
+            let mode = if dark { Theme::Dark } else { Theme::Light };
+            config::set(doc, None, "theme", mode.as_str());
+        }
+    });
+}
+
 /// Texto de un atajo a partir de la tecla que dio Slint y los modificadores.
 fn hotkey_text(key: &str, ctrl: bool, alt: bool, shift: bool, meta: bool) -> Option<String> {
     use slint::platform::Key;
@@ -1784,33 +1796,37 @@ fn check_alias(key: &str, alias: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Mueve la ventana al arrastrar su barra de título propia (también la de la
+/// configuración inicial).
+pub fn drag_window<T: ComponentHandle + 'static>(weak: &slint::Weak<T>) {
+    let Some(window) = weak.upgrade() else {
+        return;
+    };
+    if let Some(h) = win::hwnd_of(window.window()) {
+        // Mientras Windows mueve la ventana se queda con el mouse, y la
+        // interfaz no se entera de que se soltó el botón: la barra se
+        // quedaba "apretada" y se tragaba los clics siguientes. Se le
+        // avisa que se soltó en cuanto termina este evento.
+        let weak = weak.clone();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Some(window) = weak.upgrade() {
+                let w = window.window();
+                w.dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                    position: slint::LogicalPosition::new(-1.0, -1.0),
+                    button: slint::platform::PointerEventButton::Left,
+                });
+                w.dispatch_event(slint::platform::WindowEvent::PointerExited);
+            }
+        });
+        win::start_window_drag(h, None);
+    }
+}
+
 fn wire(window: &Settings) {
     // Barra de título propia: arrastrar, minimizar, cerrar (no se maximiza:
     // la ventana tiene un tamaño fijo).
     let weak = window.as_weak();
-    window.on_window_drag(move || {
-        let Some(window) = weak.upgrade() else {
-            return;
-        };
-        if let Some(h) = win::hwnd_of(window.window()) {
-            // Mientras Windows mueve la ventana se queda con el mouse, y la
-            // interfaz no se entera de que se soltó el botón: la barra se
-            // quedaba "apretada" y se tragaba los clics siguientes. Se le
-            // avisa que se soltó en cuanto termina este evento.
-            let weak = window.as_weak();
-            slint::Timer::single_shot(Duration::ZERO, move || {
-                if let Some(window) = weak.upgrade() {
-                    let w = window.window();
-                    w.dispatch_event(slint::platform::WindowEvent::PointerReleased {
-                        position: slint::LogicalPosition::new(-1.0, -1.0),
-                        button: slint::platform::PointerEventButton::Left,
-                    });
-                    w.dispatch_event(slint::platform::WindowEvent::PointerExited);
-                }
-            });
-            win::start_window_drag(h, None);
-        }
-    });
+    window.on_window_drag(move || drag_window(&weak));
     let weak = window.as_weak();
     window.on_window_minimize(move || {
         if let Some(window) = weak.upgrade() {
@@ -2315,19 +2331,7 @@ fn wire(window: &Settings) {
             save(|doc| config::set(doc, None, "base_currency", code.as_str()));
         }
     });
-    window.on_pick_theme(|id, dark| {
-        let key = if dark { "theme_dark" } else { "theme_light" };
-        let follow = current_config().is_some_and(|c| c.theme == Theme::System);
-        save(|doc| {
-            config::set(doc, None, key, id.as_str());
-            // Sin seguir al sistema, elegir un tema también cambia al modo de
-            // ese tema: así se ve al instante.
-            if !follow {
-                let mode = if dark { Theme::Dark } else { Theme::Light };
-                config::set(doc, None, "theme", mode.as_str());
-            }
-        });
-    });
+    window.on_pick_theme(|id, dark| pick_theme(&id, dark));
     window.on_wm_set_gap(|i| {
         let px = WM_GAPS.get(i as usize).copied().unwrap_or(0) as i64;
         save(|doc| config::set(doc, Some("windows"), "gap", px));
