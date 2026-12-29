@@ -2392,11 +2392,11 @@ export component Launcher inherits Window {
                     content-height: detail-col.preferred-height;
                     detail-col := VerticalLayout {
                         width: parent.width;
-                        padding-left: 26px;
-                        padding-right: 26px;
-                        padding-top: 20px;
-                        padding-bottom: 28px;
-                        spacing: 18px;
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        padding-top: 22px;
+                        padding-bottom: 32px;
+                        spacing: 24px;
                         // Cabecera: ícono grande, título + autor/categoría y píldora de estado/instalar.
                         HorizontalLayout {
                             spacing: 16px;
@@ -2489,14 +2489,19 @@ export component Launcher inherits Window {
                             // Píldora de estado / instalar (como "✓ Installed" de Raycast).
                             status-pill := Rectangle {
                                 property <bool> on: root.detail.installed || root.detail.core;
+                                // Con el mouse encima de una instalada: «Desinstalar», en rojo.
+                                property <bool> removing: self.on && pill-area.has-hover && !root.detail.core && !root.detail.busy;
+                                property <color> tone: self.removing ? Theme.danger : Theme.is-dark ? #4ade80 : #15803d;
                                 y: (parent.height - self.height) / 2;
                                 height: 24px;
                                 width: pill-row.preferred-width;
                                 border-radius: 12px;
                                 background: root.detail.busy || root.detail.blocked != "" ? Theme.soft
+                                    : self.removing ? Theme.danger.with-alpha(0.16)
                                     : self.on ? (Theme.is-dark ? #1db95426 : #16a34a1c)
                                     : (pill-area.has-hover ? Theme.accent.darker(0.08) : Theme.accent);
                                 opacity: root.detail.core || root.detail.busy ? 0.65 : 1;
+                                animate background { duration: 120ms; }
                                 pill-row := HorizontalLayout {
                                     padding-left: root.detail.busy || root.detail.blocked != "" ? 10px : 8px;
                                     padding-right: 10px;
@@ -2506,8 +2511,8 @@ export component Launcher inherits Window {
                                         y: (parent.height - self.height) / 2;
                                         width: 16px;
                                         height: 16px;
-                                        source: @image-url("icons/check-circle.svg");
-                                        colorize: Theme.is-dark ? #4ade80 : #15803d;
+                                        source: status-pill.removing ? @image-url("icons/actions/trash.svg") : @image-url("icons/check-circle.svg");
+                                        colorize: status-pill.tone;
                                     }
                                     if !status-pill.on && !root.detail.busy && root.detail.blocked == "": Image {
                                         y: (parent.height - self.height) / 2;
@@ -2518,13 +2523,13 @@ export component Launcher inherits Window {
                                     }
                                     Text {
                                         text: root.detail.busy ? (I18n.en ? "Installing…" : "Instalando…")
-                                            : status-pill.on ? (pill-area.has-hover && !root.detail.core ? (I18n.en ? "Uninstall" : "Desinstalar") : (I18n.en ? "Installed" : "Instalada"))
+                                            : status-pill.on ? (status-pill.removing ? (I18n.en ? "Uninstall" : "Desinstalar") : (I18n.en ? "Installed" : "Instalada"))
                                             : root.detail.blocked != "" ? root.detail.blocked
                                             : (I18n.en ? "Install" : "Instalar");
                                         font-size: 12.5px;
                                         font-weight: 500;
                                         color: root.detail.busy || root.detail.blocked != "" ? Theme.dim
-                                            : status-pill.on ? (Theme.is-dark ? #4ade80 : #15803d)
+                                            : status-pill.on ? status-pill.tone
                                             : Theme.on-accent;
                                         vertical-alignment: center;
                                     }
@@ -2542,18 +2547,18 @@ export component Launcher inherits Window {
 
                         // Galería horizontal de capturas de pantalla (si la extensión tiene en metadata/).
                         if root.detail.screenshots.length > 0: Flickable {
-                            height: 140px;
+                            height: 142px;
                             content-width: shots-row.preferred-width;
                             content-height: self.height;
                             shots-row := HorizontalLayout {
                                 spacing: 12px;
                                 for shot in root.detail.screenshots: Rectangle {
-                                    width: 216px;
-                                    height: 136px;
+                                    width: 226px;
+                                    height: 142px;
                                     border-radius: 10px;
                                     Image {
-                                        width: 216px;
-                                        height: 136px;
+                                        width: 226px;
+                                        height: 142px;
                                         source: shot.image;
                                     }
                                     TouchArea {
@@ -2568,18 +2573,21 @@ export component Launcher inherits Window {
 
                         // Cuerpo en dos columnas (como la Store de Raycast):
                         // izquierda Descripción + Comandos; derecha README, Categoría y Colaboradores.
+                        // Los espacios son los de su página: mucho aire entre bloques.
                         HorizontalLayout {
-                            spacing: 22px;
+                            spacing: 17px;
                             alignment: stretch;
                             VerticalLayout {
                                 horizontal-stretch: 1;
                                 alignment: start;
-                                spacing: 16px;
+                                padding-top: 24px;
+                                padding-right: 8px;
+                                spacing: 64px;
                                 VerticalLayout {
-                                    spacing: 6px;
+                                    spacing: 8px;
                                     Text {
                                         text: I18n.en ? "Description" : "Descripción";
-                                        font-size: 12px;
+                                        font-size: 13px;
                                         color: Theme.faint;
                                     }
                                     Text {
@@ -2590,49 +2598,51 @@ export component Launcher inherits Window {
                                     }
                                 }
                                 VerticalLayout {
-                                    spacing: 18px;
-                                    padding-top: 4px;
+                                    spacing: 20px;
                                     Text {
                                         text: root.detail.commands.length > 1
                                             ? (I18n.en ? "Commands (" : "Comandos (") + root.detail.commands.length + ")"
                                             : (I18n.en ? "Commands" : "Comandos");
-                                        font-size: 12px;
+                                        font-size: 13px;
                                         color: Theme.faint;
                                     }
-                                    for line in root.detail.commands: VerticalLayout {
-                                        spacing: 7px;
-                                        HorizontalLayout {
-                                            spacing: 10px;
-                                            if line.has-icon || root.detail.has-icon: Image {
-                                                y: (parent.height - self.height) / 2;
-                                                width: 20px;
-                                                height: 20px;
-                                                source: line.has-icon ? line.icon : root.detail.small-icon;
+                                    VerticalLayout {
+                                        spacing: 32px;
+                                        for line in root.detail.commands: VerticalLayout {
+                                            spacing: 8px;
+                                            HorizontalLayout {
+                                                spacing: 10px;
+                                                if line.has-icon || root.detail.has-icon: Image {
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: 20px;
+                                                    height: 20px;
+                                                    source: line.has-icon ? line.icon : root.detail.small-icon;
+                                                }
+                                                if !line.has-icon && !root.detail.has-icon: GlyphTile {
+                                                    y: (parent.height - self.height) / 2;
+                                                    name: line.glyph != "" ? line.glyph : root.detail.glyph;
+                                                    size: 20px;
+                                                }
+                                                Text {
+                                                    text: line.title;
+                                                    font-size: 13.5px;
+                                                    font-weight: 500;
+                                                    color: Theme.text;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                    horizontal-stretch: 1;
+                                                }
+                                                if line.how != "": Pill {
+                                                    y: (parent.height - self.height) / 2;
+                                                    text: line.how;
+                                                }
                                             }
-                                            if !line.has-icon && !root.detail.has-icon: GlyphTile {
-                                                y: (parent.height - self.height) / 2;
-                                                name: line.glyph != "" ? line.glyph : root.detail.glyph;
-                                                size: 20px;
+                                            if line.description != "": Text {
+                                                text: line.description;
+                                                font-size: 13px;
+                                                color: Theme.faint;
+                                                wrap: word-wrap;
                                             }
-                                            Text {
-                                                text: line.title;
-                                                font-size: 13.5px;
-                                                font-weight: 500;
-                                                color: Theme.text;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                                horizontal-stretch: 1;
-                                            }
-                                            if line.how != "": Pill {
-                                                y: (parent.height - self.height) / 2;
-                                                text: line.how;
-                                            }
-                                        }
-                                        if line.description != "": Text {
-                                            text: line.description;
-                                            font-size: 13px;
-                                            color: Theme.faint;
-                                            wrap: word-wrap;
                                         }
                                     }
                                 }
@@ -2643,8 +2653,9 @@ export component Launcher inherits Window {
                             }
                             // Columna lateral derecha: README, categoría, código fuente y colaboradores.
                             VerticalLayout {
-                                width: 202px;
+                                width: 218px;
                                 alignment: start;
+                                padding-top: 10px;
                                 spacing: 18px;
                                 if root.detail.readme-url != "": VerticalLayout {
                                     spacing: 5px;

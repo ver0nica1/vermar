@@ -1065,8 +1065,8 @@ fn detail_of_ext(app: &App, slug: &str) -> Option<StoreDetail> {
         };
 
     // Capturas de pantalla (`extensions/<slug>/metadata/*.png`), bajo demanda.
-    let shot_w = (216.0 * scale).round().max(64.0) as u32;
-    let shot_h = (136.0 * scale).round().max(40.0) as u32;
+    let shot_w = (226.0 * scale).round().max(64.0) as u32;
+    let shot_h = (142.0 * scale).round().max(40.0) as u32;
     let shot_radius = (10.0 * scale).round();
     let shots: Vec<StoreShot> = vermar_extensions::metadata::screenshots(slug)
         .unwrap_or_default()
