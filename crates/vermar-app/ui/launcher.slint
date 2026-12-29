@@ -1164,11 +1164,19 @@ export component Launcher inherits Window {
         root.focus-back();
     }
 
+    // Lo que escribió en la barra la opción a la que se entró ("cb "): con
+    // solo eso, Retroceso vuelve al inicio, a lo que se había escrito.
+    in property <string> option-prefix;
+    // Retroceso, desde que se presionó, sirvió para volver atrás.
+    property <bool> went-back: false;
     // Vuelve de la página de detalle de la Tienda a la lista.
     public function close-detail() {
         root.detail-open = false;
         root.detail-closed();
         input.focus();
+        // Con el cursor al final: al tomar el foco queda todo seleccionado, y
+        // otro retroceso borraría la búsqueda entera.
+        input.clear-selection();
     }
 
     // El degradado del tema (de arriba hacia abajo), como en Raycast.
@@ -1316,19 +1324,31 @@ export component Launcher inherits Window {
                 }
                 return accept;
             }
-            // Retroceso con la barra ya vacía: vuelve atrás, como la flecha
-            // (vistas de Spotify, emojis, logos, fuentes, tienda y detalle).
+            // Retroceso vuelve atrás, como la flecha: con la barra ya vacía
+            // (vistas de Spotify, emojis, logos, fuentes, tienda) o donde no
+            // se escribe (las pantallas de detalle), sin tocar lo escrito.
             // Solo al presionar, no al dejarla apretada: así, al borrar un
-            // texto largo manteniendo la tecla, no te saca de la vista.
-            if (event.text == Key.Backspace && !event.repeat && root.query == ""
-                    && (root.picker || root.detail-open)
+            // texto largo manteniendo la tecla, no te saca de la vista, y al
+            // volver no sigue borrando lo que habías buscado.
+            if (event.text == Key.Backspace
                     && !root.category-open && !root.menu-open && !root.actions-open && !root.show-ext-form) {
-                if (root.detail-open) {
-                    root.close-detail();
+                let no-typing = root.detail-open || root.show-page;
+                if (event.repeat) {
+                    if (no-typing || root.went-back) {
+                        return accept;
+                    }
                 } else {
-                    root.emoji-exit();
+                    root.went-back = no-typing || (root.picker && root.query == "")
+                        || (root.option-prefix != "" && root.query == root.option-prefix && root.arg-focus < 0);
+                    if (root.went-back) {
+                        if (root.detail-open) {
+                            root.close-detail();
+                        } else {
+                            root.emoji-exit();
+                        }
+                        return accept;
+                    }
                 }
-                return accept;
             }
             // Página de detalle: Enter instala o desinstala; las flechas
             // desplazan la página sin mover la lista de abajo.

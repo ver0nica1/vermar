@@ -68,6 +68,8 @@ pub fn enter(app: &App, view: View, text: &str) {
 /// Abre `view` con `text` desde cualquier lado (como un comando que escribe
 /// en la barra): muestra la ventana si estaba oculta y sale de otras vistas.
 pub fn open(app: &App, view: View, text: &str) {
+    crate::remember_home(app);
+    app.ui.set_option_prefix(SharedString::new());
     if !*app.visible.borrow() {
         crate::show(app, None);
     }

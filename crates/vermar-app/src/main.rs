@@ -74,6 +74,8 @@ struct App {
     spotify_view: Cell<Option<vermar_media::View>>,
     /// Las vistas de Spotify por las que pasaste, para volver a la anterior.
     spotify_trail: RefCell<Vec<SpotifyStep>>,
+    /// Lo que había en el inicio al entrar a una opción, para cuando se vuelva.
+    home: RefCell<Option<Home>>,
     /// La vista de Colores abierta (Organizar colores, Favoritos…).
     colors_view: Cell<Option<vermar_colors::View>>,
     /// La vista del traductor abierta (Traducir, Traducción rápida o el formulario).
@@ -579,6 +581,7 @@ fn main() {
         logo_category: Cell::new(0),
         spotify_view: Cell::new(None),
         spotify_trail: RefCell::new(Vec::new()),
+        home: RefCell::new(None),
         colors_view: Cell::new(None),
         translate_view: Cell::new(None),
         ext_view: Cell::new(false),
@@ -1210,6 +1213,10 @@ fn wire_callbacks(app: &Rc<App>) {
             a.ui.set_detail_open(false);
             store::detail_closed();
         }
+        // Se borró o cambió lo que puso la opción: ya no se está en ella.
+        if !in_view(&a) && !text.starts_with(a.ui.get_option_prefix().as_str()) {
+            forget_home(&a);
+        }
         refresh_results(&a, &text);
         boottrace::doing(before);
     });
@@ -1570,8 +1577,7 @@ fn wire_callbacks(app: &Rc<App>) {
         a.ui.set_emoji_category_icon(
             emoji_category_icon(vermar_snippets::EmojiCategory::All).into(),
         );
-        a.ui.invoke_set_query_text(SharedString::new(), 0);
-        refresh_results(&a, "");
+        restore_home(&a);
     });
 
     let a = app.clone();
@@ -1841,11 +1847,74 @@ fn take_notices(app: &App) {
     }
 }
 
+/// El inicio, como estaba al entrar a una opción.
+struct Home {
+    text: SharedString,
+    /// La fila elegida (su clave).
+    key: Option<String>,
+}
+
+/// ¿Se está en una vista con su propia búsqueda (Tienda, Spotify…)?
+fn in_view(app: &App) -> bool {
+    app.spotify_view.get().is_some()
+        || app.colors_view.get().is_some()
+        || app.translate_view.get().is_some()
+        || app.ext_view.get()
+        || app.store_view.get()
+        || app.logos_view.get()
+}
+
+/// Se va a entrar a una opción: si se está en el inicio, guarda lo escrito.
+/// Va antes de mostrar la ventana: abierta desde un atajo no hay a qué volver.
+pub(crate) fn remember_home(app: &App) {
+    if !*app.visible.borrow() {
+        return forget_home(app);
+    }
+    if in_view(app) || app.home.borrow().is_some() {
+        return;
+    }
+    let selected = app.ui.get_selected().max(0) as usize;
+    let key = app
+        .engine
+        .borrow()
+        .results()
+        .get(selected)
+        .map(|r| r.key.clone());
+    *app.home.borrow_mut() = Some(Home {
+        text: app.ui.get_query(),
+        key,
+    });
+}
+
+fn forget_home(app: &App) {
+    app.home.borrow_mut().take();
+    app.ui.set_option_prefix(SharedString::new());
+}
+
+/// Vuelve al inicio con lo que se había escrito y la misma fila elegida.
+fn restore_home(app: &App) {
+    let home = app.home.borrow_mut().take();
+    forget_home(app);
+    let (text, key) = home.map(|h| (h.text, h.key)).unwrap_or_default();
+    app.ui
+        .invoke_set_query_text(text.clone(), text.len() as i32);
+    refresh_results(app, &text);
+    let row = key.and_then(|key| {
+        let engine = app.engine.borrow();
+        engine.results().iter().position(|r| r.key == key)
+    });
+    if let Some(row) = row.filter(|_| !text.is_empty()) {
+        app.ui.set_selected(row as i32);
+        app.ui.invoke_show_selected();
+    }
+}
+
 /// Qué hacer después de ejecutar un resultado (desde la lista o un atajo).
 fn handle_outcome(app: &App, result: Result<Outcome, String>) {
     match result {
         Ok(Outcome::Hide) => {
             hide(app);
+            forget_home(app);
             set_spotify_view(app, None);
             app.spotify_trail.borrow_mut().clear();
             vermar_colors::View::Organize.set_filter(0);
@@ -1859,6 +1928,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
         }
         Ok(Outcome::Paste) => {
             hide(app);
+            forget_home(app);
             set_colors_view(app, None);
             translate_ui::set_view(app, None);
             extensions_ui::set_view(app, false);
@@ -1873,6 +1943,7 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             }
         }
         Ok(Outcome::SetQuery(text)) => {
+            remember_home(app);
             if !*app.visible.borrow() {
                 show(app, None);
             }
@@ -1886,6 +1957,8 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             app.ui
                 .invoke_set_query_text(text.as_str().into(), text.len() as i32);
             refresh_results(app, &text);
+            let prefix = if in_view(app) { "" } else { text.as_str() };
+            app.ui.set_option_prefix(prefix.into());
             // La lista de antes pudo quedar bajada.
             app.ui.invoke_scroll_to_top();
             app.ui.invoke_show_selected();

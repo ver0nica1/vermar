@@ -48,6 +48,8 @@ struct Line {
 thread_local! {
     /// Cuántas vistas había encima la última vez (al cambiar, se limpia la búsqueda).
     static DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// Lo escrito en las vistas que quedaron atrás, para cuando se vuelva.
+    static TYPED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static LINES: RefCell<Vec<Line>> = const { RefCell::new(Vec::new()) };
     /// La fila del panel de al lado: al cambiar, el panel empieza arriba.
     static SIDE: RefCell<String> = const { RefCell::new(String::new()) };
@@ -68,6 +70,7 @@ pub fn set_view(app: &App, on: bool) {
         app.extensions.close();
         app.ui.set_view_image(slint::Image::default());
         DEPTH.set(0);
+        TYPED.with_borrow_mut(Vec::clear);
         ASKING.set(None);
         LINES.with_borrow_mut(Vec::clear);
         SIDE.with_borrow_mut(String::clear);
@@ -99,6 +102,8 @@ pub fn set_view(app: &App, on: bool) {
 pub fn run(app: &App, what: &str) {
     match what {
         cmd::OPEN => {
+            crate::remember_home(app);
+            app.ui.set_option_prefix(SharedString::new());
             if !*app.visible.borrow() {
                 crate::show(app, None);
             }
@@ -110,6 +115,7 @@ pub fn run(app: &App, what: &str) {
             set_view(app, true);
             app.ui.set_view_image(view_icon(app).unwrap_or_default());
             DEPTH.set(1);
+            TYPED.with_borrow_mut(Vec::clear);
             app.ui.invoke_set_query_text(SharedString::new(), 0);
             refresh(app, "");
             app.ui.invoke_scroll_to_top();
@@ -150,9 +156,46 @@ fn view_icon(app: &App) -> Option<slint::Image> {
 
 /// La lista de la vista, con lo que se escribió.
 pub fn refresh(app: &App, text: &str) {
+    let text = &sync_text(app, text);
     app.extensions.search(text);
     crate::refresh_list(app, &format!("{VIEW_PREFIX} {text}"), text);
     sync_header(app);
+}
+
+/// Lo que va en la búsqueda, si no es `text`: lo que puso la extensión o, al
+/// volver a una vista, lo que se había escrito en ella.
+fn sync_text(app: &App, text: &str) -> String {
+    let Some(view) = app.extensions.view() else {
+        return text.to_string();
+    };
+    let own = app.extensions.take_search_text();
+    let from = DEPTH.get();
+    let new = if view.depth > 0 && view.depth != from {
+        DEPTH.set(view.depth);
+        let typed = TYPED.with_borrow_mut(|typed| change_view(typed, from, view.depth, text));
+        own.unwrap_or(typed)
+    } else {
+        own.unwrap_or_else(|| text.to_string())
+    };
+    if new != app.ui.get_query().as_str() {
+        app.ui.invoke_set_query_text(new.as_str().into(), new.len() as i32);
+    }
+    new
+}
+
+/// Se pasó de la vista `from` a la `to` (la primera es la 1): guarda lo escrito
+/// en la que queda atrás y devuelve lo que va en la nueva.
+fn change_view(typed: &mut Vec<String>, from: usize, to: usize, text: &str) -> String {
+    if to > from {
+        typed.resize(to - 1, String::new());
+        if from > 0 {
+            typed[from - 1] = text.to_string();
+        }
+        return String::new();
+    }
+    let back = typed.get(to - 1).cloned().unwrap_or_default();
+    typed.truncate(to - 1);
+    back
 }
 
 /// El título, el texto de ayuda de la búsqueda, el selector y "Cargando…".
@@ -162,17 +205,6 @@ fn sync_header(app: &App) {
     };
     app.ui.set_view_title(view.title.as_str().into());
     app.ui.set_view_placeholder(view.placeholder.as_str().into());
-    // Al entrar o volver de otra vista, la búsqueda es la de esa vista.
-    let text = app.extensions.take_search_text();
-    if view.depth > 0 && DEPTH.replace(view.depth) != view.depth {
-        let text = text.unwrap_or_default();
-        app.ui
-            .invoke_set_query_text(text.as_str().into(), text.len() as i32);
-        app.extensions.search(&text);
-    } else if let Some(text) = text.filter(|t| *t != app.ui.get_query().as_str()) {
-        app.ui
-            .invoke_set_query_text(text.as_str().into(), text.len() as i32);
-    }
     let text = app.ui.get_query();
     sync_screen(app, app.extensions.screen(&text));
     if !app.ui.get_category_open() {
@@ -994,6 +1026,23 @@ pub fn connect(app: &Rc<App>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn al_volver_queda_lo_escrito() {
+        let mut typed = Vec::new();
+        // La lista con «foo», una segunda con «bar» y un detalle.
+        assert_eq!(change_view(&mut typed, 1, 2, "foo"), "");
+        assert_eq!(change_view(&mut typed, 2, 3, "bar"), "");
+        assert_eq!(change_view(&mut typed, 3, 2, ""), "bar");
+        assert_eq!(change_view(&mut typed, 2, 1, "bar"), "foo");
+        // Volver de una vez a la primera.
+        change_view(&mut typed, 1, 2, "uno");
+        change_view(&mut typed, 2, 3, "dos");
+        assert_eq!(change_view(&mut typed, 3, 1, ""), "uno");
+        // Recién abierta, o sin nada guardado.
+        assert_eq!(change_view(&mut typed, 0, 1, "x"), "");
+        assert_eq!(change_view(&mut typed, 5, 4, "x"), "");
+    }
 
     #[test]
     fn moverse_en_la_cuadricula() {
