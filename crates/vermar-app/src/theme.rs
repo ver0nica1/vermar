@@ -7,8 +7,8 @@
 //!
 //! Funcionan como los de Raycast: pocos colores base (fondo, fondo de abajo,
 //! texto y selección) y el resto de los tonos sale del texto con
-//! transparencia (texto secundario al 60 %, bordes al 10 %, fila
-//! seleccionada = texto al 10 %…). Así todo se ve bien sobre el
+//! transparencia (texto secundario al 60 %, bordes al 10 %…); la fila elegida
+//! es el color de selección, también con transparencia. Así todo se ve bien sobre el
 //! fondo translúcido y desenfocado de las ventanas, sin manchas opacas.
 //!
 //! En config.toml, `theme_dark` y `theme_light` dicen cuál usar en cada modo, y
@@ -29,7 +29,11 @@ const DEFAULT_DANGER: &str = "#dc2626";
 /// Transparencias de Raycast para los tonos que salen de los colores base.
 const SECONDARY_ALPHA: f32 = 0.6;
 const BORDER_ALPHA: f32 = 0.1;
-const SELECTION_ALPHA: f32 = 0.1; // del texto, como "list-selection" de Raycast
+/// La fila elegida: el color de selección del tema al 10 %. Medido en Dawn en
+/// capturas de Raycast: #602aff sobre #e5dfe7 da #d8cdea. En los oscuros va más
+/// fuerte para que se note igual (como `nav-selected` en common.slint).
+const SELECTION_ALPHA: f32 = 0.1;
+const SELECTION_ALPHA_DARK: f32 = 0.2;
 /// Raycast no pinta el fondo del tema sólido: lo pone al 40 % sobre el fondo
 /// neutro de la ventana de Windows. Por eso sus temas se ven suaves (Overmar
 /// es #d9f9ff, pero en pantalla queda #effbfe). Medido en capturas de Raycast
@@ -186,7 +190,9 @@ fn derive(t: &RawTheme, color: &mut dyn FnMut(&str, &str) -> Option<Rgba>) -> Op
         selection: if legacy {
             selection
         } else {
-            with_alpha(text, SELECTION_ALPHA)
+            // Los de selección gris (Light y Dark) se notan igual con 10 %.
+            let strong = t.dark && is_vivid(selection);
+            with_alpha(selection, if strong { SELECTION_ALPHA_DARK } else { SELECTION_ALPHA })
         },
         text,
         text_secondary: text_secondary.unwrap_or(with_alpha(text, SECONDARY_ALPHA)),
@@ -437,11 +443,14 @@ pub fn for_settings(mut c: Colors) -> Colors {
 /// El color propio del tema: el de selección (morado en Dawn, azul lavanda
 /// en Sky…). Si es gris, blanco o negro (los temas de Raycast), el acento.
 pub fn brand(c: &Colors) -> Rgba {
-    let [r, g, b, _] = c.tint;
+    if is_vivid(c.tint) { c.tint } else { c.accent }
+}
+
+/// ¿Es un color, y no un gris, blanco o negro?
+fn is_vivid([r, g, b, _]: Rgba) -> bool {
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
-    let saturation = if max > 0.0 { (max - min) / max } else { 0.0 };
-    if saturation >= 0.25 { c.tint } else { c.accent }
+    max > 0.0 && (max - min) / max >= 0.25
 }
 
 /// Color de Slint a partir de un `Rgba`.
@@ -523,6 +532,22 @@ mod tests {
         for id in [DEFAULT_DARK, DEFAULT_LIGHT] {
             let c = get(id);
             assert_eq!(brand(&c), c.accent, "{id}");
+        }
+    }
+
+    #[test]
+    fn la_fila_elegida_lleva_el_color_de_seleccion_del_tema() {
+        let themes = parse(BUILTIN, &mut Vec::new());
+        let get = |id: &str| themes.iter().find(|t| t.id == id).unwrap().colors;
+        // Dawn, sobre el fondo de una captura de Raycast.
+        let (s, bg) = (get("dawn").selection, parse_color("#e5dfe7").unwrap());
+        let want = parse_color("#d8cdea").unwrap();
+        for i in 0..3 {
+            let got = bg[i] * (1.0 - s[3]) + s[i] * s[3];
+            assert!((got - want[i]).abs() < 2.0 / 255.0, "{got} {}", want[i]);
+        }
+        for t in &themes {
+            assert_eq!(t.colors.selection[..3], t.colors.tint[..3], "{}", t.id);
         }
     }
 

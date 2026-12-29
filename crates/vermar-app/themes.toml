@@ -6,8 +6,8 @@
 # Raycast como .json, tal cual los copia Theme Studio ("Copy as JSON").
 #
 # Funcionan como en Raycast: pocos colores base y el resto sale del texto
-# con transparencia (secundario al 60 %, bordes y fila elegida al 10 %), para
-# que todo se vea bien sobre el fondo translúcido.
+# con transparencia (secundario al 60 %, bordes al 10 %). La fila elegida es
+# el color de selección, también con transparencia.
 #
 # Cada tema:
 #   id                    identificador (el que se guarda en config.toml)
