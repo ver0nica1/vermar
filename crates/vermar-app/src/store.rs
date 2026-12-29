@@ -629,6 +629,7 @@ fn native_command_how(key: &str) -> &'static str {
         "svgl:open" => "svgl",
         "gfonts:open" => "gf",
         "spotify:open" => "sp",
+        "zoom:open" => "zoom",
         _ => "",
     }
 }
@@ -843,6 +844,31 @@ fn native_command_description(key: &str) -> &'static str {
         "spotify:lyrics" => t(
             "Muestra la letra sincronizada de la canción actual y permite saltar a cualquier verso.",
             "Display synced lyrics for the current track and jump to any line.",
+        ),
+        // Zoom
+        "zoom:join" => t(
+            "Pega el enlace, la invitación completa o el número y entra a la reunión.",
+            "Paste the link, the full invitation, or the number and join the meeting.",
+        ),
+        "zoom:start" => t(
+            "Empieza una reunión nueva con la sesión de Zoom de tu navegador.",
+            "Start a new meeting with your browser's Zoom account.",
+        ),
+        "zoom:schedule" => t(
+            "Abre la página de Zoom para programar una reunión.",
+            "Open Zoom's page to schedule a meeting.",
+        ),
+        "zoom:upcoming" => t(
+            "Abre en Zoom la lista de tus próximas reuniones.",
+            "Open your list of upcoming meetings in Zoom.",
+        ),
+        "zoom:open" => t(
+            "Busca entre las reuniones que guardaste con un nombre y entra.",
+            "Search the meetings you saved with a name and join.",
+        ),
+        "zoom:save" => t(
+            "Ponle nombre a una reunión que se repite para entrar escribiéndolo.",
+            "Name a recurring meeting so you can join by typing it.",
         ),
         _ => "",
     }
@@ -1518,6 +1544,7 @@ mod tests {
         assert!(!native_command_description("spotify:devices").is_empty());
         assert!(!native_command_description("colors:wheel").is_empty());
         assert!(!native_command_description("translate:form").is_empty());
+        assert!(!native_command_description("zoom:join").is_empty());
     }
 
     #[test]
@@ -1534,6 +1561,10 @@ mod tests {
         assert_eq!(Blocked::of(&config, "spotify-player"), None);
         // Con inicio de sesión: las que Vermar sabe hacer y las que no.
         assert_eq!(Blocked::of(&config, "google-calendar"), None);
+        assert_eq!(Blocked::of(&config, "asana"), Some(Blocked::Unsupported));
+        // La de Vermar reemplaza a una que no se puede usar; sin ella, tampoco.
+        assert!(matches!(Blocked::of(&config, "zoom"), Some(Blocked::InVermar(_))));
+        config.disabled_tools.push("zoom".into());
         assert_eq!(Blocked::of(&config, "zoom"), Some(Blocked::Unsupported));
         assert_eq!(Blocked::of(&config, "svgl"), None);
     }

@@ -93,6 +93,7 @@ fn tile_svg_bytes(name: &str) -> &'static [u8] {
         "info" => include_bytes!("../ui/icons/tiles/info.svg"),
         "close" => include_bytes!("../ui/icons/tiles/close.svg"),
         "window" => include_bytes!("../ui/icons/tiles/window.svg"),
+        "zoom" => include_bytes!("../ui/icons/tiles/zoom.svg"),
         // Comandos de Spotify: el ícono de Spotify con una insignia de la función.
         "sp-play" => include_bytes!("../ui/icons/tiles/sp-play.svg"),
         "sp-next" => include_bytes!("../ui/icons/tiles/sp-next.svg"),
@@ -171,6 +172,7 @@ fn canonical_tile_name(name: &str) -> &'static str {
         "info" => "info",
         "close" => "close",
         "window" => "window",
+        "zoom" => "zoom",
         "sp-play" => "sp-play",
         "sp-next" => "sp-next",
         "sp-previous" => "sp-previous",

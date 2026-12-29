@@ -4688,6 +4688,7 @@ dependencies = [
  "vermar-translate",
  "vermar-web",
  "vermar-wm",
+ "vermar-zoom",
  "windows",
 ]
 
@@ -4872,6 +4873,15 @@ name = "vermar-wm"
 version = "0.1.0"
 dependencies = [
  "vermar-core",
+ "windows",
+]
+
+[[package]]
+name = "vermar-zoom"
+version = "0.1.0"
+dependencies = [
+ "vermar-core",
+ "vermar-secret",
  "windows",
 ]
 

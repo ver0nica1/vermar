@@ -72,6 +72,7 @@ resultados de ese modo. Sin el espacio (`s` sola) se sigue buscando normal.
 | `svgl ` (o `logo `) | Cuadrícula de logos de [svgl.app](https://svgl.app), como en Raycast: 6 por fila con su nombre, por categoría, con "Fijados" y "Usados recientemente" arriba y un filtro de categorías arriba a la derecha. `svgl git` busca. Enter copia el SVG; `Ctrl+K`: la otra variante (clara u oscura), el logo con nombre, guardarlo en Descargas, copiar la dirección, abrir el sitio o fijarlo |
 | `gf ` (o `fuentes `, `fonts `) | Cuadrícula de [Google Fonts](https://fonts.google.com), como en Raycast: 5 fichas grandes por fila, cada una con el nombre de la familia escrito con esa misma fuente, por categoría (Sans serif, Serif, Display, Manuscritas, Monoespaciadas) y de la más usada a la menos, con "Fijadas" y "Usadas recientemente" arriba y un filtro de categorías. `gf roboto` busca (también por diseñador). Enter copia el `<link>` para tu página; `Ctrl+K`: el `@import`, la regla `font-family`, el nombre, la dirección del CSS, guardar los `.ttf` en Descargas, verla en Google Fonts o fijarla |
 | `sp ` (o `spotify `) | **Ahora suena** en Spotify: carátula, canción, artista y una barra de progreso que avanza sola. Enter (o el botón verde) pausa o sigue; debajo, siguiente, anterior, aleatorio, repetir, copiar la canción y abrir Spotify. `sp bad bunny` abre esa búsqueda en la app de Spotify |
+| `zoom ` | Tus reuniones de **Zoom** guardadas y los comandos para entrar, empezar o programar una. `zoom 123 4567 8901` (o pegar el enlace o la invitación, también sin el prefijo) entra a esa reunión |
 | `store ` (o `tienda `) | **Tienda**: las herramientas que se instalan aparte (Spotify, Colores, SVG Logos…). Filtro de categorías arriba a la derecha (`Ctrl+P`), Enter abre la página de detalle y ahí Enter instala o desinstala |
 | `e corazón` | Emoji por nombre en español (los más usados) o en inglés (todos). Enter lo pega |
 | `s ` | Todos tus snippets. También aparecen al escribir su palabra clave sin prefijo |
@@ -92,6 +93,7 @@ Con `Ctrl+K`:
 - **Procesos**: cerrar, forzar cierre, mostrar el `.exe` en la carpeta, copiar la ruta o los PID.
 - **Traducir**: copiar, pegar, copiar el original o abrir en Google Traductor.
 - **Proyectos**: abrir en otro de tus editores, en el Explorador o copiar la ruta.
+- **Zoom**: entrar desde el navegador, copiar el enlace o borrar la reunión guardada.
 - **Colores**: copiar en cualquier formato, pegar, poner un nombre, favoritos, grupos, borrar uno o todos (pide confirmar).
 
 **SVG Logos** usa la misma cuadrícula que los emojis (flechas, mouse y `Ctrl+K`). Baja el catálogo de svgl.app (unos 680 logos, ~130 KB) la primera vez
@@ -124,6 +126,11 @@ parecido, en español. Esc o clic derecho cancela; las flechas mueven el cursor
 de a un píxel (con Shift, de a 10). Mientras eliges, la pantalla queda "congelada" en una
 captura (unos 8 MB a 1080p, que se liberan al terminar). Para tenerlo a mano, dale un atajo en
 Ajustes → Comandos y scripts.
+
+**Zoom** no pide iniciar sesión en Vermar: entra directo en la app de Zoom si está instalada y, si no,
+abre la página de Zoom en el navegador. Empezar, programar y ver las próximas reuniones usan la
+sesión que tengas en el navegador. "Guardar una reunión" le pone nombre a una que se repite, para
+entrar escribiéndolo; quedan cifradas en `%APPDATA%\vermar\zoom.bin`, porque los enlaces llevan el código.
 
 **Traducir** usa el traductor gratuito de Google, el mismo que usa la extensión de Raycast: no
 pide clave, pero no es un servicio oficial y podría dejar de funcionar si Google lo cambia. El

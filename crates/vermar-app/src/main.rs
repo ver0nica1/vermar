@@ -528,6 +528,11 @@ fn main() {
         config::cache_dir().map(|d| d.join("ventanas")),
     )));
 
+    // Con los datos y no con la caché: las reuniones guardadas no se regeneran.
+    providers.push(Box::new(vermar_zoom::ZoomProvider::new(
+        config::config_dir().map(|d| d.join("zoom.bin")),
+    )));
+
     boottrace::mark("proveedores creados");
     select_backend();
     CREATING_LAUNCHER.set(true);
@@ -3539,6 +3544,7 @@ fn mode_label(mode: Option<&str>) -> &'static str {
         Some("svgl") => "SVG Logos",
         Some("google-fonts") => "Google Fonts",
         Some("spotify") => "Spotify",
+        Some("zoom") => "Zoom",
         Some("store") => t("Tienda", "Store"),
         Some("emoji") => "Emoji",
         Some("snippets") => "Snippets",

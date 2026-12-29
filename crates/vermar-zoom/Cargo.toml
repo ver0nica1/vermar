@@ -1,0 +1,20 @@
+[package]
+name = "vermar-zoom"
+description = "Entrar a reuniones de Zoom con el enlace o el número, y guardar las que se repiten, con el prefijo `zoom`."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vermar-core.workspace = true
+# Los enlaces llevan el código de la reunión: se guardan cifrados.
+vermar-secret.workspace = true
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]

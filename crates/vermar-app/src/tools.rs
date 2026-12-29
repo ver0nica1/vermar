@@ -306,6 +306,22 @@ pub const TOOLS: &[Tool] = &[
         core: false,
     },
     Tool {
+        id: "zoom",
+        name: "Zoom",
+        name_en: "Zoom",
+        description: "Entra a tus reuniones con el enlace o el número.",
+        description_en: "Join your meetings with a link or number.",
+        glyph: "zoom",
+        providers: &["zoom"],
+        keys: &[],
+        store: Some(StoreInfo {
+            category: store::INTERNET,
+            keywords: "zoom reunion reuniones videollamada meeting meetings video call join",
+            raycast: "zoom",
+        }),
+        core: false,
+    },
+    Tool {
         id: "notes",
         name: "Notas",
         name_en: "Notes",
@@ -380,6 +396,7 @@ const QUICK: &[Quick] = &[
     ),
     quick("svgl", "svgl:open", "layers", &["svgl:"]),
     quick("google-fonts", "gfonts:open", "fonts", &["gfonts:"]),
+    quick("zoom", "zoom:open", "video", &["zoom:"]),
 ];
 
 /// A qué herramienta de [`QUICK`] pertenece un resultado.

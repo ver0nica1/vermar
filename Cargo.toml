@@ -29,6 +29,7 @@ vermar-secret = { path = "crates/vermar-secret" }
 vermar-snippets = { path = "crates/vermar-snippets" }
 vermar-scripts = { path = "crates/vermar-scripts" }
 vermar-wm = { path = "crates/vermar-wm" }
+vermar-zoom = { path = "crates/vermar-zoom" }
 
 [profile.release]
 # Optimizaciones pensadas para un binario residente pequeño y rápido.

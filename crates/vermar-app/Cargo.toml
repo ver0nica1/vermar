@@ -28,6 +28,7 @@ vermar-secret.workspace = true
 vermar-snippets.workspace = true
 vermar-scripts.workspace = true
 vermar-wm.workspace = true
+vermar-zoom.workspace = true
 
 # Interfaz. Sin las funciones por defecto para no arrastrar renderizadores
 # que no usamos (OpenGL/Skia/Qt): solo winit + renderizador por software,
