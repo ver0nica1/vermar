@@ -58,6 +58,18 @@ pub struct StoreInfo {
     /// La extensión de Raycast que hace lo mismo: mientras esta esté
     /// instalada, la Tienda no deja instalar la otra.
     pub raycast: &'static str,
+    /// El crate con su código (de ahí sale la fecha de su última actualización).
+    pub source: &'static str,
+}
+
+/// Última actualización de cada crate, en segundos desde 1970 (ver build.rs).
+const UPDATED: &[(&str, i64)] = include!(concat!(env!("OUT_DIR"), "/updated.rs"));
+
+impl StoreInfo {
+    /// Cuándo cambió por última vez; `None` si se compiló sin git.
+    pub fn updated(&self) -> Option<i64> {
+        UPDATED.iter().find(|(name, _)| *name == self.source).map(|(_, time)| *time)
+    }
 }
 
 pub const TOOLS: &[Tool] = &[
@@ -182,6 +194,7 @@ pub const TOOLS: &[Tool] = &[
             category: store::SYSTEM,
             keywords: "procesos kill matar cerrar tareas memoria cpu process tasks memory",
             raycast: "kill-process",
+            source: "vermar-processes",
         }),
         core: false,
     },
@@ -222,6 +235,7 @@ pub const TOOLS: &[Tool] = &[
             category: store::INTERNET,
             keywords: "traducir traductor idiomas ingles google translate pronunciation speak languages",
             raycast: "google-translate",
+            source: "vermar-translate",
         }),
         core: false,
     },
@@ -238,6 +252,7 @@ pub const TOOLS: &[Tool] = &[
             category: store::DEVELOPMENT,
             keywords: "vscode visual studio code cursor windsurf proyectos projects editor recent",
             raycast: "visual-studio-code-recent-projects",
+            source: "vermar-editors",
         }),
         core: false,
     },
@@ -254,6 +269,7 @@ pub const TOOLS: &[Tool] = &[
             category: store::DESIGN,
             keywords: "color colores colors picker gotero eyedropper hex rgb hsl oklch lch p3 convertir convert nombre name diseño design",
             raycast: "color-picker",
+            source: "vermar-colors",
         }),
         core: false,
     },
@@ -270,6 +286,7 @@ pub const TOOLS: &[Tool] = &[
             category: store::DESIGN,
             keywords: "logos svg marcas brands iconos icons svgl",
             raycast: "svgl",
+            source: "vermar-svgl",
         }),
         core: false,
     },
@@ -286,6 +303,7 @@ pub const TOOLS: &[Tool] = &[
             category: store::DESIGN,
             keywords: "google fonts fuentes tipografia tipografías typography letras css link import web",
             raycast: "google-fonts",
+            source: "vermar-fonts",
         }),
         core: false,
     },
@@ -302,6 +320,7 @@ pub const TOOLS: &[Tool] = &[
             category: store::MEDIA,
             keywords: "spotify musica music canciones songs reproductor player lyrics",
             raycast: "spotify-player",
+            source: "vermar-media",
         }),
         core: false,
     },
@@ -318,6 +337,7 @@ pub const TOOLS: &[Tool] = &[
             category: store::INTERNET,
             keywords: "zoom reunion reuniones videollamada meeting meetings video call join",
             raycast: "zoom",
+            source: "vermar-zoom",
         }),
         core: false,
     },
@@ -549,6 +569,12 @@ mod tests {
                     "{} no está en el catálogo",
                     info.raycast
                 );
+                let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+                assert!(root.join("crates").join(info.source).is_dir(), "no existe {}", info.source);
+                // Con git, todas tienen fecha.
+                if root.join(".git").exists() {
+                    assert!(info.updated().is_some_and(|t| t > 1_700_000_000), "{} sin fecha", tool.id);
+                }
             }
         }
     }

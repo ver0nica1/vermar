@@ -451,6 +451,14 @@ fn month_name(month: i64) -> &'static str {
     names[(month - 1).clamp(0, 11) as usize]
 }
 
+/// «17 dic 2026, 11:43», para la Tienda.
+pub fn short_date(unix: i64) -> String {
+    let (y, m, d, hour, minute) = win::local_time(Some(unix));
+    let month = &month_name(m)[..3];
+    let day = if i18n::is_en() { format!("{month} {d}, {y}") } else { format!("{d} {month} {y}") };
+    format!("{day}, {hour:02}:{minute:02}")
+}
+
 fn long_date((y, m, d, hour, minute): (i64, i64, i64, i64, i64), time: bool) -> String {
     let day = if i18n::is_en() { format!("{} {d}, {y}", month_name(m)) } else { format!("{d} de {} de {y}", month_name(m)) };
     // A medianoche es el día entero.

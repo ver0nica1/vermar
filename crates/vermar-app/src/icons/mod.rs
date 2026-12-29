@@ -689,6 +689,7 @@ pub fn load_icon_image(
             height: h,
             px: straight,
         };
+        let raw = if round { pixels::center_square(raw) } else { raw };
         let margin = if squircle {
             if px >= 64 {
                 2
@@ -731,9 +732,10 @@ pub fn load_icon_image(
         ));
     }
     let img = Image::load_from_path(path).ok()?;
-    let radius = if round {
-        px as f32 / 2.0
-    } else if squircle {
+    if round {
+        return Some(crate::imgscale::rounded_cover(&img, px, px, px as f32 / 2.0));
+    }
+    let radius = if squircle {
         (px as f32 * 0.225).max(2.0)
     } else {
         0.0

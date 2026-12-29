@@ -1,6 +1,6 @@
 // Antes de compilar la app: convierte ui/launcher.slint en código Rust e
 // incrusta en el .exe el ícono y los datos de versión.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn main() {
     // Estilo "fluent": el de Windows 11, con tema claro/oscuro automático.
@@ -17,7 +17,52 @@ fn main() {
         .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
     slint_build::compile_with_config("ui/launcher.slint", config).expect("error en launcher.slint");
 
+    write_updated();
     embed_resources();
+}
+
+/// Cuándo cambió por última vez el código de cada crate, según git: es la
+/// «Última actualización» de las herramientas de la Tienda. Queda en
+/// `updated.rs` (sin git, vacío: la Tienda no muestra la fecha).
+fn write_updated() {
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..");
+    // Cambia con cada commit.
+    let log = root.join(".git/logs/HEAD");
+    if log.exists() {
+        println!("cargo:rerun-if-changed={}", log.display());
+    }
+    let mut rows = String::new();
+    let mut crates: Vec<_> = std::fs::read_dir(root.join("crates")).into_iter().flatten().flatten().collect();
+    crates.sort_by_key(|dir| dir.file_name());
+    for dir in crates {
+        let name = dir.file_name().to_string_lossy().into_owned();
+        // La app cambia casi siempre y no es una herramienta.
+        if name == "vermar-app" {
+            continue;
+        }
+        println!("cargo:rerun-if-changed={}", dir.path().display());
+        let path = format!("crates/{name}");
+        let commit = git(&root, &["log", "-1", "--format=%ct", "--", &path]).trim().parse().unwrap_or(0);
+        // Lo que todavía no está en un commit también cuenta.
+        let pending = git(&root, &["ls-files", "-m", "-o", "--exclude-standard", "--", &path])
+            .lines()
+            .filter_map(|file| {
+                let time = std::fs::metadata(root.join(file)).ok()?.modified().ok()?;
+                Some(time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64)
+            })
+            .max();
+        let updated: i64 = pending.unwrap_or(0).max(commit);
+        if updated > 0 {
+            rows.push_str(&format!("({name:?}, {updated}), "));
+        }
+    }
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("updated.rs");
+    std::fs::write(&out, format!("&[{rows}]")).expect("no se pudo escribir updated.rs");
+}
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git").arg("-C").arg(root).args(args).output();
+    output.ok().filter(|o| o.status.success()).map_or_else(String::new, |o| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 /// Genera un .rc con la versión de Cargo.toml y lo compila con rc.exe (del

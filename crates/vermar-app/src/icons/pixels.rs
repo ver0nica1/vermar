@@ -190,6 +190,23 @@ pub fn fit_square(img: &Rgba, size: u32) -> Rgba {
     center_in(scaled, size)
 }
 
+/// El cuadrado del centro: para que una foto alargada llene su círculo.
+pub fn center_square(img: Rgba) -> Rgba {
+    let side = img.width.min(img.height);
+    if img.width == img.height || side == 0 {
+        return img;
+    }
+    let (ox, oy) = ((img.width - side) / 2, (img.height - side) / 2);
+    let px = (0..side)
+        .flat_map(|y| {
+            let start = (((y + oy) * img.width + ox) * 4) as usize;
+            &img.px[start..start + (side * 4) as usize]
+        })
+        .copied()
+        .collect();
+    Rgba { width: side, height: side, px }
+}
+
 /// Centra `img` (de lado ≤ `size`) dentro de un lienzo transparente `size`×`size`.
 fn center_in(img: Rgba, size: u32) -> Rgba {
     if img.width == size && img.height == size {
@@ -318,6 +335,15 @@ mod tests {
             height: h,
             px: p.repeat((w * h) as usize),
         }
+    }
+
+    #[test]
+    fn el_cuadrado_del_centro() {
+        // 1×3: queda la fila del medio.
+        let tall = Rgba { width: 1, height: 3, px: vec![1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3] };
+        let square = center_square(tall);
+        assert_eq!((square.width, square.height, square.px), (1, 1, vec![2; 4]));
+        assert_eq!(center_square(solid(4, 2, [5; 4])).px, [5; 16]);
     }
 
     #[test]

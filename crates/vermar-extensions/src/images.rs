@@ -15,6 +15,8 @@ const WORKERS: usize = 4;
 
 struct State {
     requested: HashSet<String>,
+    /// Las que no se pudieron bajar (o no eran imágenes).
+    failed: HashSet<String>,
     queue: VecDeque<String>,
     started: bool,
     on_ready: Vec<Ready>,
@@ -30,6 +32,7 @@ fn pool() -> &'static Pool {
     POOL.get_or_init(|| Pool {
         state: Mutex::new(State {
             requested: HashSet::new(),
+            failed: HashSet::new(),
             queue: VecDeque::new(),
             started: false,
             on_ready: Vec::new(),
@@ -38,7 +41,7 @@ fn pool() -> &'static Pool {
     })
 }
 
-/// Registra un aviso para cuando termina de bajar una imagen (recibe la URL).
+/// Registra un aviso para cuando termina de bajar una imagen, o falla (recibe la URL).
 /// Se pueden registrar varios (la vista de extensiones y la Tienda).
 pub fn on_ready(f: Ready) {
     pool().state.lock().unwrap().on_ready.push(f);
@@ -134,6 +137,12 @@ pub fn remote(url: &str) -> Option<PathBuf> {
     None
 }
 
+/// La primera de `urls` que se pueda bajar: pasa a la siguiente solo si falla.
+pub fn first_remote(urls: &[String]) -> Option<PathBuf> {
+    let url = urls.iter().find(|u| !pool().state.lock().unwrap().failed.contains(*u))?;
+    remote(url)
+}
+
 fn spawn_workers() {
     for n in 0..WORKERS {
         let _ = std::thread::Builder::new()
@@ -164,36 +173,33 @@ fn worker_loop() {
         };
         let stem = format!("{:016x}", hash(&url));
         if cached_in(&dir, &stem).is_none() {
-            let Ok(mut response) = agent.get(&url).header("User-Agent", "vermar").call() else {
-                continue;
-            };
-            let Ok(bytes) = response
-                .body_mut()
-                .with_config()
-                .limit(8 << 20)
-                .read_to_vec()
-            else {
-                continue;
-            };
-            if bytes.is_empty() {
-                continue;
-            }
-            let Some(ext) = detect_image_ext(&bytes) else {
-                continue;
-            };
-            let _ = std::fs::create_dir_all(&dir);
-            let path = dir.join(format!("{stem}.{ext}"));
-            let tmp = dir.join(format!("{stem}.tmp"));
-            if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
-                let listeners = p.state.lock().unwrap().on_ready.clone();
-                for notify in listeners {
-                    notify(&url);
+            let saved = download(&agent, &url, &dir, &stem).is_some();
+            let listeners = {
+                let mut s = p.state.lock().unwrap();
+                if !saved {
+                    s.failed.insert(url.clone());
                 }
-            } else {
-                let _ = std::fs::remove_file(&tmp);
+                s.on_ready.clone()
+            };
+            for notify in listeners {
+                notify(&url);
             }
         }
     }
+}
+
+/// Baja la imagen `url` a `dir`; `None` si no se pudo o no es una imagen.
+fn download(agent: &ureq::Agent, url: &str, dir: &std::path::Path, stem: &str) -> Option<()> {
+    let mut response = agent.get(url).header("User-Agent", "vermar").call().ok()?;
+    let bytes = response.body_mut().with_config().limit(8 << 20).read_to_vec().ok()?;
+    let ext = detect_image_ext(&bytes)?;
+    let _ = std::fs::create_dir_all(dir);
+    let tmp = dir.join(format!("{stem}.tmp"));
+    let done = std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, dir.join(format!("{stem}.{ext}"))));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done.ok()
 }
 
 /// Una imagen `data:image/…;base64,…` (o sin base64) escrita a un archivo.

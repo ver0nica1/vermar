@@ -164,6 +164,8 @@ export struct StoreDetail {
     blocked: string,
     screenshots: [StoreShot],
     commands: [StoreLine],
+    // «17 dic 2026, 11:43», «…» mientras llega, o vacío.
+    updated: string,
     contributors: [StorePerson],
     // "Instalar", "Desinstalar", "Instalando…" o "" (las que vienen con Vermar).
     action: string,
@@ -2397,7 +2399,7 @@ export component Launcher inherits Window {
                         padding-top: 22px;
                         padding-bottom: 32px;
                         spacing: 24px;
-                        // Cabecera: ícono grande, título + autor/categoría y píldora de estado/instalar.
+                        // Cabecera: ícono grande, título + autor/categoría y botón de estado/instalar.
                         HorizontalLayout {
                             spacing: 16px;
                             if root.detail.has-icon: Image {
@@ -2486,16 +2488,16 @@ export component Launcher inherits Window {
                                     }
                                 }
                             }
-                            // Píldora de estado / instalar (como "✓ Installed" de Raycast).
+                            // Botón de estado / instalar: un recuadro de esquinas suaves.
                             status-pill := Rectangle {
                                 property <bool> on: root.detail.installed || root.detail.core;
                                 // Con el mouse encima de una instalada: «Desinstalar», en rojo.
                                 property <bool> removing: self.on && pill-area.has-hover && !root.detail.core && !root.detail.busy;
                                 property <color> tone: self.removing ? Theme.danger : Theme.is-dark ? #4ade80 : #15803d;
                                 y: (parent.height - self.height) / 2;
-                                height: 24px;
+                                height: 34px;
                                 width: pill-row.preferred-width;
-                                border-radius: 12px;
+                                border-radius: 8px;
                                 background: root.detail.busy || root.detail.blocked != "" ? Theme.soft
                                     : self.removing ? Theme.danger.with-alpha(0.16)
                                     : self.on ? (Theme.is-dark ? #1db95426 : #16a34a1c)
@@ -2503,9 +2505,9 @@ export component Launcher inherits Window {
                                 opacity: root.detail.core || root.detail.busy ? 0.65 : 1;
                                 animate background { duration: 120ms; }
                                 pill-row := HorizontalLayout {
-                                    padding-left: root.detail.busy || root.detail.blocked != "" ? 10px : 8px;
-                                    padding-right: 10px;
-                                    spacing: 5px;
+                                    padding-left: root.detail.busy || root.detail.blocked != "" ? 14px : 12px;
+                                    padding-right: 14px;
+                                    spacing: 7px;
                                     alignment: center;
                                     if status-pill.on && !root.detail.busy: Image {
                                         y: (parent.height - self.height) / 2;
@@ -2689,6 +2691,22 @@ export component Launcher inherits Window {
                                                 root.open-url(root.detail.readme-url);
                                             }
                                         }
+                                    }
+                                }
+                                if root.detail.updated != "": VerticalLayout {
+                                    spacing: 5px;
+                                    Text {
+                                        text: I18n.en ? "Last update" : "Última actualización";
+                                        font-size: 12px;
+                                        color: Theme.faint;
+                                    }
+                                    Text {
+                                        height: 22px;
+                                        text: root.detail.updated;
+                                        font-size: 13px;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
                                     }
                                 }
                                 VerticalLayout {

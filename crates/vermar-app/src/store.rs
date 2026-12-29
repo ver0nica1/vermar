@@ -24,6 +24,7 @@ use vermar_core::{
     strip_prefix, t,
 };
 use vermar_extensions::catalog::{self, CatalogEntry};
+use vermar_extensions::metadata::{self, Info, Person};
 use vermar_extensions::{Extension, Mode, downloads, login};
 
 use crate::tools::{self, StoreInfo, TOOLS, Tool};
@@ -881,18 +882,27 @@ fn glyph_of(icon: &Icon, fallback: &str) -> String {
     }
 }
 
+/// Del catálogo solo se sabe el usuario; se toma como si fuera el de GitHub.
 fn person_from_github(handle: &str, avatar_px: u32) -> StorePerson {
-    let (initial, color) = crate::icons::initial_avatar(handle);
-    let avatar = catalog::github_avatar_url(handle)
-        .and_then(|u| vermar_extensions::images::remote(&u))
+    let avatar = catalog::github_avatar_url(handle);
+    store_person(handle, catalog::github_profile_url(handle), avatar.as_slice(), avatar_px)
+}
+
+fn person_from_info(p: &Person, avatar_px: u32) -> StorePerson {
+    store_person(&p.name, p.profile_url(), &p.avatar_urls(), avatar_px)
+}
+
+fn store_person(name: &str, url: String, avatar_urls: &[String], avatar_px: u32) -> StorePerson {
+    let (initial, color) = crate::icons::initial_avatar(name);
+    let avatar = vermar_extensions::images::first_remote(avatar_urls)
         .and_then(|p| crate::icons::load_icon_image(&p, avatar_px, true, false));
     let (avatar, has_avatar) = match avatar {
         Some(img) => (img, true),
         None => (Image::default(), false),
     };
     StorePerson {
-        name: handle.into(),
-        url: catalog::github_profile_url(handle).into(),
+        name: name.into(),
+        url: url.into(),
         avatar,
         has_avatar,
         initial: initial.into(),
@@ -943,6 +953,7 @@ fn detail_of_tool(app: &App, index: usize) -> Option<StoreDetail> {
         blocked: SharedString::new(),
         screenshots: ModelRc::default(),
         commands: ModelRc::new(VecModel::from(rows)),
+        updated: info.updated().map(crate::ext_form::short_date).unwrap_or_default().into(),
         contributors: ModelRc::new(VecModel::from(vec![StorePerson {
             name: "Vermar".into(),
             url: SharedString::new(),
@@ -1056,19 +1067,19 @@ fn detail_of_ext(app: &App, slug: &str) -> Option<StoreDetail> {
         .and_then(|p| load_detail_icons(p, scale))
         .map_or((Image::default(), Image::default(), false), |(b, s)| (b, s, true));
 
-    let (author_url, author_avatar, author_has_avatar, author_initial, author_color) =
-        if author.is_empty() {
-            (SharedString::new(), Image::default(), false, SharedString::new(), Color::default())
-        } else {
-            let p = person_from_github(author, small_px);
-            (p.url, p.avatar, p.has_avatar, p.initial, p.color)
-        };
+    // La ficha de la tienda de Raycast: última actualización y nombres.
+    let info = entry.map_or(Info::Missing, |e| metadata::info(&e.slug, &e.author));
+    let owner = match &info {
+        Info::Ready(info) => person_from_info(&info.owner, small_px),
+        _ if author.is_empty() => StorePerson::default(),
+        _ => person_from_github(author, small_px),
+    };
 
     // Capturas de pantalla (`extensions/<slug>/metadata/*.png`), bajo demanda.
     let shot_w = (226.0 * scale).round().max(64.0) as u32;
     let shot_h = (142.0 * scale).round().max(40.0) as u32;
     let shot_radius = (10.0 * scale).round();
-    let shots: Vec<StoreShot> = vermar_extensions::metadata::screenshots(slug)
+    let shots: Vec<StoreShot> = metadata::screenshots(slug)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|url| {
@@ -1132,20 +1143,21 @@ fn detail_of_ext(app: &App, slug: &str) -> Option<StoreDetail> {
     };
 
     // Colaboradores en la barra lateral (o el creador si no tiene lista aparte).
-    let contributors: Vec<StorePerson> = if let Some(entry) = entry {
-        if !entry.contributors.is_empty() {
-            entry
-                .contributors
-                .iter()
-                .map(|c| person_from_github(c, small_px))
-                .collect()
-        } else if !entry.author.is_empty() {
-            vec![person_from_github(&entry.author, small_px)]
-        } else {
-            Vec::new()
+    let contributors: Vec<StorePerson> = match (&info, entry) {
+        (Info::Ready(info), _) => info.people.iter().map(|p| person_from_info(p, small_px)).collect(),
+        (Info::Missing, Some(entry)) if !entry.contributors.is_empty() => {
+            entry.contributors.iter().map(|c| person_from_github(c, small_px)).collect()
         }
-    } else {
-        Vec::new()
+        (Info::Missing, Some(entry)) if !entry.author.is_empty() => {
+            vec![person_from_github(&entry.author, small_px)]
+        }
+        // Mientras llega la ficha, nada: así los nombres no cambian a la vista.
+        _ => Vec::new(),
+    };
+    let updated = match &info {
+        Info::Ready(info) => crate::ext_form::short_date(info.updated),
+        Info::Loading => "…".into(),
+        Info::Missing => String::new(),
     };
 
     let action = match blocked {
@@ -1158,12 +1170,12 @@ fn detail_of_ext(app: &App, slug: &str) -> Option<StoreDetail> {
 
     Some(StoreDetail {
         name: name.into(),
-        author: author.into(),
-        author_url,
-        author_avatar,
-        author_has_avatar,
-        author_initial,
-        author_color,
+        author: owner.name,
+        author_url: owner.url,
+        author_avatar: owner.avatar,
+        author_has_avatar: owner.has_avatar,
+        author_initial: owner.initial,
+        author_color: owner.color,
         author_vermar: false,
         description: description.into(),
         category: cat_name.into(),
@@ -1181,6 +1193,7 @@ fn detail_of_ext(app: &App, slug: &str) -> Option<StoreDetail> {
         blocked: blocked.map_or("", Blocked::label).into(),
         screenshots: ModelRc::new(VecModel::from(shots)),
         commands: ModelRc::new(VecModel::from(rows)),
+        updated: updated.into(),
         contributors: ModelRc::new(VecModel::from(contributors)),
         action: action.into(),
     })
@@ -1242,6 +1255,11 @@ pub fn image_ready(app: &App, url: &str) {
         return;
     };
     let matches_entry = catalog::find(&slug).is_some_and(|e| {
+        if let Info::Ready(info) = metadata::info(&e.slug, &e.author)
+            && info.people.iter().chain([&info.owner]).any(|p| p.avatar_urls().iter().any(|u| u == url))
+        {
+            return true;
+        }
         e.icon_url().as_deref() == Some(url)
             || e.author_avatar_url().as_deref() == Some(url)
             || e.contributors
@@ -1249,12 +1267,21 @@ pub fn image_ready(app: &App, url: &str) {
                 .any(|c| catalog::github_avatar_url(c).as_deref() == Some(url))
     });
     let matches_shot = !matches_entry
-        && vermar_extensions::metadata::screenshots(&slug)
+        && metadata::screenshots(&slug)
             .is_some_and(|shots| shots.iter().any(|s| s == url));
-    if (matches_entry || matches_shot)
-        && let Some(detail) = detail_of_ext(app, &slug)
-    {
-        app.ui.set_detail(detail);
+    if matches_entry || matches_shot {
+        // Las fotos llegan seguidas (algunas extensiones tienen 40 personas):
+        // la página se arma una vez para todas las que lleguen juntas.
+        thread_local!(static SOON: slint::Timer = slint::Timer::default());
+        SOON.with(|timer| {
+            if !timer.running() {
+                timer.start(slint::TimerMode::SingleShot, Duration::from_millis(100), || {
+                    if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                        refresh_detail(&app);
+                    }
+                });
+            }
+        });
     }
 }
 
