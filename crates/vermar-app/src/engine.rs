@@ -160,6 +160,16 @@ impl Engine {
         })
     }
 
+    /// Quién se queda con lo que empieza por `prefix` y un espacio («f » son los
+    /// archivos), sin contar los buscadores web: así no se le pone a uno de
+    /// ellos un prefijo que ya abre otra cosa.
+    pub fn mode_of(&self, prefix: &str) -> Option<&'static str> {
+        let raw = format!("{prefix} x");
+        let owner = self.providers.iter().find(|p| p.name() != "web" && p.claims(&raw))?;
+        let title = crate::tools::tool_name_of(owner.name(), "");
+        Some(title.unwrap_or_else(|| vermar_core::t("otra parte de Vermar", "another part of Vermar")))
+    }
+
     /// Arma el resultado de clave `key` con el proveedor que lo conozca.
     fn resolve(&mut self, key: &str) -> Option<ResultItem> {
         if self.off_keys.contains(key) {

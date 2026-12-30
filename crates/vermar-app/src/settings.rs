@@ -21,7 +21,7 @@ use vermar_extensions::{Extension, login, preferences::Saved};
 use crate::config::{self, DEFAULT_HOTKEY, Theme, UiSize};
 use crate::icons::{IconCache, shell_key};
 use crate::{
-    APP, ItemSetting, PreferenceGroup, PreferenceRow, SearchHit, Settings, SnippetRow, ThemeTile, actions, hotkey, live, theme, win,
+    APP, EngineRow, ItemSetting, PreferenceGroup, PreferenceRow, SearchHit, Settings, SnippetRow, ThemeTile, actions, hotkey, live, theme, win,
 };
 
 thread_local! {
@@ -36,6 +36,8 @@ thread_local! {
     static APPS_FILTER: RefCell<String> = const { RefCell::new(String::new()) };
     /// Lo escrito en el filtro de «Atajos y comandos».
     static COMMANDS_FILTER: RefCell<String> = const { RefCell::new(String::new()) };
+    /// El prefijo del buscador web que se edita (vacío: es nuevo).
+    static ENGINE_ORIGINAL: RefCell<String> = const { RefCell::new(String::new()) };
     /// Revisa cuándo termina de reescanear las apps.
     static APPS_POLL: slint::Timer = slint::Timer::default();
     /// Lista de comandos de la ventana abierta.
@@ -171,6 +173,7 @@ pub fn icon_ready(key: &str) {
 fn page_of_key(key: &str) -> (i32, String) {
     match key {
         "general" => (0, "General".into()),
+        "appearance" => (APPEARANCE_PAGE, t("Apariencia", "Appearance").into()),
         "shortcuts" => (1, t("Atajos y comandos", "Shortcuts & Commands").into()),
         "about" => (ABOUT_PAGE, t("Acerca de", "About").into()),
         id => (
@@ -185,7 +188,8 @@ fn page_of_key(key: &str) -> (i32, String) {
 }
 
 /// Lo que encuentra el buscador: (título ES, título EN, palabras clave ES/EN,
-/// página: "general", "shortcuts", "about" o el id de una herramienta).
+/// página: "general", "appearance", "shortcuts", "about" o el id de una
+/// herramienta).
 const ENTRIES: &[(&str, &str, &str, &str)] = &[
     (
         "Abrir al iniciar sesión",
@@ -209,7 +213,7 @@ const ENTRIES: &[(&str, &str, &str, &str)] = &[
         "Moneda base",
         "Base currency",
         "moneda divisa calculadora convertir dolar peso euro cop usd currency calculator convert dollar",
-        "general",
+        "calc",
     ),
     (
         "Atajo global",
@@ -218,28 +222,34 @@ const ENTRIES: &[(&str, &str, &str, &str)] = &[
         "general",
     ),
     (
-        "Seguir apariencia del sistema",
-        "Follow system appearance",
-        "tema apariencia sistema windows theme appearance follow system auto",
-        "general",
+        "Modo automático, claro u oscuro",
+        "Automatic, light, or dark mode",
+        "tema apariencia seguir sistema windows theme appearance follow system auto",
+        "appearance",
     ),
     (
-        "Tema claro u oscuro",
-        "Light or dark theme",
-        "tema oscuro claro dark light modo mode apariencia appearance",
-        "general",
+        "Tema de color",
+        "Color theme",
+        "tema claro oscuro colores apariencia light dark theme appearance",
+        "appearance",
     ),
     (
         "Tamaño de la interfaz",
         "Interface size",
         "tamaño grande pequeño mediano zoom escala letra ui size font scale small medium large",
-        "general",
+        "appearance",
     ),
     (
         "Modo de ventana",
         "Window mode",
         "ventana compacto expandido barra buscador window mode compact expanded launcher",
-        "general",
+        "appearance",
+    ),
+    (
+        "Buscadores web",
+        "Web search engines",
+        "buscador prefijo google youtube wikipedia github motor internet agregar search engine prefix web add",
+        "web",
     ),
     (
         "Ocultar aplicaciones",
@@ -682,8 +692,11 @@ fn replace_hotkey(window: &Settings, key: &str, combo: &str) -> bool {
 /// interfaz. Como la de Raycast en tamaño pequeño.
 const SETTINGS_WIDTH: f32 = 800.0;
 const SETTINGS_HEIGHT: f32 = 522.0;
-/// Página "Acerca de" (las de Vermar son 0..2; las herramientas, 10 + i).
+/// Página "Acerca de" (las de Vermar son 0..3; las herramientas, 10 + i). El
+/// orden del menú no es el de estos números: lo pone settings.slint.
 pub const ABOUT_PAGE: i32 = 2;
+/// Página "Apariencia".
+const APPEARANCE_PAGE: i32 = 3;
 
 /// La página de la herramienta Spotify.
 pub fn spotify_page() -> i32 {
@@ -968,6 +981,10 @@ pub fn theme_tiles(
             name: t.name.as_str().into(),
             vivid: theme::slint_color(theme::vivid(t.colors.background, dark)),
             vivid_secondary: theme::slint_color(theme::vivid(t.colors.background_secondary, dark)),
+            background: theme::slint_color(t.colors.background),
+            background_secondary: theme::slint_color(t.colors.background_secondary),
+            selection: theme::slint_color(t.colors.selection),
+            text: theme::slint_color(t.colors.text),
         })
         .collect();
     (tiles, index.map_or(-1, |i| i as i32))
@@ -1073,6 +1090,7 @@ pub fn refresh() {
     refresh_tools(&window, &cfg);
     refresh_files(&window, &cfg);
     refresh_clipboard(&window, &cfg);
+    refresh_engines(&window, &cfg);
     if window.get_spotify_client_id().trim() != cfg.spotify.client_id.as_str() {
         window.set_spotify_client_id(cfg.spotify.client_id.as_str().into());
     }
@@ -1240,6 +1258,28 @@ fn refresh_clipboard(window: &Settings, cfg: &config::Config) {
     window.set_snippets(ModelRc::new(VecModel::from(rows)));
 }
 
+/// Los buscadores de Búsqueda web, de la A a la Z por su nombre.
+fn refresh_engines(window: &Settings, cfg: &config::Config) {
+    let mut rows: Vec<EngineRow> = cfg
+        .web_search
+        .iter()
+        .map(|(prefix, engine)| EngineRow {
+            prefix: prefix.as_str().into(),
+            name: engine.name.as_str().into(),
+            site: site_of(&engine.url).into(),
+        })
+        .collect();
+    rows.sort_by_cached_key(|r| i18n::fold(&r.name));
+    window.set_engines(ModelRc::new(VecModel::from(rows)));
+}
+
+/// El sitio de una dirección, sin lo que sobra: «youtube.com».
+fn site_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?']).next().unwrap_or(rest);
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
 /// Dónde va un comando en las listas: agrupados por herramienta (`section`),
 /// de la A a la Z, y dentro de cada una también. Solo los del sistema
 /// conservan su propio orden, para que los del volumen queden juntos.
@@ -1393,6 +1433,113 @@ fn put_snippet(doc: &mut toml_edit::DocumentMut, original: &str, key: &str, text
         table.remove(original);
     }
     config::set(doc, Some("snippets"), key, text);
+}
+
+/// Por qué no se puede guardar un buscador; `None` si está bien. `original`:
+/// el prefijo que tenía (vacío si es nuevo). `mode`: a quién pertenece ese
+/// prefijo si ya abre otra cosa, como «f» con los archivos.
+fn engine_error(
+    engines: &[(String, config::WebEngine)],
+    original: &str,
+    prefix: &str,
+    name: &str,
+    url: &str,
+    mode: Option<&str>,
+) -> Option<String> {
+    let site = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    let same = |other: &str| other.eq_ignore_ascii_case(prefix);
+    if prefix.is_empty() {
+        Some(t("Escribe el prefijo.", "Enter the prefix.").into())
+    } else if prefix.contains(char::is_whitespace) {
+        Some(t("El prefijo no puede tener espacios.", "The prefix cannot contain spaces.").into())
+    } else if let Some((_, engine)) = engines.iter().find(|(p, _)| same(p) && p != original) {
+        Some(if i18n::is_en() {
+            format!("{} already uses that prefix.", engine.name)
+        } else {
+            format!("Ese prefijo ya es de {}.", engine.name)
+        })
+    } else if let Some(mode) = mode.filter(|_| !same(original)) {
+        Some(if i18n::is_en() {
+            format!("That prefix already opens {mode}.")
+        } else {
+            format!("Ese prefijo ya abre {mode}.")
+        })
+    } else if name.is_empty() {
+        Some(t("Escribe el nombre.", "Enter the name.").into())
+    } else if site.is_none_or(|s| s.is_empty() || s.starts_with('/')) {
+        Some(t("La dirección debe empezar por https://", "The address must start with https://").into())
+    } else if !url.contains("{q}") {
+        Some(
+            t(
+                "Falta {q} en la dirección: ahí va lo que buscas.",
+                "The address needs {q} where your search goes.",
+            )
+            .into(),
+        )
+    } else {
+        None
+    }
+}
+
+/// Guarda el buscador del editor.
+fn save_engine(window: &Settings) {
+    let (Some(app), Some(cfg)) = (APP.with(|a| a.borrow().clone()), current_config()) else {
+        return;
+    };
+    let prefix = window.get_engine_prefix().trim().to_string();
+    let engine = config::WebEngine {
+        name: window.get_engine_name().trim().to_string(),
+        url: window.get_engine_url().trim().to_string(),
+    };
+    let original = ENGINE_ORIGINAL.with(|o| o.borrow().clone());
+    let mode = app.engine.borrow().mode_of(&prefix);
+    let error = engine_error(&cfg.web_search, &original, &prefix, &engine.name, &engine.url, mode);
+    if let Some(error) = error {
+        window.set_engine_error(error.into());
+        return;
+    }
+    let mut engines = cfg.web_search;
+    engines.retain(|(p, _)| *p != original);
+    engines.push((prefix, engine));
+    match live::save(|doc| put_engines(doc, &engines)) {
+        Ok(()) => {
+            window.set_engine_error(SharedString::new());
+            window.set_engine_editing(false);
+        }
+        Err(e) => window.set_engine_error(e.into()),
+    }
+}
+
+/// Deja `[web_search]` con estos buscadores: agrega o cambia los que falten y
+/// quita los demás, sin tocar los que siguen igual (ni sus comentarios). Si la
+/// sección no existía (se usaban los de fábrica), quedan escritos todos.
+fn put_engines(doc: &mut toml_edit::DocumentMut, engines: &[(String, config::WebEngine)]) {
+    if doc.get("web_search").and_then(|t| t.as_table_like()).is_none() {
+        doc["web_search"] = toml_edit::table();
+    }
+    let Some(table) = doc["web_search"].as_table_like_mut() else {
+        return;
+    };
+    let gone: Vec<String> = table
+        .iter()
+        .map(|(key, _)| key.to_string())
+        .filter(|key| !engines.iter().any(|(p, _)| p == key))
+        .collect();
+    for key in &gone {
+        table.remove(key);
+    }
+    for (prefix, engine) in engines {
+        let same = table.get(prefix).and_then(|e| e.as_table_like()).is_some_and(|e| {
+            let is = |field: &str, value: &str| e.get(field).and_then(|v| v.as_str()) == Some(value);
+            is("name", &engine.name) && is("url", &engine.url)
+        });
+        if !same {
+            let mut entry = toml_edit::InlineTable::new();
+            entry.insert("name", engine.name.as_str().into());
+            entry.insert("url", engine.url.as_str().into());
+            table.insert(prefix, toml_edit::value(entry));
+        }
+    }
 }
 
 /// Llena la lista de apps (con el filtro escrito) y el resumen de arriba.
@@ -2199,6 +2346,52 @@ fn wire(window: &Settings) {
         }
     });
 
+    // --- Buscadores de Búsqueda web ---
+    let weak = window.as_weak();
+    window.on_engine_new(move || {
+        if let Some(window) = weak.upgrade() {
+            ENGINE_ORIGINAL.with(|o| o.borrow_mut().clear());
+            window.set_engine_prefix(SharedString::new());
+            window.set_engine_name(SharedString::new());
+            window.set_engine_url(SharedString::new());
+            window.set_engine_error(SharedString::new());
+            window.set_engine_editing(true);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_engine_edit(move |prefix| {
+        let (Some(window), Some(cfg)) = (weak.upgrade(), current_config()) else {
+            return;
+        };
+        let Some((_, engine)) = cfg.web_search.iter().find(|(p, _)| *p == prefix.as_str()) else {
+            return;
+        };
+        ENGINE_ORIGINAL.with(|o| *o.borrow_mut() = prefix.to_string());
+        window.set_engine_prefix(prefix);
+        window.set_engine_name(engine.name.as_str().into());
+        window.set_engine_url(engine.url.as_str().into());
+        window.set_engine_error(SharedString::new());
+        window.set_engine_editing(true);
+    });
+    let weak = window.as_weak();
+    window.on_engine_delete(move |prefix| {
+        let Some(mut cfg) = current_config() else { return };
+        cfg.web_search.retain(|(p, _)| *p != prefix.as_str());
+        save(|doc| put_engines(doc, &cfg.web_search));
+        // Si era el que se estaba editando, ya no hay qué editar.
+        if ENGINE_ORIGINAL.with(|o| *o.borrow() == prefix.as_str())
+            && let Some(window) = weak.upgrade()
+        {
+            window.set_engine_editing(false);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_engine_save(move || {
+        if let Some(window) = weak.upgrade() {
+            save_engine(&window);
+        }
+    });
+
     // --- Ajustes por resultado (apps y comandos) ---
     window.on_item_set_visible(|key, on| {
         let value = (!on).then(|| toml_edit::Value::from(true));
@@ -2303,18 +2496,12 @@ fn wire(window: &Settings) {
         }
     });
 
-    window.on_set_follow_system(|on| {
-        let theme = if on {
-            Theme::System
-        } else {
-            // Al dejar de seguir al sistema, se queda con el tema que se ve ahora.
-            let dark = live::dark_mode(Theme::System);
-            if dark { Theme::Dark } else { Theme::Light }
+    window.on_set_mode(|i| {
+        let theme = match i {
+            1 => Theme::Light,
+            2 => Theme::Dark,
+            _ => Theme::System,
         };
-        save(|doc| config::set(doc, None, "theme", theme.as_str()));
-    });
-    window.on_set_theme(|i| {
-        let theme = if i == 1 { Theme::Dark } else { Theme::Light };
         save(|doc| config::set(doc, None, "theme", theme.as_str()));
     });
     window.on_set_language(|i| {
@@ -2651,7 +2838,7 @@ fn open_extension_page(window: &Settings, index: usize) {
     let Some(ext) = current_extension() else {
         return;
     };
-    let icon = extension_icon(&ext, 68.0);
+    let icon = extension_icon(&ext, 40.0);
     window.set_tool(crate::ToolPage {
         name: ext.title.as_str().into(),
         description: ext.description.as_str().into(),
@@ -3012,6 +3199,7 @@ fn set_currencies(window: &Settings, current: &str) {
     let index = codes.iter().position(|c| c == current).unwrap_or(0);
     window.set_currencies(ModelRc::new(VecModel::from(labels)));
     window.set_currency(index as i32);
+    window.set_currency_code(current.into());
     CURRENCY_CODES.with(|c| *c.borrow_mut() = codes);
 }
 
@@ -3067,6 +3255,71 @@ mod tests {
         assert_eq!(find(" MINUS "), [1]);
         assert_eq!(find("hex"), [0, 1]);
         assert!(find("xyz").is_empty());
+    }
+
+    fn engine(name: &str, url: &str) -> config::WebEngine {
+        config::WebEngine { name: name.into(), url: url.into() }
+    }
+
+    #[test]
+    fn revisa_los_buscadores_antes_de_guardarlos() {
+        let list = vec![("yt".to_string(), engine("YouTube", "https://youtube.com/?q={q}"))];
+        let url = "https://sitio.com/?q={q}";
+        let check = |original: &str, prefix: &str, name: &str, url: &str, mode: Option<&str>| {
+            engine_error(&list, original, prefix, name, url, mode)
+        };
+        assert_eq!(check("", "ml", "Mercado Libre", url, None), None);
+        assert!(check("", "", "A", url, None).is_some());
+        assert!(check("", "a b", "A", url, None).is_some());
+        // Repetido, aunque cambie la mayúscula; pero el propio sí se puede guardar.
+        assert!(check("", "YT", "Otro", url, None).is_some());
+        assert_eq!(check("yt", "yt", "YouTube", url, None), None);
+        assert_eq!(check("yt", "YT", "YouTube", url, None), None);
+        // El de otra herramienta («f» son los archivos).
+        assert!(check("", "f", "A", url, Some("Buscar archivos")).is_some());
+        assert!(check("", "ml", "", url, None).is_some());
+        assert!(check("", "ml", "A", "sitio.com/?q={q}", None).is_some());
+        assert!(check("", "ml", "A", "https://", None).is_some());
+        assert!(check("", "ml", "A", "https://sitio.com/", None).is_some());
+    }
+
+    #[test]
+    fn guarda_los_buscadores_sin_tocar_los_demas() {
+        let text = "[web_search]\n# El de siempre\ng = { name = \"Google\", url = \"https://g.co/{q}\" } # nota\nyt = { name = \"YouTube\", url = \"https://yt.co/{q}\" }\n";
+        let mut doc: toml_edit::DocumentMut = text.parse().unwrap();
+        let list = [
+            ("g".to_string(), engine("Google", "https://g.co/{q}")),
+            ("ml".to_string(), engine("Mercado Libre", "https://ml.co/{q}")),
+        ];
+        put_engines(&mut doc, &list);
+        let out = doc.to_string();
+        assert!(out.contains("# El de siempre\ng = { name = \"Google\", url = \"https://g.co/{q}\" } # nota"));
+        assert!(!out.contains("yt ="));
+        let mut saved = config::parse(&out).unwrap().web_search;
+        saved.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(saved, list);
+        // Sin la sección (se usaban los de fábrica) se escriben todos; y si se
+        // borran todos, no vuelven.
+        let mut doc = toml_edit::DocumentMut::new();
+        put_engines(&mut doc, &list);
+        assert_eq!(config::parse(&doc.to_string()).unwrap().web_search.len(), 2);
+        put_engines(&mut doc, &[]);
+        assert!(config::parse(&doc.to_string()).unwrap().web_search.is_empty());
+    }
+
+    #[test]
+    fn el_sitio_de_un_buscador() {
+        assert_eq!(site_of("https://www.google.com/search?q={q}"), "google.com");
+        assert_eq!(site_of("https://docs.rs?q={q}"), "docs.rs");
+        assert_eq!(site_of("sitio"), "sitio");
+    }
+
+    #[test]
+    fn cada_entrada_del_buscador_tiene_su_pagina() {
+        for (title, _, _, key) in ENTRIES {
+            let (page, section) = page_of_key(key);
+            assert!(page >= 0 && !section.is_empty(), "{title}: {key}");
+        }
     }
 
     #[test]
@@ -3172,8 +3425,11 @@ mod tests {
         };
         assert!(matches("idioma", "general"));
         assert!(matches("language", "general"));
-        assert!(matches("window mode", "general"));
-        assert!(matches("modo de ventana", "general"));
+        assert!(matches("window mode", "appearance"));
+        assert!(matches("modo de ventana", "appearance"));
+        assert!(matches("moneda", "calc"));
+        assert!(matches("tema oscuro", "appearance"));
+        assert!(matches("youtube", "web"));
         assert!(matches("gap", "windows"));
         assert!(matches("margen", "windows"));
         assert!(matches("copy format", "colors"));

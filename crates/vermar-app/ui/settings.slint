@@ -263,12 +263,24 @@ component FootAction inherits Rectangle {
     }
 }
 
-// Un tema en el selector de Apariencia, con sus dos colores de fondo.
+// Un tema en el selector de Apariencia: sus dos colores de fondo avivados
+// (el círculo) y los de verdad (la miniatura de Vermar).
 export struct ThemeTile {
     id: string,
     name: string,
     vivid: color,
     vivid-secondary: color,
+    background: color,
+    background-secondary: color,
+    selection: color,
+    text: color,
+}
+
+// Un buscador de Búsqueda web: lo que se escribe, su nombre y su sitio.
+export struct EngineRow {
+    prefix: string,
+    name: string,
+    site: string,
 }
 
 // Un snippet en la lista de Snippets.
@@ -306,6 +318,44 @@ component SButton inherits Rectangle {
         enabled: root.enabled;
         clicked => {
             root.clicked();
+        }
+    }
+}
+
+// Acción de una fila (editar, quitar, borrar): un ícono que solo se ve al
+// pasar el mouse por la fila (`shown`).
+component RowIcon inherits Rectangle {
+    in property <image> source;
+    in property <string> label;
+    in property <bool> danger;
+    in property <bool> shown;
+    in property <bool> enabled: true;
+    out property <bool> has-hover: area.has-hover;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.clicked();
+    }
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    opacity: !root.shown ? 0 : root.enabled ? 1 : 0.35;
+    background: area.pressed ? Theme.selected
+        : area.has-hover && root.enabled ? Theme.text.with-alpha(0.09) : transparent;
+    animate opacity { duration: 120ms; }
+    Image {
+        width: 15px;
+        height: 15px;
+        source: root.source;
+        colorize: !area.has-hover || !root.enabled ? Theme.dim : root.danger ? Theme.danger : Theme.text;
+    }
+    area := TouchArea {
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
         }
     }
 }
@@ -681,6 +731,8 @@ component SettingRow inherits HorizontalLayout {
 component ThemeRow inherits SettingRow {
     in property <[ThemeTile]> themes;
     in property <int> current;
+    // El que se señala con el mouse, o -1: la miniatura lo muestra.
+    out property <int> hovered: picker.hovered;
     callback picked(string);
     description: root.themes[picker.hovered >= 0 ? picker.hovered : root.current].name;
     picker := ThemePicker {
@@ -688,6 +740,141 @@ component ThemeRow inherits SettingRow {
         current: root.current;
         picked(id) => {
             root.picked(id);
+        }
+    }
+}
+
+// Vermar en miniatura con los colores de un tema: el fondo avivado y encima
+// la ventana, con la barra de búsqueda y la primera fila elegida.
+component ThemeMini inherits Rectangle {
+    in property <ThemeTile> theme;
+    background: @linear-gradient(135deg,
+        root.theme.text.mix(root.theme.vivid, 0.12) 0%,
+        root.theme.text.mix(root.theme.vivid-secondary, 0.12) 100%);
+    Rectangle {
+        x: 18px;
+        y: 16px;
+        width: parent.width - 36px;
+        // Se sale por abajo: se ve como si la ventana siguiera.
+        height: parent.height;
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: root.theme.text.with-alpha(0.18);
+        background: @linear-gradient(180deg, root.theme.background 0%, root.theme.background-secondary 100%);
+        Rectangle {
+            x: 10px;
+            y: 9px;
+            width: 42px;
+            height: 4px;
+            border-radius: 2px;
+            background: root.theme.text.with-alpha(0.4);
+        }
+        Rectangle {
+            y: 21px;
+            height: 1px;
+            background: root.theme.text.with-alpha(0.12);
+        }
+        for tint[i] in [#3b82f6, #22c55e, #f97316]: Rectangle {
+            x: 5px;
+            y: 26px + i * 18px;
+            width: parent.width - 10px;
+            height: 17px;
+            border-radius: 4px;
+            background: i == 0 ? root.theme.selection : transparent;
+            Rectangle {
+                x: 5px;
+                y: 4px;
+                width: 9px;
+                height: 9px;
+                border-radius: 2.5px;
+                background: tint;
+            }
+            Rectangle {
+                x: 20px;
+                y: 6.5px;
+                width: i == 0 ? 50px : i == 1 ? 38px : 44px;
+                height: 4px;
+                border-radius: 2px;
+                background: root.theme.text.with-alpha(i == 0 ? 0.85 : 0.5);
+            }
+        }
+    }
+}
+
+// Una opción de Apariencia (Automático, Claro u Oscuro) con su miniatura. La
+// automática va mitad y mitad: Vermar cambia con Windows.
+component AppearanceCard inherits VerticalLayout {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> automatic;
+    in property <ThemeTile> theme;
+    // El de la mitad derecha, en la automática.
+    in property <ThemeTile> other;
+    callback clicked();
+    spacing: 8px;
+    accessible-role: radio-button;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => {
+        root.clicked();
+    }
+    Rectangle {
+        width: 162px;
+        height: 82px;
+        border-radius: 10px;
+        clip: true;
+        ThemeMini {
+            width: parent.width;
+            height: parent.height;
+            theme: root.theme;
+        }
+        if root.automatic: Rectangle {
+            x: parent.width / 2;
+            width: parent.width / 2;
+            height: parent.height;
+            clip: true;
+            ThemeMini {
+                x: -parent.width;
+                width: parent.width * 2;
+                height: parent.height;
+                theme: root.other;
+            }
+        }
+        // El borde, encima del dibujo.
+        Rectangle {
+            border-radius: 10px;
+            border-width: root.selected ? 2px : 1px;
+            border-color: root.selected ? Theme.brand-strong
+                : card-area.has-hover ? Theme.text.with-alpha(0.35) : Theme.text.with-alpha(0.14);
+        }
+        card-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+    HorizontalLayout {
+        alignment: center;
+        Rectangle {
+            height: 22px;
+            width: card-label.preferred-width + 18px;
+            border-radius: 6px;
+            background: root.selected ? Theme.selected : transparent;
+            card-label := Text {
+                text: root.label;
+                font-size: 12px;
+                color: root.selected ? Theme.text : Theme.dim;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.clicked();
+                }
+            }
         }
     }
 }
@@ -1093,6 +1280,72 @@ component MenuRow inherits Rectangle {
     }
 }
 
+// Botón ⋯ con dos opciones: las de la Tienda en una herramienta, y activar o
+// desactivar todos los comandos en una lista.
+component MoreButton inherits Rectangle {
+    in property <length> size: 30px;
+    in property <length> menu-width: 190px;
+    in property <string> first;
+    in property <string> second;
+    in property <bool> danger;
+    in property <string> label;
+    callback first-clicked();
+    callback second-clicked();
+    width: root.size;
+    height: root.size;
+    border-radius: 8px;
+    background: more-ta.has-hover || more-ta.pressed ? Theme.soft : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        more-menu.show();
+    }
+    Image {
+        source: @image-url("icons/more.svg");
+        width: 17px;
+        height: 17px;
+        colorize: Theme.dim;
+    }
+    more-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            more-menu.show();
+        }
+    }
+    more-menu := PopupWindow {
+        x: parent.width - self.width;
+        y: parent.height + 6px;
+        width: root.menu-width;
+        height: 76px;
+        Rectangle {
+            background: Theme.menu;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 18px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: Theme.shadow-panel;
+            VerticalLayout {
+                padding: 5px;
+                spacing: 2px;
+                MenuRow {
+                    text: root.first;
+                    clicked => {
+                        root.first-clicked();
+                    }
+                }
+                MenuRow {
+                    text: root.second;
+                    danger: root.danger;
+                    clicked => {
+                        root.second-clicked();
+                    }
+                }
+            }
+        }
+    }
+}
+
 // El buscador de las listas desplegables: qué opciones (sus posiciones)
 // contienen lo escrito, sin importar tildes ni mayúsculas. Lo pone Rust.
 export global Picker {
@@ -1289,18 +1542,23 @@ component Dropdown inherits Rectangle {
 }
 
 // Dispara la ventana flotante de grabación de atajo desde una fila de tabla.
+// Sin atajo solo se ve con el mouse en la fila (`shown`).
 component HotkeyRowTrigger inherits Rectangle {
     in property <[string]> keys;
     in property <string> empty-text: I18n.en ? "Add hotkey" : "Agregar atajo";
+    in property <bool> shown;
+    // Se está grabando este: el recuadro queda marcado, como un campo donde
+    // se escribe.
+    in property <bool> recording;
     callback clicked();
 
     height: 30px;
     border-radius: 7px;
-    border-width: hover.has-hover ? 1px : 0px;
-    border-color: Theme.line.with-alpha(0.8);
+    border-width: root.recording || hover.has-hover ? 1px : 0px;
+    border-color: root.recording ? Theme.brand-strong : Theme.line.with-alpha(0.8);
     background: hover.pressed
         ? Theme.selected
-        : hover.has-hover ? Theme.text.with-alpha(0.07) : transparent;
+        : root.recording || hover.has-hover ? Theme.text.with-alpha(0.07) : transparent;
 
     hover := TouchArea {
         mouse-cursor: pointer;
@@ -1323,34 +1581,28 @@ component HotkeyRowTrigger inherits Rectangle {
             text: root.empty-text;
             font-size: 12px;
             color: Theme.faint;
+            opacity: root.shown ? 1 : 0;
             vertical-alignment: center;
+            animate opacity { duration: 120ms; }
         }
     }
 }
 
-// La casilla de una fila. Con `some`, una raya: hay unos sí y otros no.
+// La casilla de una fila.
 component Tick inherits Rectangle {
     in property <bool> on;
-    in property <bool> some;
-    property <bool> filled: root.on || root.some;
     callback clicked();
     width: 18px;
     height: 18px;
     border-radius: 5px;
-    background: root.filled ? Theme.brand-strong : box-area.has-hover ? Theme.text.with-alpha(0.08) : transparent;
-    border-width: root.filled ? 0px : 1.5px;
+    background: root.on ? Theme.brand-strong : box-area.has-hover ? Theme.text.with-alpha(0.08) : transparent;
+    border-width: root.on ? 0px : 1.5px;
     border-color: Theme.dim.with-alpha(0.7);
     if root.on: Image {
         width: 11px;
         height: 11px;
         source: @image-url("icons/check.svg");
         colorize: Theme.on-brand;
-    }
-    if !root.on && root.some: Rectangle {
-        width: 9px;
-        height: 2px;
-        border-radius: 1px;
-        background: Theme.on-brand;
     }
     box-area := TouchArea {
         mouse-cursor: pointer;
@@ -1365,6 +1617,8 @@ component CommandRow inherits Rectangle {
     in property <ItemSetting> item;
     in property <bool> last;
     in property <bool> show-detail: true;
+    // Se está grabando su atajo.
+    in property <bool> recording;
     callback set-visible(string, bool);
     callback set-alias(string, string);
     callback open-hotkey(ItemSetting, length, length, length, length);
@@ -1380,136 +1634,149 @@ component CommandRow inherits Rectangle {
     property <length> name-x: 12px + 24px + 8px;
     property <length> name-room: root.alias-x - 6px - root.name-x;
 
+    // El mouse está en la fila, también encima de sus controles: por eso van
+    // dentro de `row-area` (al lado, el campo del alias le tapaba el mouse).
+    // Lo que se puede agregar (alias, atajo) solo se ofrece entonces: en
+    // reposo la lista muestra únicamente los que ya están puestos.
+    // Mientras se graba su atajo también: el cuadro que se abre tapa el mouse.
+    property <bool> hovered: row-area.has-hover || root.recording;
+
     height: 40px;
-    background: row-area.has-hover ? Theme.text.with-alpha(0.03) : transparent;
+    background: root.hovered ? Theme.text.with-alpha(0.03) : transparent;
     animate background { duration: 120ms; }
-    row-area := TouchArea { }
-
-    if !root.last: Divider {
-        y: parent.height - self.height;
-        width: parent.width;
-    }
-
-    ItemIcon {
-        x: 12px;
-        y: (parent.height - self.height) / 2;
-        opacity: root.item.visible ? 1 : 0.42;
-        data: root.item;
-    }
-    name := Text {
-        x: root.name-x;
-        width: min(self.preferred-width, root.name-room);
-        height: parent.height;
-        text: root.item.name;
-        font-size: 13px;
-        color: Theme.text;
-        opacity: root.item.visible ? 1 : 0.42;
-        vertical-alignment: center;
-        overflow: elide;
-    }
-    // De qué herramienta es: solo si cabe entero y no repite el nombre.
-    detail := Text {
-        x: name.x + name.width + 8px;
-        width: self.preferred-width;
-        height: parent.height;
-        visible: root.show-detail && root.item.detail != root.item.name
-            && name.preferred-width + 8px + self.preferred-width <= root.name-room;
-        text: root.item.detail;
-        font-size: 11px;
-        color: Theme.faint;
-        opacity: root.item.visible ? 1 : 0.42;
-        vertical-alignment: center;
-    }
-    // Alias inline.
-    Rectangle {
-        x: root.alias-x;
-        width: 78px;
-        height: 28px;
-        y: (parent.height - self.height) / 2;
-        border-radius: 7px;
-        border-width: alias.has-focus ? 1px : 0px;
-        border-color: Theme.brand-strong;
-        background: alias.has-focus ? Theme.background : alias-area.has-hover ? Theme.text.with-alpha(0.06) : transparent;
-        opacity: root.item.visible ? 1 : 0.42;
-        alias-area := TouchArea {
-            mouse-cursor: text;
-            clicked => {
-                alias.focus();
-            }
+    row-area := TouchArea {
+        if !root.last: Divider {
+            y: parent.height - self.height;
+            width: parent.width;
         }
-        alias := TextInput {
-            x: 8px;
-            width: parent.width - 16px;
-            text: root.item.alias;
-            font-size: 12px;
+
+        ItemIcon {
+            x: 12px;
+            y: (parent.height - self.height) / 2;
+            opacity: root.item.visible ? 1 : 0.42;
+            data: root.item;
+        }
+        name := Text {
+            x: root.name-x;
+            width: min(self.preferred-width, root.name-room);
+            height: parent.height;
+            text: root.item.name;
+            font-size: 13px;
             color: Theme.text;
+            opacity: root.item.visible ? 1 : 0.42;
             vertical-alignment: center;
-            single-line: true;
-            accepted => {
-                root.set-alias(root.item.key, self.text);
-            }
-            changed has-focus => {
-                if (!self.has-focus && self.text != root.item.alias) {
-                    root.set-alias(root.item.key, self.text);
-                }
-            }
+            overflow: elide;
         }
-        if alias.text == "": Text {
-            x: 8px;
-            text: "Alias";
-            font-size: 12px;
+        // De qué herramienta es: solo si cabe entero y no repite el nombre.
+        detail := Text {
+            x: name.x + name.width + 8px;
+            width: self.preferred-width;
+            height: parent.height;
+            visible: root.show-detail && root.item.detail != root.item.name
+                && name.preferred-width + 8px + self.preferred-width <= root.name-room;
+            text: root.item.detail;
+            font-size: 11px;
             color: Theme.faint;
+            opacity: root.item.visible ? 1 : 0.42;
             vertical-alignment: center;
         }
-    }
-    // Atajo: abre el popover flotante estilo Raycast justo encima de este recuadro.
-    hotkey-cell := HorizontalLayout {
-        x: root.hotkey-x;
-        width: 162px;
-        height: parent.height;
-        spacing: 2px;
-        opacity: root.item.visible ? 1 : 0.42;
-        VerticalLayout {
-            alignment: center;
-            hotkey-btn := HotkeyRowTrigger {
-                width: 136px;
-                empty-text: I18n.en ? "Add hotkey" : "Agregar atajo";
-                keys: root.item.hotkey-keys;
+        // Alias inline.
+        Rectangle {
+            x: root.alias-x;
+            width: 78px;
+            height: 28px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 7px;
+            border-width: alias.has-focus ? 1px : 0px;
+            border-color: Theme.brand-strong;
+            background: alias.has-focus ? Theme.background : alias-area.has-hover ? Theme.text.with-alpha(0.06) : transparent;
+            opacity: root.item.visible ? 1 : 0.42;
+            alias-area := TouchArea {
+                mouse-cursor: text;
                 clicked => {
-                    root.open-hotkey(
-                        root.item,
-                        hotkey-btn.absolute-position.x,
-                        hotkey-btn.absolute-position.y,
-                        hotkey-cell.width,
-                        hotkey-btn.height,
-                    );
+                    alias.focus();
+                }
+                alias := TextInput {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    text: root.item.alias;
+                    font-size: 12px;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accepted => {
+                        root.set-alias(root.item.key, self.text);
+                    }
+                    changed has-focus => {
+                        if (!self.has-focus && self.text != root.item.alias) {
+                            root.set-alias(root.item.key, self.text);
+                        }
+                    }
+                }
+                if alias.text == "": Text {
+                    x: 8px;
+                    text: "Alias";
+                    font-size: 12px;
+                    color: Theme.faint;
+                    opacity: root.hovered || alias.has-focus ? 1 : 0;
+                    vertical-alignment: center;
+                    animate opacity { duration: 120ms; }
                 }
             }
         }
-        if root.item.hotkey-keys.length > 0: Rectangle {
-            width: 24px;
-            Text {
-                text: "×";
-                font-size: 15px;
-                color: clear-area.has-hover ? Theme.text : Theme.faint;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+        // Atajo: abre el popover flotante estilo Raycast justo encima de este recuadro.
+        hotkey-cell := HorizontalLayout {
+            x: root.hotkey-x;
+            width: 162px;
+            height: parent.height;
+            spacing: 2px;
+            opacity: root.item.visible ? 1 : 0.42;
+            VerticalLayout {
+                alignment: center;
+                hotkey-btn := HotkeyRowTrigger {
+                    width: 136px;
+                    empty-text: I18n.en ? "Add hotkey" : "Agregar atajo";
+                    keys: root.item.hotkey-keys;
+                    shown: root.hovered;
+                    recording: root.recording;
+                    clicked => {
+                        root.open-hotkey(
+                            root.item,
+                            hotkey-btn.absolute-position.x,
+                            hotkey-btn.absolute-position.y,
+                            hotkey-cell.width,
+                            hotkey-btn.height,
+                        );
+                    }
+                }
             }
-            clear-area := TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.clear-hotkey(root.item.key);
+            if root.item.hotkey-keys.length > 0: Rectangle {
+                width: 24px;
+                Text {
+                    text: "×";
+                    font-size: 15px;
+                    color: clear-area.has-hover ? Theme.text : Theme.faint;
+                    opacity: root.hovered ? 1 : 0;
+                    animate opacity { duration: 120ms; }
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                clear-area := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.clear-hotkey(root.item.key);
+                    }
                 }
             }
         }
-    }
-    // Casilla de activación.
-    Tick {
-        x: root.tick-x;
-        y: (parent.height - self.height) / 2;
-        on: root.item.visible;
-        clicked => {
-            root.set-visible(root.item.key, !root.item.visible);
+        // Casilla de activación.
+        Tick {
+            x: root.tick-x;
+            y: (parent.height - self.height) / 2;
+            on: root.item.visible;
+            clicked => {
+                root.set-visible(root.item.key, !root.item.visible);
+            }
         }
     }
 }
@@ -1519,14 +1786,15 @@ component ItemList inherits Rectangle {
     in property <[ItemSetting]> items;
     in property <bool> fit;
     in property <length> max-h: 420px;
-    // Cuántos tienen el chulo puesto (para la casilla de arriba).
+    // Cuántos tienen el chulo puesto.
     in property <int> on-count;
+    // La clave del que se le está grabando un atajo, o vacío.
+    in property <string> recording;
     // Lo escrito en su filtro: al cambiar, la lista vuelve arriba.
     in property <string> filter;
     changed filter => {
         item-list.content-y = 0;
     }
-    property <bool> all-on: root.on-count == root.items.length;
     property <length> head: root.items.length > 1 ? 36px : 0px;
     callback set-all(bool);
     callback set-visible(string, bool);
@@ -1539,7 +1807,8 @@ component ItemList inherits Rectangle {
     clip: true;
     height: root.fit ? root.head + root.items.length * 40px : min(root.max-h, root.head + root.items.length * 40px);
 
-    // Arriba: cuántos hay activos, y poner o quitar todos los chulos.
+    // Arriba: cuántos hay activos y, en un menú aparte, activar o desactivar
+    // todos (un solo clic cambia muchos: no va junto a las casillas).
     if root.head > 0px: Rectangle {
         y: 0px;
         height: root.head;
@@ -1551,35 +1820,20 @@ component ItemList inherits Rectangle {
             color: Theme.faint;
             vertical-alignment: center;
         }
-        all-area := TouchArea {
-            x: parent.width - self.width;
-            width: all-row.preferred-width;
-            mouse-cursor: pointer;
-            clicked => {
-                root.set-all(!root.all-on);
+        MoreButton {
+            // Centrado sobre la columna de casillas.
+            x: parent.width - 21px - self.width / 2;
+            y: (parent.height - self.height) / 2;
+            size: 26px;
+            menu-width: 170px;
+            label: I18n.en ? "More options" : "Más opciones";
+            first: I18n.en ? "Enable all" : "Activar todos";
+            second: I18n.en ? "Disable all" : "Desactivar todos";
+            first-clicked => {
+                root.set-all(true);
             }
-        }
-        all-row := HorizontalLayout {
-            x: parent.width - self.width;
-            width: self.preferred-width;
-            padding-left: 12px;
-            padding-right: 12px;
-            spacing: 10px;
-            Text {
-                text: root.all-on
-                    ? (I18n.en ? "Uncheck all" : "Quitar todos")
-                    : (I18n.en ? "Select all" : "Seleccionar todo");
-                font-size: 12px;
-                color: all-area.has-hover ? Theme.text : Theme.dim;
-                vertical-alignment: center;
-            }
-            Tick {
-                y: (parent.height - self.height) / 2;
-                on: root.all-on;
-                some: root.on-count > 0;
-                clicked => {
-                    root.set-all(!root.all-on);
-                }
+            second-clicked => {
+                root.set-all(false);
             }
         }
         Divider {
@@ -1596,6 +1850,7 @@ component ItemList inherits Rectangle {
             item: item;
             last: i == root.items.length - 1;
             show-detail: !root.fit;
+            recording: root.recording != "" && item.key == root.recording;
             set-visible(key, on) => {
                 root.set-visible(key, on);
             }
@@ -1620,35 +1875,205 @@ component ItemList inherits Rectangle {
     }
 }
 
-// Filas con botón "Quitar" (carpetas, patrones, apps a ignorar).
+// Una fila con su nombre y una × para quitarla, que sale con el mouse encima.
+component RemovableRow inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback remove();
+    height: 40px;
+    background: row-area.has-hover || remove-btn.has-hover ? Theme.text.with-alpha(0.03) : transparent;
+    row-area := TouchArea { }
+    Text {
+        x: 12px;
+        width: parent.width - 56px;
+        height: parent.height;
+        text: root.text;
+        font-size: 13px;
+        color: Theme.text;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    remove-btn := RowIcon {
+        x: parent.width - self.width - 8px;
+        y: (parent.height - self.height) / 2;
+        source: @image-url("icons/close.svg");
+        label: (I18n.en ? "Remove " : "Quitar ") + root.text;
+        shown: row-area.has-hover || self.has-hover;
+        enabled: root.enabled;
+        clicked => {
+            root.remove();
+        }
+    }
+}
+
+// Lista de textos que se pueden quitar (carpetas, patrones, apps a ignorar).
 component RemovableList inherits VerticalLayout {
     in property <[string]> values;
     callback remove(int);
     for value[i] in root.values: VerticalLayout {
         Divider { }
-        HorizontalLayout {
-            padding-left: 12px;
-            padding-right: 12px;
-            height: 44px;
-            spacing: 10px;
-            Text {
-                text: value;
-                font-size: 13px;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-                overflow: elide;
-                color: Theme.text;
-            }
-            VerticalLayout {
-                alignment: center;
-                SButton {
-                    text: I18n.en ? "Remove" : "Quitar";
-                    clicked => {
-                        root.remove(i);
-                    }
-                }
+        RemovableRow {
+            text: value;
+            remove => {
+                root.remove(i);
             }
         }
+    }
+}
+
+// Lo que se escribe para llegar a algo (un prefijo, una palabra clave).
+component TypedChip inherits Rectangle {
+    in property <string> text;
+    height: 22px;
+    width: max(30px, chip-label.preferred-width + 16px);
+    border-radius: 6px;
+    background: Theme.text.with-alpha(0.07);
+    chip-label := Text {
+        text: root.text;
+        font-size: 12px;
+        font-weight: 500;
+        color: Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Una fila que se edita o se borra (un buscador, un snippet): lo que se
+// escribe para usarla, su nombre y un detalle. El lápiz y la papelera salen
+// con el mouse encima; borrar pide un segundo clic, y salir de la fila lo
+// cancela.
+component EditableRow inherits Rectangle {
+    in property <string> chip;
+    in property <string> title;
+    in property <string> detail;
+    callback edit();
+    callback delete();
+    property <bool> confirm;
+    property <bool> hovered: row-area.has-hover || edit-btn.has-hover || delete-area.has-hover;
+    property <length> actions: root.confirm ? delete-btn.width : 60px;
+    function press-delete() {
+        if (root.confirm) {
+            root.confirm = false;
+            root.delete();
+        } else {
+            root.confirm = true;
+        }
+    }
+    changed hovered => {
+        if (!self.hovered) {
+            self.confirm = false;
+        }
+    }
+    height: 42px;
+    background: root.hovered ? Theme.text.with-alpha(0.03) : transparent;
+    row-area := TouchArea {
+        double-clicked => {
+            root.edit();
+        }
+    }
+    HorizontalLayout {
+        x: 0px;
+        width: parent.width - (root.hovered ? root.actions + 14px : 12px);
+        padding-left: 12px;
+        spacing: 10px;
+        // Con un ancho mínimo, para que los nombres queden en columna.
+        Rectangle {
+            width: max(48px, chip-box.width);
+            chip-box := TypedChip {
+                x: 0px;
+                y: (parent.height - self.height) / 2;
+                text: root.chip;
+            }
+        }
+        if root.title != "": Text {
+            text: root.title;
+            font-size: 13px;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.detail;
+            font-size: 12px;
+            color: Theme.faint;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    edit-btn := RowIcon {
+        x: parent.width - 2 * self.width - 10px;
+        y: (parent.height - self.height) / 2;
+        visible: !root.confirm;
+        source: @image-url("icons/actions/pencil.svg");
+        label: (I18n.en ? "Edit " : "Editar ") + root.chip;
+        shown: root.hovered;
+        clicked => {
+            root.edit();
+        }
+    }
+    // La papelera y «¿Borrar?» son el mismo botón, que se ensancha: así el
+    // mouse sigue encima al pasar de uno a otro.
+    delete-btn := Rectangle {
+        x: parent.width - self.width - 8px;
+        y: (parent.height - self.height) / 2;
+        width: root.confirm ? confirm-label.preferred-width + 24px : 28px;
+        height: 28px;
+        border-radius: 7px;
+        opacity: root.hovered ? 1 : 0;
+        background: root.confirm ? Theme.danger.with-alpha(delete-area.has-hover ? 0.2 : 0.12)
+            : delete-area.has-hover ? Theme.text.with-alpha(0.09) : transparent;
+        animate opacity { duration: 120ms; }
+        animate width { duration: 140ms; easing: ease-out; }
+        accessible-role: button;
+        accessible-label: (I18n.en ? "Delete " : "Borrar ") + root.chip;
+        accessible-action-default => {
+            root.press-delete();
+        }
+        if !root.confirm: Image {
+            width: 15px;
+            height: 15px;
+            source: @image-url("icons/trash.svg");
+            colorize: delete-area.has-hover ? Theme.danger : Theme.dim;
+        }
+        confirm-label := Text {
+            visible: root.confirm;
+            text: I18n.en ? "Delete?" : "¿Borrar?";
+            font-size: 12px;
+            font-weight: 500;
+            color: Theme.danger;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        delete-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.press-delete();
+            }
+        }
+    }
+}
+
+// Un ejemplo de la calculadora: lo que se escribe y lo que da.
+component ExampleRow inherits HorizontalLayout {
+    in property <string> typed;
+    in property <string> result;
+    height: 40px;
+    padding-left: 12px;
+    padding-right: 12px;
+    VerticalLayout {
+        alignment: center;
+        TypedChip {
+            text: root.typed;
+        }
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.result;
+        font-size: 13px;
+        color: Theme.dim;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
     }
 }
 
@@ -1736,26 +2161,6 @@ component NavItem inherits Rectangle {
     }
 }
 
-// Título de página limpio estilo Apple/Raycast.
-component PageTitle inherits VerticalLayout {
-    in property <string> title;
-    in property <string> subtitle;
-    spacing: 4px;
-    padding-bottom: 4px;
-    Text {
-        text: root.title;
-        font-size: 18px;
-        font-weight: 600;
-        color: Theme.text;
-    }
-    if root.subtitle != "": Text {
-        text: root.subtitle;
-        font-size: 12px;
-        color: Theme.dim;
-        wrap: word-wrap;
-    }
-}
-
 export component Settings inherits Window {
     title: I18n.en ? "Vermar Settings" : "Ajustes de Vermar";
     icon: @image-url("icons/vermar-app.png");
@@ -1793,6 +2198,8 @@ export component Settings inherits Window {
     // Moneda que usa la calculadora cuando no se escribe a cuál convertir.
     in property <[string]> currencies;
     in property <int> currency;
+    // Su código («COP»), para el ejemplo de la página de la calculadora.
+    in property <string> currency-code;
     callback set-currency(int);
     in property <[string]> hotkey-keys;
     in property <string> hotkey-error;
@@ -1858,12 +2265,14 @@ export component Settings inherits Window {
             root.close-hotkey-modal();
         }
     }
+    // De qué fila es el atajo que se está grabando (vacío: ninguna).
+    property <string> recording-key: root.hotkey-modal-open ? root.hotkey-modal-key : "";
     property <length> hotkey-anchor-x: 0px;
     property <length> hotkey-anchor-y: 0px;
     property <length> hotkey-anchor-w: 0px;
     property <length> hotkey-anchor-h: 0px;
-    in-out property <bool> follow-system;
-    in property <int> theme;      // modo: 0 claro, 1 oscuro
+    in property <bool> follow-system;
+    in property <int> theme;      // el que se ve: 0 claro, 1 oscuro
     in property <int> ui-size;    // 0 pequeño, 1 mediano, 2 grande
     // Ventanas: espacio entre ventanas y contra el borde (índice de
     // WM-GAPS en settings.rs) y si al repetir una mitad pasa a ⅔ y ⅓.
@@ -1892,6 +2301,11 @@ export component Settings inherits Window {
     in property <int> light-theme;
     property <ThemeTile> active-theme: root.theme == 1
         ? root.dark-themes[root.dark-theme] : root.light-themes[root.light-theme];
+    // El que se señala en cada lista, o -1: su miniatura lo muestra.
+    property <int> light-hover: -1;
+    property <int> dark-hover: -1;
+    property <ThemeTile> light-mini: root.light-themes[root.light-hover >= 0 ? root.light-hover : root.light-theme];
+    property <ThemeTile> dark-mini: root.dark-themes[root.dark-hover >= 0 ? root.dark-hover : root.dark-theme];
     in property <string> themes-error;
     // Modificadores mantenidos mientras el diálogo de grabación está abierto.
     property <bool> rec-ctrl: false;
@@ -1985,6 +2399,10 @@ export component Settings inherits Window {
         root.search = "";
         root.commands-filter = "";
         root.commands-filter-edited("");
+        root.engine-editing = false;
+        root.light-hover = -1;
+        root.dark-hover = -1;
+        settings-scroll.content-y = 0;
         root.page = page;
         if (page >= 1000) {
             root.tool-id = "extension";
@@ -2049,6 +2467,18 @@ export component Settings inherits Window {
     callback tr-quick-add(int);
     callback tr-quick-remove(int);
 
+    // --- Búsqueda web ---
+    in property <[EngineRow]> engines;
+    in-out property <bool> engine-editing;
+    in-out property <string> engine-prefix;
+    in-out property <string> engine-name;
+    in-out property <string> engine-url;
+    in property <string> engine-error;
+    callback engine-new();
+    callback engine-edit(string);
+    callback engine-delete(string);
+    callback engine-save();
+
     // --- Portapapeles y snippets ---
     in-out property <bool> clip-enabled;
     in-out property <int> clip-max;
@@ -2100,8 +2530,8 @@ export component Settings inherits Window {
     callback hotkey-recording(bool);
     callback hotkey-recorded(string, bool, bool, bool, bool);
     callback reset-hotkey();
-    callback set-follow-system(bool);
-    callback set-theme(int);
+    // 0 automático (el de Windows), 1 claro, 2 oscuro.
+    callback set-mode(int);
     callback set-ui-size(int);
     // Modo de la ventana del buscador: compacta o expandida (como en Raycast).
     in-out property <bool> window-compact: false;
@@ -2115,7 +2545,12 @@ export component Settings inherits Window {
         { title: "General", glyph: "sliders" },
         { title: I18n.en ? "Shortcuts & Commands" : "Atajos y comandos", glyph: "script" },
         { title: I18n.en ? "About" : "Acerca de", glyph: "info" },
+        { title: I18n.en ? "Appearance" : "Apariencia", glyph: "appearance" },
     ];
+    // La página abierta es de una herramienta o extensión: su nombre va en la
+    // franja de la página, y arriba solo cuando la franja ya no se ve.
+    property <bool> on-tool: root.search == "" && root.page >= 10;
+    property <bool> show-title: !root.on-tool || settings-scroll.content-y < -48px;
 
     HorizontalLayout {
         // --- Menú lateral estilo Raycast ---
@@ -2165,16 +2600,17 @@ export component Settings inherits Window {
                 Rectangle {
                     height: 8px;
                 }
-                for section[i] in root.sections: NavItem {
-                    title: section.title;
-                    glyph: section.glyph;
-                    selected: root.search == "" && i == root.page;
+                // «Acerca de» va al final del menú.
+                for page in [0, 3, 1]: NavItem {
+                    title: root.sections[page].title;
+                    glyph: root.sections[page].glyph;
+                    selected: root.search == "" && page == root.page;
                     clicked => {
-                        root.go(i);
+                        root.go(page);
                     }
                 }
                 Rectangle {
-                    height: 8px;
+                    height: 4px;
                 }
                 Rectangle {
                     height: 1px;
@@ -2190,8 +2626,9 @@ export component Settings inherits Window {
                         color: Theme.faint;
                     }
                 }
-                Flickable {
+                Rectangle {
                     vertical-stretch: 1;
+                    tool-scroll := Flickable {
                     content-width: self.width;
                     content-height: tool-list.preferred-height;
                     tool-list := VerticalLayout {
@@ -2232,6 +2669,30 @@ export component Settings inherits Window {
                             }
                         }
                     }
+                    }
+                    ThemedScrollbar {
+                        // En el margen del menú, sin tapar las filas.
+                        x: parent.width - self.width + 9px;
+                        height: parent.height;
+                        content-height: tool-scroll.content-height;
+                        visible-height: tool-scroll.height;
+                        content-y <=> tool-scroll.content-y;
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line.with-alpha(0.5);
+                }
+                Rectangle {
+                    height: 4px;
+                }
+                NavItem {
+                    title: root.sections[2].title;
+                    glyph: root.sections[2].glyph;
+                    selected: root.search == "" && root.page == 2;
+                    clicked => {
+                        root.go(2);
+                    }
                 }
             }
         }
@@ -2244,16 +2705,17 @@ export component Settings inherits Window {
         // El contenido, con la barra de desplazamiento del tema (ver ThemedScrollbar).
         VerticalLayout {
             horizontal-stretch: 1;
-            // Barra de título propia, como en Raycast (la de Windows se quita):
-            // el ícono y nombre de la página, en las herramientas el menú ⋯ y
-            // su interruptor, y los botones de la ventana. Se arrastra para
-            // moverla (no se maximiza). No se desplaza con la página.
+            // Barra de título propia (la de Windows se quita): el ícono y
+            // nombre de la página y los botones de la ventana. Se arrastra
+            // para moverla (no se maximiza). No se desplaza con la página.
             Rectangle {
                 height: 48px;
                 Rectangle {
                     y: parent.height - 1px;
                     height: 1px;
                     background: Theme.line.with-alpha(0.7);
+                    opacity: root.show-title ? 1 : 0;
+                    animate opacity { duration: 150ms; }
                 }
                 TouchArea {
                     pointer-event(event) => {
@@ -2267,6 +2729,8 @@ export component Settings inherits Window {
                     spacing: 10px;
                     if root.search == "": VerticalLayout {
                         alignment: center;
+                        opacity: root.show-title ? 1 : 0;
+                        animate opacity { duration: 150ms; }
                         if root.page >= 10 && root.tool.has-icon: Image {
                             width: 20px;
                             height: 20px;
@@ -2281,96 +2745,12 @@ export component Settings inherits Window {
                         text: root.search != "" ? (I18n.en ? "Results" : "Resultados")
                             : root.page >= 10 ? root.tool.name : root.sections[root.page].title;
                         font-size: 13px;
-                        color: root.page >= 10 && !root.tool.active ? Theme.dim : Theme.text;
+                        color: root.on-tool && !root.tool.active ? Theme.dim : Theme.text;
+                        opacity: root.show-title ? 1 : 0;
+                        animate opacity { duration: 150ms; }
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                         overflow: elide;
-                    }
-                    if root.search == "" && root.page >= 10 && root.tool.core: VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            height: 24px;
-                            width: core-lbl.preferred-width + 18px;
-                            border-radius: 12px;
-                            background: Theme.text.with-alpha(0.06);
-                            border-width: 1px;
-                            border-color: Theme.line.with-alpha(0.6);
-                            core-lbl := Text {
-                                text: I18n.en ? "Built into Vermar" : "Incluida en Vermar";
-                                font-size: 11px;
-                                color: Theme.dim;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                    // Menú ⋯: ver en la Tienda y desinstalar.
-                    if root.search == "" && root.page >= 10 && root.tool.store: VerticalLayout {
-                        alignment: center;
-                        more-btn := Rectangle {
-                            width: 30px;
-                            height: 30px;
-                            border-radius: 8px;
-                            background: more-ta.has-hover || more-ta.pressed ? Theme.soft : transparent;
-                            Image {
-                                source: @image-url("icons/more.svg");
-                                width: 17px;
-                                height: 17px;
-                                colorize: Theme.dim;
-                            }
-                            more-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    tool-menu.show();
-                                }
-                            }
-                            tool-menu := PopupWindow {
-                                x: parent.width - 190px;
-                                y: parent.height + 6px;
-                                width: 190px;
-                                height: 80px;
-                                Rectangle {
-                                    background: Theme.menu;
-                                    border-radius: 10px;
-                                    border-width: 1px;
-                                    border-color: Theme.line;
-                                    drop-shadow-blur: 18px;
-                                    drop-shadow-offset-y: 6px;
-                                    drop-shadow-color: Theme.shadow-panel;
-                                    VerticalLayout {
-                                        padding: 5px;
-                                        spacing: 2px;
-                                        MenuRow {
-                                            text: I18n.en ? "View in Store" : "Ver en la Tienda";
-                                            clicked => {
-                                                root.tool-open-store();
-                                            }
-                                        }
-                                        MenuRow {
-                                            text: I18n.en ? "Uninstall" : "Desinstalar";
-                                            danger: true;
-                                            clicked => {
-                                                root.tool-uninstall();
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // Prendida o apagada (las incluidas; las de la Tienda se
-                    // desinstalan con el menú ⋯).
-                    if root.search == "" && root.page >= 10 && !root.tool.core && !root.tool.store: VerticalLayout {
-                        alignment: center;
-                        Toggle {
-                            checked: root.tool.active;
-                            toggled => {
-                                root.tool-set-active(self.checked);
-                            }
-                        }
-                    }
-                    Rectangle {
-                        width: 6px;
                     }
                     HorizontalLayout {
                         WindowButton {
@@ -2401,19 +2781,20 @@ export component Settings inherits Window {
                 width: settings-scroll.visible-width;
                 padding-left: 16px;
                 padding-right: 16px;
-                padding-top: 16px;
-                padding-bottom: 16px;
+                padding-top: root.on-tool ? 0px : 16px;
+                // Apariencia cabe justa en la ventana, sin desplazarse.
+                padding-bottom: root.search == "" && root.page == 3 ? 8px : 16px;
                 spacing: 16px;
                 alignment: start;
 
                 // Resultados del buscador.
                 if root.search != "": VerticalLayout {
                     spacing: 14px;
-                    PageTitle {
-                        title: I18n.en ? "Results" : "Resultados";
-                        subtitle: root.hits.length == 0
-                            ? (I18n.en ? "No settings match “" + root.search + "”." : "Ningún ajuste coincide con «" + root.search + "».")
-                            : "";
+                    if root.hits.length == 0: Text {
+                        text: I18n.en ? "No settings match “" + root.search + "”." : "Ningún ajuste coincide con «" + root.search + "».";
+                        font-size: 12px;
+                        color: Theme.dim;
+                        wrap: word-wrap;
                     }
                     if root.hits.length > 0: Card {
                         for hit[i] in root.hits: VerticalLayout {
@@ -2487,18 +2868,6 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
-                            title: I18n.en ? "Base currency" : "Moneda base";
-                            description: I18n.en ? "For conversions with no target, like “100 usd”" : "Para conversiones sin destino, como «100 usd»";
-                            Dropdown {
-                                options: root.currencies;
-                                current: root.currency;
-                                changed(i) => {
-                                    root.set-currency(i);
-                                }
-                            }
-                        }
-                        Divider { }
-                        SettingRow {
                             title: I18n.en ? "Vermar Hotkey" : "Atajo de Vermar";
                             description: !root.hotkey-modal-open ? root.hotkey-error : "";
                             description-error: true;
@@ -2535,35 +2904,84 @@ export component Settings inherits Window {
                         }
                     }
 
-                    SectionHeading {
-                        text: I18n.en ? "Appearance" : "Apariencia";
+                }
+
+                // --- Apariencia: primero el tema, con Vermar en miniatura ---
+                if root.search == "" && root.page == 3: VerticalLayout {
+                    spacing: 10px;
+                    Card {
+                        HorizontalLayout {
+                            padding: 12px;
+                            alignment: space-between;
+                            AppearanceCard {
+                                label: I18n.en ? "Automatic" : "Automático";
+                                automatic: true;
+                                theme: root.light-mini;
+                                other: root.dark-mini;
+                                selected: root.follow-system;
+                                clicked => {
+                                    root.set-mode(0);
+                                }
+                            }
+                            AppearanceCard {
+                                label: I18n.en ? "Light" : "Claro";
+                                theme: root.light-mini;
+                                selected: !root.follow-system && root.theme == 0;
+                                clicked => {
+                                    root.set-mode(1);
+                                }
+                            }
+                            AppearanceCard {
+                                label: I18n.en ? "Dark" : "Oscuro";
+                                theme: root.dark-mini;
+                                selected: !root.follow-system && root.theme == 1;
+                                clicked => {
+                                    root.set-mode(2);
+                                }
+                            }
+                        }
+                        Divider { }
+                        // En automático, un tema para cada modo.
+                        if root.follow-system || root.theme == 0: ThemeRow {
+                            title: !root.follow-system ? (I18n.en ? "Theme" : "Tema")
+                                : I18n.en ? "Light theme" : "Tema claro";
+                            themes: root.light-themes;
+                            current: root.light-theme;
+                            changed hovered => {
+                                root.light-hover = self.hovered;
+                            }
+                            picked(id) => {
+                                root.pick-theme(id, false);
+                            }
+                        }
+                        if root.follow-system: Divider { }
+                        if root.follow-system || root.theme == 1: ThemeRow {
+                            title: !root.follow-system ? (I18n.en ? "Theme" : "Tema")
+                                : I18n.en ? "Dark theme" : "Tema oscuro";
+                            themes: root.dark-themes;
+                            current: root.dark-theme;
+                            changed hovered => {
+                                root.dark-hover = self.hovered;
+                            }
+                            picked(id) => {
+                                root.pick-theme(id, true);
+                            }
+                        }
+                        if root.themes-error != "": VerticalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-bottom: 10px;
+                            Text {
+                                text: root.themes-error;
+                                font-size: 11px;
+                                color: Theme.danger;
+                                overflow: elide;
+                            }
+                        }
                     }
                     Card {
                         SettingRow {
-                            title: I18n.en ? "Follow system appearance" : "Seguir apariencia del sistema";
-                            Toggle {
-                                checked <=> root.follow-system;
-                                toggled => {
-                                    root.set-follow-system(self.checked);
-                                }
-                            }
-                        }
-                        Divider { }
-                        SettingRow {
-                            title: I18n.en ? "Mode" : "Modo";
-                            Segmented {
-                                options: [I18n.en ? "Light" : "Claro", I18n.en ? "Dark" : "Oscuro"];
-                                current: root.theme;
-                                enabled: !root.follow-system;
-                                changed(i) => {
-                                    root.set-theme(i);
-                                }
-                            }
-                        }
-                        Divider { }
-                        SettingRow {
                             title: I18n.en ? "Interface size" : "Tamaño de la interfaz";
-                            description: I18n.en ? "Adjust the size of Vermar" : "Ajusta el tamaño de Vermar";
                             SizePicker {
                                 current: root.ui-size;
                                 changed(i) => {
@@ -2613,54 +3031,25 @@ export component Settings inherits Window {
                                 }
                             }
                         }
-                        Divider { }
-                        // Con la apariencia del sistema, un tema para cada modo.
-                        if root.follow-system || root.theme == 0: ThemeRow {
-                            title: !root.follow-system ? (I18n.en ? "Theme" : "Tema")
-                                : I18n.en ? "Light theme" : "Tema claro";
-                            themes: root.light-themes;
-                            current: root.light-theme;
-                            picked(id) => {
-                                root.pick-theme(id, false);
-                            }
-                        }
-                        if root.follow-system: Divider { }
-                        if root.follow-system || root.theme == 1: ThemeRow {
-                            title: !root.follow-system ? (I18n.en ? "Theme" : "Tema")
-                                : I18n.en ? "Dark theme" : "Tema oscuro";
-                            themes: root.dark-themes;
-                            current: root.dark-theme;
-                            picked(id) => {
-                                root.pick-theme(id, true);
-                            }
-                        }
-                        if root.themes-error != "": VerticalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            padding-bottom: 10px;
-                            Text {
-                                text: root.themes-error;
-                                font-size: 11px;
-                                color: Theme.danger;
-                                overflow: elide;
-                            }
-                        }
                     }
                 }
 
                 // --- Atajos y comandos ---
                 if root.search == "" && root.page == 1: VerticalLayout {
-                    spacing: 14px;
-                    PageTitle {
-                        title: I18n.en ? "Shortcuts & Commands" : "Atajos y comandos";
-                        subtitle: I18n.en ? "Enable commands and assign aliases or hotkeys." : "Activa comandos y asigna alias o atajos rápidos.";
-                    }
+                    spacing: 10px;
                     SearchBox {
                         placeholder-text: I18n.en ? "Filter by name, tool, or alias…" : "Filtrar por nombre, herramienta o alias…";
                         text <=> root.commands-filter;
                         edited(text) => {
                             root.commands-filter-edited(text);
                         }
+                    }
+                    Text {
+                        text: I18n.en
+                            ? "Point to a command to give it an alias or a hotkey."
+                            : "Pasa el mouse por un comando para ponerle un alias o un atajo.";
+                        font-size: 11px;
+                        color: Theme.faint;
                     }
                     if root.commands.length == 0: Text {
                         text: I18n.en
@@ -2672,8 +3061,9 @@ export component Settings inherits Window {
                     if root.commands.length > 0: ItemList {
                         filter: root.commands-filter;
                         // Cabe en la ventana: solo se desplaza la lista.
-                        max-h: 328px;
+                        max-h: 366px;
                         items: root.commands;
+                        recording: root.recording-key;
                         on-count: root.commands-on;
                         set-all(on) => {
                             root.items-set-all("commands", on);
@@ -2693,46 +3083,221 @@ export component Settings inherits Window {
                     }
                 }
 
-                // --- Página de herramienta (estilo Raycast Extensions) ---
-                if root.search == "" && root.page >= 10: VerticalLayout {
-                    spacing: 14px;
+                // --- Página de herramienta ---
+                if root.on-tool: VerticalLayout {
+                    spacing: 12px;
 
-                    // Cabecera centrada estilo Raycast: ícono grande 1:1, título y descripción balanceada.
-                    VerticalLayout {
-                        spacing: 8px;
-                        padding-top: 2px;
-                        padding-bottom: 10px;
-                        HorizontalLayout {
-                            alignment: center;
-                            if root.tool.has-icon: Image {
-                                width: 68px;
-                                height: 68px;
-                                source: root.tool.icon;
+                    // Una sola franja: el ícono, el nombre, qué hace y su control
+                    // (el interruptor o, si es de la Tienda, el menú ⋯).
+                    Card {
+                        tool-strip := HorizontalLayout {
+                            // Slint no agranda la fila si la descripción ocupa más de una
+                            // línea (las de algunas extensiones), así que se calcula.
+                            property <int> lines: max(1, ceil(root.tool.description.character-count * 6px / max(1px, tool-info.width)));
+                            min-height: 48px + self.lines * 16px;
+                            padding: 12px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                if root.tool.has-icon: Image {
+                                    width: 40px;
+                                    height: 40px;
+                                    source: root.tool.icon;
+                                }
+                                if !root.tool.has-icon: GlyphTile {
+                                    name: root.tool.glyph;
+                                    size: 40px;
+                                }
                             }
-                            if !root.tool.has-icon: GlyphTile {
-                                name: root.tool.glyph;
-                                size: 68px;
+                            tool-info := VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text {
+                                    text: root.tool.name;
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: root.tool.description;
+                                    font-size: 12px;
+                                    color: Theme.dim;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                if root.tool.core: Text {
+                                    text: I18n.en ? "Built into Vermar" : "Incluida en Vermar";
+                                    font-size: 11px;
+                                    color: Theme.faint;
+                                }
+                                if root.tool.store: MoreButton {
+                                    label: I18n.en ? "More options" : "Más opciones";
+                                    first: I18n.en ? "View in Store" : "Ver en la Tienda";
+                                    second: I18n.en ? "Uninstall" : "Desinstalar";
+                                    danger: true;
+                                    first-clicked => {
+                                        root.tool-open-store();
+                                    }
+                                    second-clicked => {
+                                        root.tool-uninstall();
+                                    }
+                                }
+                                // Prendida o apagada (las de la Tienda se desinstalan
+                                // con el menú ⋯).
+                                if !root.tool.core && !root.tool.store: Toggle {
+                                    checked: root.tool.active;
+                                    toggled => {
+                                        root.tool-set-active(self.checked);
+                                    }
+                                }
                             }
                         }
-                        Rectangle {
-                            height: 2px;
+                    }
+
+                    // --- Calculadora ---
+                    if root.tool-id == "calc": Card {
+                        SettingRow {
+                            title: I18n.en ? "Base currency" : "Moneda base";
+                            description: I18n.en ? "For conversions with no target, like “100 usd”" : "Para conversiones sin destino, como «100 usd»";
+                            Dropdown {
+                                options: root.currencies;
+                                current: root.currency;
+                                changed(i) => {
+                                    root.set-currency(i);
+                                }
+                            }
                         }
-                        Text {
-                            text: root.tool.name;
-                            font-size: 24px;
-                            font-weight: 600;
-                            color: Theme.text;
-                            horizontal-alignment: center;
+                    }
+                    if root.tool-id == "calc": VerticalLayout {
+                        spacing: 4px;
+                        SectionHeading {
+                            text: I18n.en ? "Try typing" : "Prueba a escribir";
                         }
-                        HorizontalLayout {
-                            padding-left: 48px;
-                            padding-right: 48px;
-                            Text {
-                                text: root.tool.description;
-                                font-size: 13px;
-                                color: Theme.dim;
-                                horizontal-alignment: center;
-                                wrap: word-wrap;
+                        Card {
+                            for example[i] in [
+                                { typed: "200 * 15%", result: "30" },
+                                { typed: I18n.en ? "2.5 * (3 + 4)" : "2,5 * (3 + 4)", result: I18n.en ? "17.5" : "17,5" },
+                                { typed: I18n.en ? "10 km to mi" : "10 km a mi", result: I18n.en ? "6.2137119224 mi" : "6,2137119224 mi" },
+                                { typed: "100 usd", result: (I18n.en ? "Today's value in " : "Lo que valen hoy en ") + root.currency-code },
+                                { typed: I18n.en ? "50 eur to usd" : "50 eur en usd", result: I18n.en ? "From one currency to another" : "De una moneda a otra" },
+                            ]: VerticalLayout {
+                                if i > 0: Divider { }
+                                ExampleRow {
+                                    typed: example.typed;
+                                    result: example.result;
+                                }
+                            }
+                        }
+                    }
+
+                    // --- Búsqueda web ---
+                    if root.tool-id == "web": Card {
+                        SettingRow {
+                            title: I18n.en ? "Search engines" : "Buscadores";
+                            description: I18n.en
+                                ? "Type the prefix and your search: “yt lofi”."
+                                : "Escribe el prefijo y lo que buscas: «yt lofi».";
+                            SButton {
+                                text: I18n.en ? "Add engine" : "Agregar buscador";
+                                enabled: !root.engine-editing;
+                                clicked => {
+                                    root.engine-new();
+                                }
+                            }
+                        }
+                        if root.engine-editing: VerticalLayout {
+                            Divider { }
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 10px;
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text {
+                                        text: I18n.en ? "Prefix" : "Prefijo";
+                                        width: 68px;
+                                        font-size: 13px;
+                                        color: Theme.dim;
+                                        vertical-alignment: center;
+                                    }
+                                    SInput {
+                                        width: 90px;
+                                        text <=> root.engine-prefix;
+                                        placeholder-text: I18n.en ? "e.g. ama" : "p. ej. ml";
+                                    }
+                                    Text {
+                                        text: I18n.en ? "Name" : "Nombre";
+                                        font-size: 13px;
+                                        color: Theme.dim;
+                                        vertical-alignment: center;
+                                    }
+                                    SInput {
+                                        horizontal-stretch: 1;
+                                        text <=> root.engine-name;
+                                        placeholder-text: I18n.en ? "e.g. Amazon" : "p. ej. Mercado Libre";
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text {
+                                        text: I18n.en ? "Address" : "Dirección";
+                                        width: 68px;
+                                        font-size: 13px;
+                                        color: Theme.dim;
+                                        vertical-alignment: center;
+                                    }
+                                    SInput {
+                                        horizontal-stretch: 1;
+                                        text <=> root.engine-url;
+                                        placeholder-text: I18n.en ? "https://www.example.com/search?q={q}" : "https://www.ejemplo.com/buscar?q={q}";
+                                        accepted => {
+                                            root.engine-save();
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: root.engine-error != "" ? root.engine-error
+                                        : I18n.en
+                                        ? "Search for something on the site, copy the address, and put {q} where your search appears."
+                                        : "Busca algo en el sitio, copia la dirección y pon {q} donde sale lo que buscaste.";
+                                    color: root.engine-error != "" ? Theme.danger : Theme.faint;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    alignment: end;
+                                    spacing: 8px;
+                                    SButton {
+                                        text: I18n.en ? "Cancel" : "Cancelar";
+                                        clicked => {
+                                            root.engine-editing = false;
+                                        }
+                                    }
+                                    SButton {
+                                        text: I18n.en ? "Save" : "Guardar";
+                                        primary: true;
+                                        clicked => {
+                                            root.engine-save();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for engine in root.engines: VerticalLayout {
+                            Divider { }
+                            EditableRow {
+                                chip: engine.prefix;
+                                title: engine.name;
+                                detail: engine.site;
+                                edit => {
+                                    root.engine-edit(engine.prefix);
+                                }
+                                delete => {
+                                    root.engine-delete(engine.prefix);
+                                }
                             }
                         }
                     }
@@ -2784,6 +3349,7 @@ export component Settings inherits Window {
                         }
                         ItemList {
                             items: root.apps;
+                            recording: root.recording-key;
                             on-count: root.apps-on;
                             set-all(on) => {
                                 root.items-set-all("apps", on);
@@ -2853,7 +3419,6 @@ export component Settings inherits Window {
                         Card {
                             SettingRow {
                                 title: I18n.en ? "Ignored folders" : "Carpetas ignoradas";
-                                description: I18n.en ? "Skipped during indexing." : "No se recorren durante el indexado.";
                             }
                             RemovableList {
                                 values: root.files-ignore;
@@ -2874,7 +3439,6 @@ export component Settings inherits Window {
                     if root.tool-id == "windows": Card {
                         SettingRow {
                             title: I18n.en ? "Gap between windows" : "Espacio entre ventanas";
-                            description: I18n.en ? "Between side-by-side windows." : "Entre ventanas que están lado a lado.";
                             Segmented {
                                 options: [I18n.en ? "None" : "Ninguno", "4 px", "8 px", "16 px"];
                                 current: root.wm-gap;
@@ -2886,7 +3450,6 @@ export component Settings inherits Window {
                         Divider { }
                         SettingRow {
                             title: I18n.en ? "Screen margin" : "Margen de la pantalla";
-                            description: I18n.en ? "Between windows and the screen edge." : "Entre las ventanas y el borde.";
                             Segmented {
                                 options: [I18n.en ? "None" : "Ninguno", "4 px", "8 px", "16 px"];
                                 current: root.wm-screen-gap;
@@ -2947,7 +3510,6 @@ export component Settings inherits Window {
                         Divider { }
                         SettingRow {
                             title: I18n.en ? "Names per group" : "Nombres por grupo";
-                            description: I18n.en ? "How many each group shows." : "Cuántos muestra cada grupo.";
                             Segmented {
                                 options: ["5", "10", "25", I18n.en ? "All" : "Todos"];
                                 current: root.colors-names;
@@ -2999,8 +3561,7 @@ export component Settings inherits Window {
                         }
                         Divider { }
                         SettingRow {
-                            title: I18n.en ? "Primary action" : "Acción principal";
-                            description: I18n.en ? "What Enter does." : "Lo que hace Enter.";
+                            title: I18n.en ? "When you press Enter" : "Al presionar Enter";
                             Segmented {
                                 options: [I18n.en ? "Copy" : "Copiar", I18n.en ? "Paste" : "Pegar"];
                                 current: root.tr-paste;
@@ -3016,14 +3577,12 @@ export component Settings inherits Window {
                     if root.tool-id == "translate": Card {
                         for lang[i] in root.tr-quick: VerticalLayout {
                             if i > 0: Divider { }
-                            SettingRow {
-                                title: lang;
-                                SButton {
-                                    text: I18n.en ? "Remove" : "Quitar";
-                                    enabled: root.tr-quick.length > 1;
-                                    clicked => {
-                                        root.tr-quick-remove(i);
-                                    }
+                            RemovableRow {
+                                text: lang;
+                                // Siempre queda al menos uno.
+                                enabled: root.tr-quick.length > 1;
+                                remove => {
+                                    root.tr-quick-remove(i);
                                 }
                             }
                         }
@@ -3074,7 +3633,6 @@ export component Settings inherits Window {
                             Divider { }
                             SettingRow {
                                 title: I18n.en ? "History limit" : "Límite del historial";
-                                description: I18n.en ? "Maximum number of saved items." : "Cuántos elementos se guardan.";
                                 NumberStepper {
                                     minimum: 10;
                                     maximum: 2000;
@@ -3178,51 +3736,16 @@ export component Settings inherits Window {
                                 }
                             }
                         }
-                        for snippet in root.snippets: snippet-row := VerticalLayout {
-                            property <bool> confirm: false;
+                        for snippet in root.snippets: VerticalLayout {
                             Divider { }
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 12px;
-                                height: 46px;
-                                spacing: 10px;
-                                Text {
-                                    text: snippet.keyword;
-                                    font-weight: 600;
-                                    font-size: 13px;
-                                    vertical-alignment: center;
-                                    color: Theme.text;
+                            EditableRow {
+                                chip: snippet.keyword;
+                                detail: snippet.preview;
+                                edit => {
+                                    root.snippet-edit(snippet.keyword);
                                 }
-                                Text {
-                                    text: snippet.preview;
-                                    font-size: 12px;
-                                    color: Theme.faint;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    SButton {
-                                        text: I18n.en ? "Edit" : "Editar";
-                                        clicked => {
-                                            root.snippet-edit(snippet.keyword);
-                                        }
-                                    }
-                                }
-                                VerticalLayout {
-                                    alignment: center;
-                                    SButton {
-                                        text: snippet-row.confirm
-                                            ? (I18n.en ? "Delete?" : "¿Borrar?")
-                                            : (I18n.en ? "Delete" : "Borrar");
-                                        clicked => {
-                                            if (snippet-row.confirm) {
-                                                root.snippet-delete(snippet.keyword);
-                                            }
-                                            snippet-row.confirm = !snippet-row.confirm;
-                                        }
-                                    }
+                                delete => {
+                                    root.snippet-delete(snippet.keyword);
                                 }
                             }
                         }
@@ -3378,7 +3901,6 @@ export component Settings inherits Window {
                             Divider { }
                             SettingRow {
                                 title: I18n.en ? "Your Library default view" : "Vista inicial de Tu biblioteca";
-                                description: I18n.en ? "Filter selected when opening Your Library." : "Con qué filtro se abre.";
                                 Dropdown {
                                     options: root.spotify-libraries;
                                     current: root.spotify-library;
@@ -3456,6 +3978,7 @@ export component Settings inherits Window {
                     }
                     if root.tool-commands.length > 0: ItemList {
                         items: root.tool-commands;
+                        recording: root.recording-key;
                         on-count: root.tool-commands-on;
                         set-all(on) => {
                             root.items-set-all("tool", on);
@@ -3509,7 +4032,6 @@ export component Settings inherits Window {
                     Card {
                         SettingRow {
                             title: I18n.en ? "Memory usage" : "Uso de memoria";
-                            description: I18n.en ? "What Vermar is using right now." : "Lo que usa Vermar en este momento.";
                             Text {
                                 text: root.memory;
                                 font-size: 14px;

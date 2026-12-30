@@ -33,7 +33,7 @@ language = "system"
 
 # Modo: "system" (el de Windows), "light" o "dark".
 theme = "system"
-# Tema de color para cada modo (la lista está en Ajustes > General). Puedes
+# Tema de color para cada modo (la lista está en Ajustes > Apariencia). Puedes
 # crear los tuyos en %APPDATA%\vermar\themes (ver themes.toml en el repositorio).
 theme_dark = "raycast-dark"
 theme_light = "raycast-light"
