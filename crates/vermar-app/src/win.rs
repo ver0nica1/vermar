@@ -1161,6 +1161,13 @@ unsafe extern "system" fn title_bar_proc(
                 // …y se le quita solo la barra: arriba, el contenido empieza
                 // en el borde de la ventana.
                 params.rgrc[0].top = top;
+                // A los lados y abajo Windows deja además una línea visible: el
+                // contenido la cubre, para que el rojo del botón de cerrar
+                // llegue hasta el borde.
+                let line = visible_border(hwnd);
+                params.rgrc[0].left -= line;
+                params.rgrc[0].right += line;
+                params.rgrc[0].bottom += line;
                 result
             }
             // winit limita el tamaño al de Slint más una barra de título que
@@ -1191,6 +1198,32 @@ unsafe extern "system" fn title_bar_proc(
             _ => DefSubclassProc(hwnd, msg, wparam, lparam),
         }
     }
+}
+
+/// Grosor (en píxeles) de la línea que Windows deja alrededor de una ventana
+/// con marco: 1, o más en pantallas con mucha escala.
+fn visible_border(hwnd: HWND) -> i32 {
+    use windows::Win32::Graphics::Dwm::DWMWA_VISIBLE_FRAME_BORDER_THICKNESS;
+    let mut line = 0u32;
+    // SAFETY: consulta de solo lectura sobre una ventana nuestra.
+    let read = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
+            &mut line as *mut u32 as *mut _,
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    // En Windows 10 no existe: la línea es siempre de 1.
+    if read.is_ok() { line.clamp(1, 4) as i32 } else { 1 }
+}
+
+/// Tamaño del interior de una ventana, en píxeles físicos.
+pub fn client_size(hwnd: HWND) -> Option<(i32, i32)> {
+    let mut r = RECT::default();
+    // SAFETY: consulta de solo lectura sobre una ventana nuestra.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut r) }.ok()?;
+    Some((r.right, r.bottom))
 }
 
 /// Pide cerrar la ventana como la ✕ de Windows (pasa por su
@@ -1271,12 +1304,13 @@ pub fn pick_image(owner: Option<HWND>) -> Option<String> {
     }
 }
 
-/// Pinta la barra de título (y el borde) con los colores del tema: fondo
-/// `caption` y texto `text`, en RGBA de 0 a 1. Windows 11 lo permite; en
-/// Windows 10 no hace nada (queda la barra clara u oscura normal).
+/// Pinta la barra de título con los colores del tema: fondo `caption` y texto
+/// `text`, en RGBA de 0 a 1, y quita la línea del borde (alrededor del rojo del
+/// botón de cerrar se veía como un espacio). Windows 11 lo permite; en Windows
+/// 10 no hace nada (queda la barra clara u oscura normal).
 pub fn set_title_bar_colors(hwnd: HWND, caption: [f32; 4], text: [f32; 4]) {
     use windows::Win32::Graphics::Dwm::{
-        DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR,
+        DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE, DWMWA_TEXT_COLOR,
     };
     // COLORREF: 0x00BBGGRR.
     let colorref = |c: [f32; 4]| -> u32 {
@@ -1285,7 +1319,7 @@ pub fn set_title_bar_colors(hwnd: HWND, caption: [f32; 4], text: [f32; 4]) {
     };
     for (attr, value) in [
         (DWMWA_CAPTION_COLOR, colorref(caption)),
-        (DWMWA_BORDER_COLOR, colorref(caption)),
+        (DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE),
         (DWMWA_TEXT_COLOR, colorref(text)),
     ] {
         // SAFETY: solo cambia un atributo de nuestra propia ventana.

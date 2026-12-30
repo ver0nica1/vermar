@@ -153,12 +153,14 @@ fn finish_when_ready(attempt: u32) {
             win::set_title_bar_colors(h, colors.background, colors.text);
             win::set_window_icon(h);
             win::remove_title_bar(h);
-            if let Some((x, y, w, _)) = win::outer_rect(h) {
+            if let (Some((x, y, w, _)), Some((inside, _))) = (win::outer_rect(h), win::client_size(h)) {
                 // winit le sumó el alto de una barra que ya no tiene. A los
-                // lados y abajo queda el borde invisible de Windows.
+                // lados y abajo queda el borde invisible de Windows; el
+                // interior mide justo lo del diseño.
                 let scale = win::monitor_scale(h);
-                let border = ((w as f32 - WIDTH * scale) / 2.0).max(0.0);
-                win::set_rect(h, x, y, w, (HEIGHT * scale + border).round() as i32);
+                let border = ((w - inside) / 2).max(0);
+                let (width, height) = ((WIDTH * scale).round() as i32, (HEIGHT * scale).round() as i32);
+                win::set_rect(h, x, y, width + 2 * border, height + border);
             }
             if let Some(window) = WINDOW.with(|w| w.borrow().as_ref().map(|s| s.clone_strong())) {
                 let scale = win::monitor_scale(h);
