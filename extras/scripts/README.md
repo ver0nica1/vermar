@@ -8,13 +8,13 @@ Vermar no lista las subcarpetas.
 ## Spotify
 
 Ya no son scripts: está integrado en Vermar. Escribe `sp` para ver lo que suena y los
-controles, o busca "Spotify:" para los comandos sueltos (ver el README principal). Responde al
+controles, o busca "Spotify:" para los comandos sueltos (ver `docs/guia.md`). Responde al
 instante, sin esperar a PowerShell.
 
 ## Traducir
 
 Ya no es un script: está integrado en Vermar. Escribe `tr` (o `traducir`) y el texto, y
-la traducción aparece en la lista mientras escribes (ver el README principal).
+la traducción aparece en la lista mientras escribes (ver `docs/guia.md`).
 
 ## Volumen
 

@@ -1,0 +1,4 @@
+# La librería de Visual C++ va dentro de vermar.exe: así abre también en un PC
+# que no la tiene instalada.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
