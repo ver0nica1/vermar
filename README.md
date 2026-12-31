@@ -67,4 +67,5 @@ conecta con las extensiones de Raycast. No está afiliado a Raycast.
 
 ## Licencia
 
-[MIT](LICENSE) · [Licencias de otros proyectos](LICENCIAS.txt)
+El código de Vermar tiene licencia [MIT](LICENSE). El instalador se comparte con la GPL 3, porque usa
+[Slint](https://slint.dev). Más en [Licencias de otros proyectos](LICENCIAS.txt).
