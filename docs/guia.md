@@ -356,9 +356,14 @@ usuario, sin permisos de administrador:
 
 Vermar arranca al iniciar sesión; se apaga en Ajustes.
 
-Para actualizar, abre el instalador nuevo: cierra Vermar y lo reemplaza. Para desinstalar, usa
-"Aplicaciones instaladas": al final pregunta si también quieres borrar tu configuración, notas,
-scripts e historial.
+Las versiones nuevas llegan solas (desde la 0.3.0): una vez al día Vermar mira en GitHub si hay
+una, la baja, comprueba su huella SHA-256 y la instala cuando llevas 2 minutos sin usar el PC (si
+pasa un día sin poder, le bastan 20 segundos). Tu configuración no se toca. Se apaga en
+**Ajustes → General**, y en **Acerca de** puedes buscarlas tú. También puedes abrir el instalador
+nuevo a mano.
+
+Para desinstalar, usa "Aplicaciones instaladas": al final pregunta si también quieres borrar tu
+configuración, notas, scripts e historial.
 
 Si estás cambiando el código, `scripts\install.ps1` instala directamente lo que compilaste.
 
@@ -413,7 +418,7 @@ se pudo guardar.
 
 | Sección | Qué se ajusta |
 |---|---|
-| **General** | Abrir al iniciar sesión, ícono en la bandeja, idioma y atajo global (haz clic en el campo y presiona la combinación; **Restaurar** vuelve a `Alt+\|`) |
+| **General** | Abrir al iniciar sesión, ícono en la bandeja, actualizaciones automáticas, idioma y atajo global (haz clic en el campo y presiona la combinación; **Restaurar** vuelve a `Alt+\|`) |
 | **Apariencia** | Automático (el modo de Windows), claro u oscuro, con Vermar en miniatura; un tema de color para cada modo; tamaño de la interfaz (pequeño, mediano, grande) y modo de ventana (compacto o expandido) |
 | **Atajos y comandos** | Cada comando y script: activo o no, alias y atajo |
 | **Aplicaciones** | Cada app con su ícono: alias, atajo propio y si aparece en la búsqueda. Carpetas de apps portables (.exe) y **Actualizar** |
@@ -423,7 +428,7 @@ se pudo guardar.
 | **Buscar archivos** | Activarla, carpetas extra, nombres de carpetas a ignorar, **Reconstruir** el índice y su estado |
 | **Snippets** | Crear, editar y borrar snippets |
 | **Scripts propios** | La carpeta de scripts |
-| **Acerca de** | Versión y memoria en uso |
+| **Acerca de** | Versión, **Buscar actualizaciones** y memoria en uso |
 
 Arriba a la izquierda hay un buscador de ajustes. Cada cambio se valida antes de guardarse:
 el atajo necesita Ctrl, Alt o Win (salvo F1–F24), no puede chocar con el principal ni con el de

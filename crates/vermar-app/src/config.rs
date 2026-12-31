@@ -28,6 +28,9 @@ start_at_login = true
 # Ícono junto al reloj (clic: abrir; clic derecho: menú).
 tray_icon = true
 
+# Instalar solas las versiones nuevas de Vermar, cuando no lo estés usando.
+auto_update = true
+
 # Idioma: "system" (el de Windows), "es" (español) o "en" (inglés).
 language = "system"
 
@@ -209,6 +212,8 @@ pub struct Config {
     /// `None` si el archivo no lo dice: entonces no se toca el registro.
     pub start_at_login: Option<bool>,
     pub tray_icon: bool,
+    /// Bajar e instalar solas las versiones nuevas (ver `update`).
+    pub auto_update: bool,
     pub language: Language,
     pub theme: Theme,
     /// Tema de color (su `id`) para el modo oscuro y para el claro.
@@ -533,6 +538,8 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
         start_at_login: Option<bool>,
         #[serde(default = "default_true")]
         tray_icon: bool,
+        #[serde(default = "default_true")]
+        auto_update: bool,
         #[serde(default)]
         language: Language,
         #[serde(default)]
@@ -649,6 +656,7 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
         hotkey: raw.hotkey,
         start_at_login: raw.start_at_login,
         tray_icon: raw.tray_icon,
+        auto_update: raw.auto_update,
         language: raw.language,
         theme: raw.theme,
         theme_dark: raw.theme_dark.trim().to_string(),
@@ -775,7 +783,7 @@ mod tests {
         let cfg = parse("hotkey = \"Alt+Space\"\n[files]\nfolders = ['D:\\P']").unwrap();
         assert_eq!(cfg.hotkey, "Alt+Space");
         assert_eq!(cfg.start_at_login, None);
-        assert!(cfg.tray_icon);
+        assert!(cfg.tray_icon && cfg.auto_update);
         assert_eq!(cfg.files.folders, [PathBuf::from(r"D:\P")]);
         assert!(cfg.web_search.iter().any(|(k, _)| k == "g"));
         assert!(cfg.items.is_empty());

@@ -57,6 +57,8 @@ roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
 serde_json = "1"
+# Buscar y bajar las versiones nuevas (el mismo cliente de las demás crates).
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 # Editar config.toml desde la ventana de ajustes sin perder tus comentarios
 # ni el orden del archivo.
 toml_edit = "0.25"
@@ -76,6 +78,7 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",

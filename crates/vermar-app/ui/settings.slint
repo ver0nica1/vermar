@@ -2193,6 +2193,7 @@ export component Settings inherits Window {
     // --- General ---
     in-out property <bool> start-at-login;
     in-out property <bool> tray-icon;
+    in-out property <bool> auto-update;
     in property <int> language; // 0 sistema, 1 español, 2 inglés
     callback set-language(int);
     // Moneda que usa la calculadora cuando no se escribe a cuál convertir.
@@ -2523,10 +2524,15 @@ export component Settings inherits Window {
     // --- Acerca de ---
     in property <string> version;
     in property <string> memory;
+    in property <string> update-status;
+    in property <string> update-button;
+    in property <bool> update-enabled;
 
     callback search-edited(string);
     callback set-start-at-login(bool);
     callback set-tray-icon(bool);
+    callback set-auto-update(bool);
+    callback update-clicked();
     callback hotkey-recording(bool);
     callback hotkey-recorded(string, bool, bool, bool, bool);
     callback reset-hotkey();
@@ -2852,6 +2858,16 @@ export component Settings inherits Window {
                                 checked <=> root.tray-icon;
                                 toggled => {
                                     root.set-tray-icon(self.checked);
+                                }
+                            }
+                        }
+                        Divider { }
+                        SettingRow {
+                            title: I18n.en ? "Update Vermar automatically" : "Actualizar Vermar automáticamente";
+                            Toggle {
+                                checked <=> root.auto-update;
+                                toggled => {
+                                    root.set-auto-update(self.checked);
                                 }
                             }
                         }
@@ -4030,6 +4046,21 @@ export component Settings inherits Window {
                         }
                     }
                     Card {
+                        SettingRow {
+                            title: I18n.en ? "Updates" : "Actualizaciones";
+                            description: root.update-status;
+                            VerticalLayout {
+                                alignment: center;
+                                SButton {
+                                    text: root.update-button;
+                                    enabled: root.update-enabled;
+                                    clicked => {
+                                        root.update-clicked();
+                                    }
+                                }
+                            }
+                        }
+                        Divider { }
                         SettingRow {
                             title: I18n.en ? "Memory usage" : "Uso de memoria";
                             Text {

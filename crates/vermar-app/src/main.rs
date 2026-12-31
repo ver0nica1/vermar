@@ -27,6 +27,7 @@ mod tools;
 mod translate_ui;
 mod tray;
 mod traymenu;
+mod update;
 mod usage;
 mod watch;
 mod welcome;
@@ -357,6 +358,7 @@ fn go_live(restarting: bool, welcome: bool) {
         }
         deferred_app.files.start_indexing();
         if !bench_enabled() {
+            update::start();
             let wanted = deferred_app.config.borrow().start_at_login;
             let _ = std::thread::Builder::new()
                 .name("autostart".into())
@@ -1106,6 +1108,9 @@ fn show(app: &App, pressed_at: Option<Instant>) {
     boottrace::mark("abrir: listo");
     boottrace::doing("esperando");
     fade(app, true);
+    if let Some(news) = update::take_news() {
+        toast(app, Toast::Success, news);
+    }
 
     // Medición del tiempo de apertura: tiempo desde el atajo hasta que el
     // bucle de eventos terminó de procesar el show (incluye el primer dibujo).

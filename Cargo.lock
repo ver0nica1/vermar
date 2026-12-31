@@ -4655,7 +4655,7 @@ dependencies = [
 
 [[package]]
 name = "vermar"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "embed-resource",
  "png",
@@ -4668,6 +4668,7 @@ dependencies = [
  "slint-build",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
+ "ureq",
  "vermar-apps",
  "vermar-calc",
  "vermar-clipboard",
@@ -4694,7 +4695,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-apps"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "vermar-core",
  "windows",
@@ -4702,7 +4703,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-calc"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4712,7 +4713,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-clipboard"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4722,7 +4723,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-colors"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "vermar-clipboard",
  "vermar-core",
@@ -4731,14 +4732,14 @@ dependencies = [
 
 [[package]]
 name = "vermar-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "nucleo-matcher",
 ]
 
 [[package]]
 name = "vermar-editors"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "vermar-core",
@@ -4747,7 +4748,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-extensions"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4758,7 +4759,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-files"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "vermar-core",
  "windows",
@@ -4766,7 +4767,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-fonts"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "ttf-parser",
@@ -4777,7 +4778,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-media"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "ureq",
@@ -4788,7 +4789,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-notes"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "png",
  "pulldown-cmark",
@@ -4800,7 +4801,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-processes"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "vermar-core",
  "windows",
@@ -4808,7 +4809,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-scripts"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "vermar-clipboard",
  "vermar-core",
@@ -4817,7 +4818,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-secret"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "vermar-core",
  "windows",
@@ -4825,7 +4826,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-snippets"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "emojis",
  "vermar-core",
@@ -4834,7 +4835,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-svgl"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "ureq",
@@ -4844,7 +4845,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-system"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "vermar-core",
  "windows",
@@ -4852,7 +4853,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-translate"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "ureq",
@@ -4862,7 +4863,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-web"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "percent-encoding",
  "vermar-core",
@@ -4870,7 +4871,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-wm"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "vermar-core",
  "windows",
@@ -4878,7 +4879,7 @@ dependencies = [
 
 [[package]]
 name = "vermar-zoom"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "vermar-core",
  "vermar-secret",

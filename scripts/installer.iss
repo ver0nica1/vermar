@@ -70,6 +70,9 @@ Filename: "{app}\vermar.exe"; Description: "{cm:LaunchProgram,Vermar}"; Flags: n
 Type: filesandordirs; Name: "{app}\bridge"
 
 [Code]
+var
+  Installed: Boolean;
+
 procedure CloseVermar;
 var
   Code: Integer;
@@ -83,6 +86,22 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   CloseVermar;
   Result := '';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    Installed := True;
+end;
+
+// Una actualización automática que no se pudo terminar: Vermar ya se cerró
+// para actualizarse, así que se vuelve a abrir el que había.
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if WizardSilent and not Installed then
+    Exec(ExpandConstant('{localappdata}\Programs\Vermar\vermar.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

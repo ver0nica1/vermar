@@ -396,6 +396,18 @@ const ENTRIES: &[(&str, &str, &str, &str)] = &[
         "spotify",
     ),
     ("Versión", "Version", "version acerca about", "about"),
+    (
+        "Actualizaciones",
+        "Updates",
+        "actualizar actualizacion nueva version update upgrade new",
+        "about",
+    ),
+    (
+        "Actualizar Vermar automáticamente",
+        "Update Vermar automatically",
+        "actualizaciones automaticas nueva version auto update upgrade",
+        "general",
+    ),
     ("Uso de memoria", "Memory usage", "ram memoria memory usage", "about"),
 ];
 
@@ -1020,6 +1032,7 @@ pub fn refresh() {
             .unwrap_or_else(crate::autostart::cached_enabled),
     );
     window.set_tray_icon(cfg.tray_icon);
+    window.set_auto_update(cfg.auto_update);
     window.set_language(match cfg.language {
         config::Language::System => 0,
         config::Language::Es => 1,
@@ -1122,6 +1135,10 @@ fn refresh_live(window: &Settings) {
         let mb = i18n::format_decimal(bytes as f64 / 1_048_576.0, 1);
         window.set_memory(format!("{mb} MB").into());
     }
+    let (status, button, enabled) = crate::update::status();
+    window.set_update_status(status.into());
+    window.set_update_button(button.into());
+    window.set_update_enabled(enabled);
     let Some(app) = APP.with(|a| a.borrow().clone()) else {
         return;
     };
@@ -2016,6 +2033,14 @@ fn wire(window: &Settings) {
 
     window.on_set_start_at_login(|on| save(|doc| config::set(doc, None, "start_at_login", on)));
     window.on_set_tray_icon(|on| save(|doc| config::set(doc, None, "tray_icon", on)));
+    window.on_set_auto_update(|on| save(|doc| config::set(doc, None, "auto_update", on)));
+    let weak = window.as_weak();
+    window.on_update_clicked(move || {
+        crate::update::button_clicked();
+        if let Some(window) = weak.upgrade() {
+            refresh_live(&window);
+        }
+    });
 
     // Mientras se graba un atajo, el actual se suelta: si no, Windows lo
     // atraparía antes de que llegue a la ventana.

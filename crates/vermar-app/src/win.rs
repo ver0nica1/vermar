@@ -961,6 +961,42 @@ pub fn local_time(unix: Option<i64>) -> (i64, i64, i64, i64, i64) {
     (n(time.wYear), n(time.wMonth), n(time.wDay), n(time.wHour), n(time.wMinute))
 }
 
+/// Cuánto lleva el PC sin que nadie toque el teclado ni el mouse.
+pub fn idle_time() -> std::time::Duration {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `info` es válido y dice su tamaño.
+    let ms = unsafe {
+        if GetLastInputInfo(&mut info).as_bool() {
+            GetTickCount().wrapping_sub(info.dwTime)
+        } else {
+            0
+        }
+    };
+    std::time::Duration::from_millis(ms.into())
+}
+
+/// Bytes libres en el disco de `dir`.
+pub fn free_space(dir: &std::path::Path) -> Option<u64> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut free = 0u64;
+    // SAFETY: la ruta y el número viven durante la llamada.
+    unsafe {
+        GetDiskFreeSpaceExW(
+            &windows::core::HSTRING::from(dir.as_os_str()),
+            Some(&mut free),
+            None,
+            None,
+        )
+    }
+    .ok()?;
+    Some(free)
+}
+
 /// Memoria propia de Vermar en bytes: el "conjunto de trabajo privado", lo
 /// que muestra el Administrador de tareas en la columna Memoria.
 pub fn private_memory() -> Option<usize> {
