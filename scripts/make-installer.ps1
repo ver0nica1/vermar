@@ -24,6 +24,13 @@ try {
     try { npm ci --omit=dev --no-audit --no-fund } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { throw "No se pudieron bajar las librerías del puente." }
 
+    # Los avisos de las librerías, con las versiones de ahora. Sin ese script
+    # (es solo para desarrollo) va el LICENCIAS.txt del repositorio.
+    if (Test-Path scripts\make-licenses.py) {
+        python scripts\make-licenses.py
+        if ($LASTEXITCODE -ne 0) { throw "No se pudo escribir LICENCIAS.txt." }
+    }
+
     & $iscc /Qp scripts\installer.iss
     if ($LASTEXITCODE -ne 0) { throw "No se pudo armar el instalador." }
 } finally { Pop-Location }

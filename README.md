@@ -8,7 +8,6 @@ Un buscador rápido para Windows: aprietas una tecla, escribes y listo.
 
 **Descargar:** [Windows](https://github.com/ver0nica1/vermar/releases/download/v0.2.0/Vermar-Setup-0.2.0.exe)
 
-Versión 0.2.0
 
 <img src="docs/vermar.gif" width="760" alt="Vermar en uso: convertir moneda, buscar emojis, ver logos y abrir la Tienda">
 
@@ -61,6 +60,11 @@ Para usar extensiones de Raycast, instala también [Node.js](https://nodejs.org)
 
 Todo lo demás, también cómo compilarlo, está en la [guía completa](docs/guia.md).
 
+## Créditos
+
+Vermar es una alternativa ligera a Raycast para Windows. Tiene sus propias herramientas y también se
+conecta con las extensiones de Raycast. No está afiliado a Raycast.
+
 ## Licencia
 
-[MIT](LICENSE)
+[MIT](LICENSE) · [Licencias de otros proyectos](LICENCIAS.txt)

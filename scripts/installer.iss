@@ -52,6 +52,7 @@ Type: files; Name: "{app}\uninstall.ps1"
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "..\LICENCIAS.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; El puente de las extensiones, con sus librerías.
 Source: "..\bridge\*"; DestDir: "{app}\bridge"; Flags: ignoreversion recursesubdirs createallsubdirs
 
