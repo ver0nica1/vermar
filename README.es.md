@@ -8,7 +8,7 @@
 
 Un buscador rápido para Windows: aprietas una tecla, escribes y listo.
 
-**Descargar:** [Windows](https://github.com/ver0nica1/vermar/releases/download/v0.2.1/Vermar-Setup-0.2.1.exe)
+**Descargar:** [Windows](https://github.com/ver0nica1/vermar/releases/download/v0.3.0/Vermar-Setup-0.3.0.exe)
 
 
 <img src="docs/vermar.es.gif" width="760" alt="Vermar en uso: convertir moneda, buscar emojis, ver logos y abrir la Tienda">
@@ -41,7 +41,7 @@ aparte; Raycast ya lo trae. La memoria cambia según el uso.</sub>
 
 ## Instalar
 
-1. Descarga [Vermar para Windows](https://github.com/ver0nica1/vermar/releases/download/v0.2.1/Vermar-Setup-0.2.1.exe) (Windows 10 u 11, 64 bits).
+1. Descarga [Vermar para Windows](https://github.com/ver0nica1/vermar/releases/download/v0.3.0/Vermar-Setup-0.3.0.exe) (Windows 10 u 11, 64 bits).
 2. Ábrelo y haz clic en **Instalar**. No pide permisos de administrador.
 3. Presiona la tecla `Win` y empieza a escribir.
 

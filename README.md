@@ -8,7 +8,7 @@ English · [Español](README.es.md)
 
 A fast launcher for Windows: press a key, type, done.
 
-**Download:** [Windows](https://github.com/ver0nica1/vermar/releases/download/v0.2.1/Vermar-Setup-0.2.1.exe)
+**Download:** [Windows](https://github.com/ver0nica1/vermar/releases/download/v0.3.0/Vermar-Setup-0.3.0.exe)
 
 
 <img src="docs/vermar.gif" width="760" alt="Vermar in action: converting currency, searching emojis, browsing logos, and opening the Store">
@@ -43,7 +43,7 @@ Raycast already includes it. Memory varies with use.</sub>
 
 ## Install
 
-1. Download [Vermar for Windows](https://github.com/ver0nica1/vermar/releases/download/v0.2.1/Vermar-Setup-0.2.1.exe) (Windows 10 or 11, 64-bit).
+1. Download [Vermar for Windows](https://github.com/ver0nica1/vermar/releases/download/v0.3.0/Vermar-Setup-0.3.0.exe) (Windows 10 or 11, 64-bit).
 2. Open it and click **Install**. No administrator permissions needed.
 3. Press the `Win` key and start typing.
 
