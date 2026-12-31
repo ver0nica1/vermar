@@ -74,10 +74,12 @@ impl CalcProvider {
         }
 
         // ¿Moneda?
-        let from_code = currency::normalize(from)?;
+        let from_code = currency::normalize(from, &self.base_currency)?;
         let to_code = match target {
-            Some(t) => currency::normalize(t)?,
-            // Sin destino: a la moneda base, o a USD si ya está en la base.
+            Some(t) => currency::normalize(t, &self.base_currency)?,
+            // Sin destino: a la moneda base; si ya está en la base, a USD, o a
+            // EUR si la base es USD.
+            None if from_code == "USD" && self.base_currency == "USD" => "EUR".to_string(),
             None if from_code == self.base_currency => "USD".to_string(),
             None => self.base_currency.clone(),
         };
@@ -421,6 +423,28 @@ mod tests {
             assert_eq!(item.action, Action::Copy("4000.5".into()));
             assert_eq!(item.extra_actions[0].action, Action::Copy("4000,5".into()));
         });
+    }
+
+    #[test]
+    fn sin_destino_segun_la_moneda_base() {
+        let rates = [("USD", 1.0), ("COP", 4000.0), ("EUR", 0.5), ("MXN", 20.0)];
+        let title = |base: &str, text: &str| {
+            let mut p = CalcProvider {
+                rates: RateStore::with_rates(currency::Rates {
+                    rates: rates.iter().map(|(c, r)| (c.to_string(), *r)).collect(),
+                    updated: 1_763_251_200,
+                }),
+                base_currency: base.into(),
+            };
+            i18n::with_lang(Lang::Es, || first(&mut p, text).unwrap())
+        };
+        assert_eq!(title("COP", "100 usd"), "400.000 COP");
+        assert_eq!(title("COP", "4000 pesos"), "1 USD");
+        assert_eq!(title("MXN", "100 usd"), "2.000 MXN");
+        assert_eq!(title("MXN", "20 pesos"), "1 USD");
+        assert_eq!(title("EUR", "100 usd"), "50 EUR");
+        assert_eq!(title("USD", "100 usd"), "50 EUR");
+        assert_eq!(title("USD", "100 eur"), "200 USD");
     }
 
     #[test]

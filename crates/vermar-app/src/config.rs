@@ -42,7 +42,8 @@ theme_light = "raycast-light"
 ui_size = "medium"
 
 # Moneda que se usa cuando escribes una conversión sin destino (p. ej. "100 usd").
-base_currency = "COP"
+# "system" es la del país que tiene Windows; también puede ser "COP", "MXN", "EUR"…
+base_currency = "system"
 
 # Opacidad de la ventana: 1.0 = opaca, 0.98 = ligeramente transparente.
 opacity = 1.0
@@ -364,7 +365,19 @@ fn default_opacity() -> f32 {
 }
 
 fn default_currency() -> String {
-    "COP".into()
+    SYSTEM_CURRENCY.into()
+}
+
+/// En `base_currency`: la moneda del país que tiene Windows.
+const SYSTEM_CURRENCY: &str = "system";
+
+fn resolve_currency(value: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case(SYSTEM_CURRENCY) {
+        crate::win::region_currency().unwrap_or_else(|| "USD".into())
+    } else {
+        value.to_uppercase()
+    }
 }
 
 /// `%APPDATA%\vermar` (configuración y datos pequeños que conviene respaldar).
@@ -642,7 +655,7 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
         theme_light: raw.theme_light.trim().to_string(),
         ui_size: raw.ui_size,
         window_mode: raw.window_mode,
-        base_currency: raw.base_currency.to_uppercase(),
+        base_currency: resolve_currency(&raw.base_currency),
         opacity: raw.opacity.clamp(0.5, 1.0),
         web_search: web_search.into_iter().collect(),
         apps: raw.apps,
@@ -801,13 +814,27 @@ mod tests {
         // Solo cambió esa línea: comentarios y demás claves siguen igual.
         assert!(text.contains("# Atajo global para mostrar/ocultar."));
         assert_eq!(text.lines().filter(|l| l.starts_with("hotkey")).count(), 1);
-        assert_eq!(reloaded.base_currency, "COP");
+        // De fábrica, la moneda es la del país de Windows y no una fija.
+        assert!(text.contains("base_currency = \"system\""));
+        assert_eq!(reloaded.base_currency, resolve_currency("system"));
 
         // Un valor inválido no se guarda: el archivo conserva el anterior.
         assert!(update_at(&path, |doc| set(doc, None, "theme", "violeta")).is_err());
         let after = parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(after.hotkey, "Ctrl+Alt+K");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn moneda_de_windows_o_la_elegida() {
+        let system = resolve_currency("system");
+        assert!(system.len() == 3 && system.chars().all(|c| c.is_ascii_uppercase()));
+        assert_eq!(resolve_currency("System"), system);
+        assert_eq!(resolve_currency(""), system);
+        // La que ya estaba elegida se respeta.
+        assert_eq!(resolve_currency("cop"), "COP");
+        assert_eq!(parse("base_currency = \"MXN\"").unwrap().base_currency, "MXN");
+        assert_eq!(parse("").unwrap().base_currency, system);
     }
 
     #[test]

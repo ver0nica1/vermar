@@ -116,12 +116,17 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
+/// Las monedas que se llaman "peso".
+const PESOS: &[&str] = &["ARS", "CLP", "COP", "CUP", "DOP", "MXN", "PHP", "UYU"];
+
 /// Traduce nombres comunes a códigos ISO ("dolares" → "USD").
-/// Si ya es un código de 3 letras, lo devuelve en mayúsculas.
-pub fn normalize(name: &str) -> Option<String> {
+/// Si ya es un código de 3 letras, lo devuelve en mayúsculas. "Pesos" son los
+/// de la moneda base (`base`) si ella es un peso; si no, los colombianos.
+pub fn normalize(name: &str, base: &str) -> Option<String> {
     let lower = name.trim().to_lowercase();
     let code = match lower.as_str() {
         "$" | "dolar" | "dolares" | "dólar" | "dólares" | "dollar" | "dollars" | "usd" => "USD",
+        "peso" | "pesos" if PESOS.contains(&base) => base,
         "peso" | "pesos" | "cop" => "COP",
         "euro" | "euros" | "€" | "eur" => "EUR",
         "£" | "gbp" => "GBP",
@@ -159,9 +164,13 @@ mod tests {
 
     #[test]
     fn nombres() {
-        assert_eq!(normalize("dólares").as_deref(), Some("USD"));
-        assert_eq!(normalize("mxn").as_deref(), Some("MXN"));
-        assert_eq!(normalize("kilos"), None);
+        assert_eq!(normalize("dólares", "COP").as_deref(), Some("USD"));
+        assert_eq!(normalize("mxn", "COP").as_deref(), Some("MXN"));
+        assert_eq!(normalize("kilos", "COP"), None);
+        // "Pesos" depende del país.
+        assert_eq!(normalize("pesos", "COP").as_deref(), Some("COP"));
+        assert_eq!(normalize("pesos", "MXN").as_deref(), Some("MXN"));
+        assert_eq!(normalize("pesos", "EUR").as_deref(), Some("COP"));
     }
 
     #[test]

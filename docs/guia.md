@@ -49,7 +49,7 @@ Ejemplos de lo que puedes escribir:
 | `2,5 * (3 + 4)` | `17,5` (Enter lo copia) |
 | `200 * 15%` | `30` |
 | `10 km a mi` | `6,2137… mi` |
-| `100 usd` | El valor en COP (la moneda base de la configuración) |
+| `100 usd` | El valor en la moneda de tu país (o la que elijas en Ajustes) |
 | `50 eur en usd` | Conversión entre cualquier par de monedas |
 | `yt lofi` | Busca "lofi" en YouTube |
 | `docs.rs` | Abre el sitio |
@@ -484,8 +484,8 @@ clave de cada resultado:
 # Atajo global. "Win" = la tecla Windows sola. Otros: "Alt+|", "Alt+Space", "Ctrl+Shift+Space"
 hotkey = "Win"
 
-# Moneda destino cuando escribes "100 usd" sin indicar a cuál convertir
-base_currency = "COP"
+# Moneda destino cuando escribes "100 usd" sin indicar a cuál convertir ("system" = la de tu país en Windows)
+base_currency = "system"
 
 # Opacidad de la ventana: 1.0 = opaca, 0.98 = ligeramente transparente (por defecto)
 opacity = 0.98

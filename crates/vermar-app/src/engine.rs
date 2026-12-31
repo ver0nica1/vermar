@@ -298,7 +298,10 @@ impl Engine {
 
         // Comandos de todos los proveedores, sin repetir las sugerencias.
         let start = self.results.len();
-        for (i, provider) in self.providers.iter_mut().enumerate() {
+        let mut order: Vec<usize> = (0..self.providers.len()).collect();
+        order.sort_by_key(|&i| home_rank(self.providers[i].name()));
+        for i in order {
+            let provider = &mut self.providers[i];
             if self.off_providers.contains(provider.name()) || !provider.show_on_home() {
                 continue;
             }
@@ -618,6 +621,21 @@ fn match_bonus(title: &str, typed: &str) -> u32 {
     tier * MATCH_STEP + 200 * t.min(n) / n
 }
 
+/// El lugar de cada proveedor entre los "Comandos" de la pantalla inicial (los
+/// que empatan quedan en el orden en que se cargan). Los del sistema van al
+/// final: sin sugerencias todavía, la primera fila es la que abre Enter, y no
+/// debe ser "Bloquear" ni "Apagar".
+fn home_rank(provider: &str) -> u8 {
+    match provider {
+        "store" => 0,
+        "emoji" => 1,
+        "translate" => 2,
+        "vermar" => 4,
+        "system" => 5,
+        _ => 3,
+    }
+}
+
 fn default_action_style(action: &Action, index: usize) -> ActionStyle {
     let icon = match action {
         Action::Open(_) => "app",
@@ -663,6 +681,33 @@ mod tests {
         assert!(spotify > notas);
         // Entre dos que empiezan igual, el nombre corto gana si se usan igual.
         assert!(match_bonus("spotify", "spo") > match_bonus("spotify: reproducir o pausar", "spo"));
+    }
+
+    #[test]
+    fn al_inicio_lo_util_va_primero_y_el_sistema_al_final() {
+        struct Named(&'static str);
+        impl Provider for Named {
+            fn name(&self) -> &'static str {
+                self.0
+            }
+            fn query(&mut self, _query: &mut Query, _out: &mut Vec<ResultItem>) {}
+            fn commands(&mut self, out: &mut Vec<ResultItem>) {
+                out.push(ResultItem::new(self.0, self.0, Action::Custom(0)).command());
+            }
+        }
+        let names = ["system", "vermar", "snippets", "emoji", "translate", "colors", "store"];
+        let providers = names.map(|n| Box::new(Named(n)) as Box<dyn Provider>);
+        let mut engine = Engine::new(providers.into(), Usage::load(None));
+        let found = engine.search("");
+        let keys: Vec<&str> = found.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            ["store", "emoji", "translate", "snippets", "colors", "vermar", "system"]
+        );
+        // Cada fila sigue apuntando al proveedor que la ejecuta.
+        for item in found {
+            assert_eq!(names[item.provider], item.key);
+        }
     }
 
     #[test]

@@ -1266,6 +1266,29 @@ pub fn system_language() -> vermar_core::Lang {
     }
 }
 
+/// La moneda (código ISO, p. ej. "COP") del país elegido en Windows
+/// (Configuración > Hora e idioma > Región). `None` si no tiene una.
+pub fn region_currency() -> Option<String> {
+    use windows::Win32::Globalization::{GEO_CURRENCYCODE, GetGeoInfoEx, GetUserDefaultGeoName};
+    use windows::core::PCWSTR;
+    // El país ("CO") y la moneda ("COP"), cada uno terminado en 0.
+    let mut region = [0u16; 16];
+    let mut code = [0u16; 16];
+    // SAFETY: Windows escribe como mucho lo que mide cada arreglo.
+    let written = unsafe {
+        if GetUserDefaultGeoName(&mut region) <= 0 {
+            return None;
+        }
+        GetGeoInfoEx(PCWSTR(region.as_ptr()), GEO_CURRENCYCODE, Some(&mut code))
+    };
+    let len = usize::try_from(written).ok()?.min(code.len());
+    let code = String::from_utf16_lossy(&code[..len]);
+    let code = code.trim_end_matches('\0');
+    // "XXX" es "sin moneda".
+    (code.len() == 3 && code != "XXX" && code.chars().all(|c| c.is_ascii_uppercase()))
+        .then(|| code.to_string())
+}
+
 /// Diálogo de Windows para elegir una imagen. `None` si se cancela.
 pub fn pick_image(owner: Option<HWND>) -> Option<String> {
     use windows::Win32::System::Com::{
