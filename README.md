@@ -1,71 +1,75 @@
 <div align="center">
 
-<img src="crates/vermar-app/assets/logo.png" width="96" alt="Logo de Vermar">
+<img src="crates/vermar-app/assets/logo.png" width="96" alt="Vermar logo">
 
 # Vermar
 
-Un buscador rápido para Windows: aprietas una tecla, escribes y listo.
+English · [Español](README.es.md)
 
-**Descargar:** [Windows](https://github.com/ver0nica1/vermar/releases/download/v0.2.0/Vermar-Setup-0.2.0.exe)
+A fast launcher for Windows: press a key, type, done.
+
+**Download:** [Windows](https://github.com/ver0nica1/vermar/releases/download/v0.2.1/Vermar-Setup-0.2.1.exe)
 
 
-<img src="docs/vermar.gif" width="760" alt="Vermar en uso: convertir moneda, buscar emojis, ver logos y abrir la Tienda">
+<img src="docs/vermar.gif" width="760" alt="Vermar in action: converting currency, searching emojis, browsing logos, and opening the Store">
 
 </div>
 
-## Qué hace
+## What it does
 
-- **Abre** apps, archivos, proyectos y páginas de Configuración.
-- **Calcula** y convierte unidades y monedas.
-- **Guarda** lo que copias, tus notas y tus textos frecuentes.
-- **Traduce** lo que escribes o seleccionas.
-- **Busca** emojis, colores, logos y fuentes.
-- **Controla** Spotify y entra a tus reuniones de Zoom.
-- **Crece** con la Tienda: más herramientas y extensiones de Raycast.
+- **Opens** apps, files, projects, and Windows Settings pages.
+- **Calculates** and converts units and currencies.
+- **Keeps** what you copy, your notes, and the text you use often.
+- **Translates** what you type or select.
+- **Finds** emojis, colors, logos, and fonts.
+- **Controls** Spotify and joins your Zoom meetings.
+- **Grows** with the Store: more tools and Raycast extensions.
 
-## Comparado con Raycast
+Available in English and Spanish.
+
+## Compared to Raycast
 
 | | Vermar | Raycast |
 |---|---|---|
-| Memoria en reposo | **25 MB** | 395 MB |
-| Espacio en disco | **49 MB** | 562 MB |
-| Procesos abiertos | **1** | 10 |
-| Precio | Gratis | Gratis, con plan Pro de pago |
-| Extensiones de Raycast | Sí, las que son para Windows (algunas todavía no) | Sí, todas las que son para Windows |
+| Idle memory | **25 MB** | 395 MB |
+| Disk space | **49 MB** | 562 MB |
+| Running processes | **1** | 10 |
+| Price | Free | Free, with a paid Pro plan |
+| Raycast extensions | Yes, the ones made for Windows (a few not yet) | Yes, all the ones made for Windows |
 
-<sub>Medido en diciembre de 2026 en el mismo PC con Windows 11, los dos en segundo plano y sin
-extensiones abiertas en Vermar. Raycast 2.18.1. Para usar extensiones, Vermar necesita Node.js, que se instala
-aparte; Raycast ya lo trae. La memoria cambia según el uso.</sub>
+<sub>Measured in December 2026 on the same Windows 11 PC, both in the background and with no extensions
+open in Vermar. Raycast 2.18.1. To run extensions, Vermar needs Node.js, which is installed separately;
+Raycast already includes it. Memory varies with use.</sub>
 
-## Instalar
+## Install
 
-1. Descarga [Vermar para Windows](https://github.com/ver0nica1/vermar/releases/download/v0.2.0/Vermar-Setup-0.2.0.exe) (Windows 10 u 11, 64 bits).
-2. Ábrelo y haz clic en **Instalar**. No pide permisos de administrador.
-3. Presiona la tecla `Win` y empieza a escribir.
+1. Download [Vermar for Windows](https://github.com/ver0nica1/vermar/releases/download/v0.2.1/Vermar-Setup-0.2.1.exe) (Windows 10 or 11, 64-bit).
+2. Open it and click **Install**. No administrator permissions needed.
+3. Press the `Win` key and start typing.
 
-Si Windows muestra «Windows protegió su PC», elige **Más información → Ejecutar de todas formas**:
-sale porque el instalador no está firmado.
+If Windows shows "Windows protected your PC", choose **More info → Run anyway**: it appears because the
+installer isn't signed.
 
-Para usar extensiones de Raycast, instala también [Node.js](https://nodejs.org).
+To use Raycast extensions, also install [Node.js](https://nodejs.org).
 
-## Atajos
+## Shortcuts
 
-| Tecla | Acción |
+| Key | Action |
 |---|---|
-| `Win` | Abrir o cerrar Vermar |
-| `Enter` | Abrir lo elegido |
-| `Ctrl+K` | Ver más acciones |
-| `Borrar` | Volver atrás |
-| `Ctrl+,` | Ajustes |
+| `Win` | Open or close Vermar |
+| `Enter` | Open the selected item |
+| `Ctrl+K` | See more actions |
+| `Backspace` | Go back |
+| `Ctrl+,` | Settings |
 
-Todo lo demás, también cómo compilarlo, está en la [guía completa](docs/guia.md).
+Everything else, including how to build it, is in the [full guide](docs/guia.md) (in Spanish).
 
-## Créditos
+## Credits
 
-Vermar es una alternativa ligera a Raycast para Windows. Tiene sus propias herramientas y también se
-conecta con las extensiones de Raycast. No está afiliado a Raycast.
+Vermar is a lightweight alternative to Raycast for Windows. It has its own tools and also works with
+Raycast extensions. It is not affiliated with Raycast.
 
-## Licencia
+## License
 
-El código de Vermar tiene licencia [MIT](LICENSE). El instalador se comparte con la GPL 3, porque usa
-[Slint](https://slint.dev). Más en [Licencias de otros proyectos](LICENCIAS.txt).
+Vermar's code is under the [MIT](LICENSE) license. The installer is distributed under the GPL 3 because it
+uses [Slint](https://slint.dev). More in [third-party licenses](LICENCIAS.txt).
