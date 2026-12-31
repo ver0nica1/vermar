@@ -11,7 +11,7 @@ Un buscador rápido para Windows: aprietas una tecla, escribes y listo.
 **Descargar:** [Windows](https://github.com/ver0nica1/vermar/releases/download/v0.2.1/Vermar-Setup-0.2.1.exe)
 
 
-<img src="docs/vermar.gif" width="760" alt="Vermar en uso: convertir moneda, buscar emojis, ver logos y abrir la Tienda">
+<img src="docs/vermar.es.gif" width="760" alt="Vermar en uso: convertir moneda, buscar emojis, ver logos y abrir la Tienda">
 
 </div>
 
