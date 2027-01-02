@@ -8,7 +8,7 @@
 //! mismas marcas que el historial de Windows (Win+V).
 
 mod history;
-#[cfg_attr(not(windows), path = "noclip.rs")]
+#[cfg_attr(not(windows), path = "x11clip.rs")]
 mod winclip;
 
 use std::path::PathBuf;
@@ -51,6 +51,7 @@ fn history_paused() -> bool {
 /// Ctrl+C, se lee lo copiado y el portapapeles vuelve a quedar como estaba
 /// (sin que nada de esto entre al historial). `None` si no había texto
 /// seleccionado. Espera un poco: no llamar desde la interfaz.
+#[cfg(windows)]
 pub fn copy_selection(send_copy: impl FnOnce()) -> Option<String> {
     pause_history(Duration::from_millis(2000));
     let before = winclip::sequence_number();
@@ -75,6 +76,12 @@ pub fn copy_selection(send_copy: impl FnOnce()) -> Option<String> {
     // El aviso del cambio llega un instante después: que tampoco se guarde.
     pause_history(Duration::from_millis(500));
     text.filter(|t| !t.trim().is_empty())
+}
+
+/// El texto seleccionado en la ventana que tiene el foco.
+#[cfg(not(windows))]
+pub fn copy_selection(_send_copy: impl FnOnce()) -> Option<String> {
+    winclip::read_selection(MAX_TEXT_BYTES).filter(|t| !t.trim().is_empty())
 }
 
 /// Prefijo que activa el historial en la barra de búsqueda.

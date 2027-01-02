@@ -194,6 +194,9 @@ fn select_backend() {
     use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
     let selected = slint::BackendSelector::new()
         .with_winit_window_attributes_hook(|attributes| {
+            // Opacas: así el escritorio les pone la sombra.
+            #[cfg(not(windows))]
+            let attributes = attributes.with_transparent(false);
             if CREATING_LAUNCHER.get() {
                 #[cfg(windows)]
                 let attributes = attributes.with_skip_taskbar(true);
@@ -1983,11 +1986,15 @@ fn handle_outcome(app: &App, result: Result<Outcome, String>) {
             app.logos_view.set(false);
             app.ui.set_query(SharedString::new());
             refresh_results(app, "");
+            #[cfg(windows)]
             if let Some(previous) = *app.previous.borrow() {
                 win::restore_focus(previous);
                 // Un momento para que la otra ventana reciba el foco antes de pegar.
                 slint::Timer::single_shot(Duration::from_millis(60), win::send_ctrl_v);
             }
+            // En Linux el foco lo devuelve el escritorio.
+            #[cfg(not(windows))]
+            slint::Timer::single_shot(Duration::from_millis(120), win::send_ctrl_v);
         }
         Ok(Outcome::SetQuery(text)) => {
             remember_home(app);

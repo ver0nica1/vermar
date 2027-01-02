@@ -426,7 +426,8 @@ export component NotesWindow inherits Window {
     min-height: 150px;
     // Semitransparente y en degradado: detrás se ve el desenfoque de Windows,
     // como en Raycast.
-    background: Theme.window-background;
+    // En Linux no hay desenfoque detrás: opaca.
+    background: Platform.os == OperatingSystemType.linux ? Theme.window-solid : Theme.window-background;
     // Inter (la misma de Raycast), incrustada en ui/fonts.
     default-font-family: "Inter Variable";
     default-font-size: 14px;

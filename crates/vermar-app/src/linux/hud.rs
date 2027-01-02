@@ -1,5 +1,7 @@
-//! Lo mismo que el aviso de `hud.rs`, para Linux: todavía no se muestra.
+//! Lo mismo que el aviso de `hud.rs`, para Linux: un aviso del sistema.
 
 use std::time::Duration;
 
-pub(super) fn show(_text: String, _duration: Duration) {}
+pub(super) fn show(text: String, _duration: Duration) {
+    crate::tray::notify(&text, "");
+}

@@ -2164,6 +2164,8 @@ component NavItem inherits Rectangle {
 export component Settings inherits Window {
     title: I18n.en ? "Vermar Settings" : "Ajustes de Vermar";
     icon: @image-url("icons/vermar-app.png");
+    // En Windows la barra de título se quita después (ver settings.rs).
+    no-frame: Platform.os == OperatingSystemType.linux;
     // Tamaño fijo, como la de Raycast en tamaño pequeño (crece con el tamaño
     // de la interfaz). Con el mínimo igual al máximo no se puede agrandar,
     // achicar ni maximizar: el diseño está hecho para este tamaño.
@@ -2891,7 +2893,7 @@ export component Settings inherits Window {
                                 spacing: 6px;
                                 // Como "Replace Start Menu" de Raycast: la tecla Windows
                                 // sola no se puede grabar (Windows abriría Inicio).
-                                if !(root.hotkey-keys.length == 1 && root.hotkey-keys[0] == "Win"): HotkeyPillButton {
+                                if !(Platform.os == OperatingSystemType.linux) && !(root.hotkey-keys.length == 1 && root.hotkey-keys[0] == "Win"): HotkeyPillButton {
                                     keys: [I18n.en ? "Use Windows key" : "Usar la tecla Windows", "Win"];
                                     clicked => {
                                         root.hotkey-recorded(Key.Meta, false, false, false, true);
@@ -4401,11 +4403,11 @@ export component Settings inherits Window {
                     spacing: 4px;
                     TipLine {
                         label: I18n.en ? "Shortcut:" : "Combinación:";
-                        text: I18n.en ? "Ctrl, Alt, or Win with another key" : "Ctrl, Alt o Win junto con otra tecla";
+                        text: I18n.en ? (Platform.os == OperatingSystemType.linux ? "Ctrl, Alt, or Super with another key" : "Ctrl, Alt, or Win with another key") : (Platform.os == OperatingSystemType.linux ? "Ctrl, Alt o Súper junto con otra tecla" : "Ctrl, Alt o Win junto con otra tecla");
                     }
                     TipLine {
                         label: I18n.en ? "Single key:" : "Tecla sola:";
-                        text: root.hotkey-modal-key == ""
+                        text: root.hotkey-modal-key == "" && !(Platform.os == OperatingSystemType.linux)
                             ? (I18n.en ? "F1 to F24 or the Windows key" : "F1 a F24 o la tecla Windows")
                             : (I18n.en ? "F1 to F24" : "F1 a F24");
                     }

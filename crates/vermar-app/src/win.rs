@@ -791,6 +791,20 @@ pub fn set_dark_title_bar(hwnd: HWND, dark: bool) {
     }
 }
 
+/// Elige una carpeta y sigue con `then`.
+pub fn pick_folder_then(owner: Option<HWND>, then: impl FnOnce(String) + Send + 'static) {
+    if let Some(folder) = pick_folder(owner) {
+        then(folder);
+    }
+}
+
+/// Elige una imagen y sigue con `then`.
+pub fn pick_image_then(owner: Option<HWND>, then: impl FnOnce(String) + Send + 'static) {
+    if let Some(image) = pick_image(owner) {
+        then(image);
+    }
+}
+
 /// Diálogo de Windows para elegir una carpeta. `None` si se cancela.
 pub fn pick_folder(owner: Option<HWND>) -> Option<String> {
     pick_path(owner, true)

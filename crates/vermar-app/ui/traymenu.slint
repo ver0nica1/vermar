@@ -69,7 +69,8 @@ export component TrayMenuWindow inherits Window {
     // El alto lo pone Rust según las filas (ver traymenu.rs).
     preferred-width: 240px;
     preferred-height: 300px;
-    background: Theme.window-background;
+    // En Linux no hay desenfoque detrás: opaca.
+    background: Platform.os == OperatingSystemType.linux ? Theme.window-solid : Theme.window-background;
     default-font-family: "Inter Variable";
     default-font-size: 13.5px;
 

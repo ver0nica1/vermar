@@ -108,7 +108,11 @@ libc = "0.2"
 sha2 = "0.10"
 # Preguntarle al escritorio por las pantallas y la ventana con el foco (ya lo
 # trae Slint).
-x11rb = { version = "0.13", features = ["randr", "resource_manager"] }
+x11rb = { version = "0.13", features = ["randr", "resource_manager", "shape", "xtest"] }
+# Dibujar los emojis a color con la fuente del sistema (ya lo trae Slint).
+swash = "0.2"
+# Hablar con el escritorio: avisos, permiso para pegar (ya lo trae Slint).
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 # En Linux, Slint necesita que se elija con qué hablar con el escritorio.
 slint = { version = "1", default-features = false, features = ["backend-winit-x11"] }
 

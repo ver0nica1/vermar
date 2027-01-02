@@ -172,7 +172,7 @@ pub fn apply(app: &App, new: Config) {
             let msg = if vermar_core::i18n::is_en() {
                 format!("Couldn't update Launch at Login: {e}")
             } else {
-                format!("No se pudo cambiar el inicio con Windows: {e}")
+                format!("No se pudo cambiar el inicio con el sistema: {e}")
             };
             settings::show_status(&msg, true);
         }

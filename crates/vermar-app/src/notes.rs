@@ -1865,14 +1865,16 @@ impl Editor {
                         return;
                     };
                     let owner = win::hwnd_of(ed.window.window());
-                    let Some(file) = win::pick_image(owner) else {
-                        return;
-                    };
-                    let assets = ed.store.borrow().assets_dir();
-                    match images::import_file(&assets, std::path::Path::new(&file)) {
-                        Ok(src) => ed.insert_images(i, &text, a, c, vec![src]),
-                        Err(e) => ed.toast(&e),
-                    }
+                    win::pick_image_then(owner, move |file| {
+                        let Some(ed) = editor() else {
+                            return;
+                        };
+                        let assets = ed.store.borrow().assets_dir();
+                        match images::import_file(&assets, std::path::Path::new(&file)) {
+                            Ok(src) => ed.insert_images(i, &text, a, c, vec![src]),
+                            Err(e) => ed.toast(&e),
+                        }
+                    });
                 });
             }
             "h1" | "h2" | "h3" | "p" | "bullet" | "number" | "task" | "quote" | "codeblock" => {
@@ -1952,7 +1954,13 @@ impl Editor {
                         button: slint::platform::PointerEventButton::Left,
                     });
             }
+            #[cfg(windows)]
             win::start_window_drag(h, edge);
+            #[cfg(not(windows))]
+            if let Some(ed) = editor() {
+                let _ = h;
+                win::start_window_drag(ed.window.window(), edge);
+            }
         });
     }
 

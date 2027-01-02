@@ -27,3 +27,7 @@ features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+[target.'cfg(not(windows))'.dependencies]
+# El portapapeles de Linux (es el que ya usa Slint).
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }

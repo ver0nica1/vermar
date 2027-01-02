@@ -1974,6 +1974,8 @@ pub fn drag_window<T: ComponentHandle + 'static>(weak: &slint::Weak<T>) {
         // interfaz no se entera de que se soltó el botón: la barra se
         // quedaba "apretada" y se tragaba los clics siguientes. Se le
         // avisa que se soltó en cuanto termina este evento.
+        #[cfg(not(windows))]
+        let dragged = weak.upgrade();
         let weak = weak.clone();
         slint::Timer::single_shot(Duration::ZERO, move || {
             if let Some(window) = weak.upgrade() {
@@ -1985,7 +1987,13 @@ pub fn drag_window<T: ComponentHandle + 'static>(weak: &slint::Weak<T>) {
                 w.dispatch_event(slint::platform::WindowEvent::PointerExited);
             }
         });
+        #[cfg(windows)]
         win::start_window_drag(h, None);
+        #[cfg(not(windows))]
+        if let Some(window) = dragged {
+            let _ = h;
+            win::start_window_drag(window.window(), None);
+        }
     }
 }
 
@@ -2079,22 +2087,21 @@ fn wire(window: &Settings) {
     let weak = window.as_weak();
     window.on_apps_add_folder(move || {
         let owner = weak.upgrade().and_then(|w| win::hwnd_of(w.window()));
-        let Some(folder) = win::pick_folder(owner) else {
-            return;
-        };
-        let mut folders = current_folders();
-        if !folders.iter().any(|f| f.eq_ignore_ascii_case(&folder)) {
-            folders.push(folder);
-        }
-        save(|doc| {
-            config::set(
-                doc,
-                Some("apps"),
-                "folders",
-                config::string_array(folders.iter().map(String::as_str)),
-            )
+        win::pick_folder_then(owner, |folder| {
+            let mut folders = current_folders();
+            if !folders.iter().any(|f| f.eq_ignore_ascii_case(&folder)) {
+                folders.push(folder);
+            }
+            save(|doc| {
+                config::set(
+                    doc,
+                    Some("apps"),
+                    "folders",
+                    config::string_array(folders.iter().map(String::as_str)),
+                )
+            });
+            watch_rescan();
         });
-        watch_rescan();
     });
     window.on_apps_remove_folder(|i| {
         let mut folders = current_folders();
@@ -2117,20 +2124,19 @@ fn wire(window: &Settings) {
     let weak = window.as_weak();
     window.on_files_add_folder(move || {
         let owner = weak.upgrade().and_then(|w| win::hwnd_of(w.window()));
-        let Some(folder) = win::pick_folder(owner) else {
-            return;
-        };
-        let Some(cfg) = current_config() else { return };
-        let current = cfg
-            .files
-            .folders
-            .iter()
-            .map(|f| f.to_string_lossy().into_owned())
-            .collect();
-        edit_list("files", "folders", current, |list| {
-            if !list.iter().any(|f| f.eq_ignore_ascii_case(&folder)) {
-                list.push(folder);
-            }
+        win::pick_folder_then(owner, |folder| {
+            let Some(cfg) = current_config() else { return };
+            let current = cfg
+                .files
+                .folders
+                .iter()
+                .map(|f| f.to_string_lossy().into_owned())
+                .collect();
+            edit_list("files", "folders", current, |list| {
+                if !list.iter().any(|f| f.eq_ignore_ascii_case(&folder)) {
+                    list.push(folder);
+                }
+            });
         });
     });
     window.on_files_remove_folder(|i| {

@@ -132,13 +132,14 @@ export component KeyText {
     in property <length> font-size: 12px;
     in property <int> font-weight: 400;
     in property <color> color: Theme.text;
-    property <bool> win: root.text == "Win";
+    // En Linux esa tecla se llama Súper.
+    property <bool> win: root.text == "Win" && !(Platform.os == OperatingSystemType.linux);
     property <length> logo: round(root.font-size * 0.92 / 1px) * 1px;
     preferred-width: root.win ? root.logo : label.preferred-width;
     preferred-height: label.preferred-height;
     label := Text {
         visible: !root.win;
-        text: root.text;
+        text: root.text == "Win" ? (I18n.en ? "Super" : "Súper") : root.text;
         font-size: root.font-size;
         font-weight: root.font-weight;
         color: root.color;
@@ -156,18 +157,19 @@ export component KeyText {
 export component Keycap inherits Rectangle {
     in property <string> text;
     in property <length> size: 17px;
+    property <bool> win: root.text == "Win" && !(Platform.os == OperatingSystemType.linux);
     height: root.size;
-    width: root.text == "↵" || root.text == "Win" ? root.size : max(root.size, label.preferred-width + root.size * 0.4);
+    width: root.text == "↵" || root.win ? root.size : max(root.size, label.preferred-width + root.size * 0.4);
     border-radius: root.size * 0.24;
     border-width: 1px;
     border-color: Theme.text.with-alpha(0.22);
-    if root.text == "Win": WinLogo {
+    if root.win: WinLogo {
         size: root.size * 0.5;
         ink: Theme.dim;
     }
     label := Text {
-        visible: root.text != "↵" && root.text != "Win";
-        text: root.text;
+        visible: root.text != "↵" && !root.win;
+        text: root.text == "Win" ? (I18n.en ? "Super" : "Súper") : root.text;
         font-size: root.size * 0.54;
         font-weight: 500;
         color: Theme.dim;

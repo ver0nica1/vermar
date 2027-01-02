@@ -18,9 +18,15 @@ impl BuiltinProvider {
     fn items(&self) -> [(ResultItem, &'static str); 6] {
         let autostart_on = autostart::cached_enabled();
         let (autostart_es, autostart_en) = if autostart_on {
-            ("Quitar inicio con Windows", "Disable Launch at Login")
-        } else {
+            if cfg!(windows) {
+                ("Quitar inicio con Windows", "Disable Launch at Login")
+            } else {
+                ("Quitar inicio con el sistema", "Disable Launch at Login")
+            }
+        } else if cfg!(windows) {
             ("Iniciar Vermar con Windows", "Launch Vermar at Login")
+        } else {
+            ("Iniciar Vermar con el sistema", "Launch Vermar at Login")
         };
         [
             (
@@ -78,7 +84,11 @@ impl BuiltinProvider {
                     Action::Custom(AUTOSTART),
                 )
                 .alt_title(t(autostart_en, autostart_es))
-                .subtitle(t("Abrir al iniciar Windows", "Open when Windows starts"))
+                .subtitle(if cfg!(windows) {
+                    t("Abrir al iniciar Windows", "Open when Windows starts")
+                } else {
+                    t("Abrir al iniciar sesión", "Open when you log in")
+                })
                 .primary_label(t("Cambiar", "Toggle"))
                 .primary_icon("switch")
                 .icon(Icon::Builtin("vermar")),

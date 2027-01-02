@@ -530,6 +530,8 @@ export component WelcomeWindow inherits Window {
     default-font-family: "Inter Variable";
     default-font-size: 14px;
     icon: @image-url("icons/vermar-app-64.png");
+    // En Windows la barra de título se quita después (ver welcome.rs).
+    no-frame: Platform.os == OperatingSystemType.linux;
 
     in property <[string]> hotkey-keys;
     // 0 = seguir a Windows, 1 = claro, 2 = oscuro.
@@ -780,7 +782,7 @@ export component WelcomeWindow inherits Window {
                 StepHead {
                     title: I18n.en ? "Make it yours" : "Ponle tu color";
                     text: root.appearance == 0
-                        ? (I18n.en ? "Vermar switches between light and dark along with Windows. Pick a theme for each." : "Vermar pasa de claro a oscuro junto con Windows. Elige un tema para cada uno.")
+                        ? (I18n.en ? "Vermar switches between light and dark along with your system. Pick a theme for each." : "Vermar pasa de claro a oscuro junto con el sistema. Elige un tema para cada uno.")
                         : (I18n.en ? "Pick the theme you like best." : "Elige el tema que más te guste.");
                 }
                 Segmented {
