@@ -13,9 +13,13 @@ use serde::Deserialize;
 use toml_edit::DocumentMut;
 
 /// La tecla Windows sola (presionar y soltar), como Raycast en Windows.
+#[cfg(windows)]
 pub const DEFAULT_HOTKEY: &str = "Win";
+/// En Linux la tecla Súper sola la usa el escritorio.
+#[cfg(not(windows))]
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Space";
 
-const DEFAULT_CONFIG: &str = r#"# Configuración de Vermar. Los cambios se aplican solos al guardar el archivo;
+const CONFIG_TEMPLATE: &str = r#"# Configuración de Vermar. Los cambios se aplican solos al guardar el archivo;
 # también puedes cambiarla desde "Ajustes de Vermar".
 
 # Atajo global para mostrar/ocultar. "Win" es la tecla Windows sola (en vez
@@ -99,6 +103,27 @@ hoy = "{fecha}"
 #   hotkey = "Ctrl+Alt+C"  atajo global que lo abre directamente
 [items]
 "#;
+
+/// El config.toml de la primera vez, con lo que cambia en cada sistema.
+fn default_config() -> String {
+    if cfg!(windows) {
+        return CONFIG_TEMPLATE.to_string();
+    }
+    CONFIG_TEMPLATE
+        .replace(
+            "\"Win\" es la tecla Windows sola (en vez\n# del menú Inicio, que sigue con Ctrl+Esc). Otros: \"Alt+|\", \"Alt+Space\", \"Ctrl+Shift+Space\".",
+            "Otros:\n# \"Alt+|\", \"Super+K\", \"Ctrl+Shift+Space\".",
+        )
+        .replace("hotkey = \"Win\"", &format!("hotkey = \"{DEFAULT_HOTKEY}\""))
+        .replace("al iniciar sesión en Windows", "al iniciar sesión")
+        .replace("el de Windows", "el del sistema")
+        .replace("que tiene Windows", "que tiene el sistema")
+        .replace("además del menú Inicio, busca .exe portables", "además del menú, busca .AppImage")
+        .replace(r"%LOCALAPPDATA%\vermar\clipboard", "~/.local/share/vermar/clipboard")
+        .replace(r"D:\Proyectos", "/home/ana/Proyectos")
+        .replace(".exe\"", "\"")
+        .replace(r"%APPDATA%\vermar\themes", "~/.config/vermar/themes")
+}
 
 /// Idioma de la interfaz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -399,7 +424,7 @@ pub use vermar_core::os::data_dir as cache_dir;
 /// Carga la configuración. Si el archivo tiene errores, usa los valores por
 /// defecto y devuelve el mensaje de error para mostrarlo.
 pub fn load() -> (Config, Option<String>) {
-    let default: Config = parse(DEFAULT_CONFIG).expect("la configuración por defecto es válida");
+    let default: Config = parse(&default_config()).expect("la configuración por defecto es válida");
     let Some(path) = path() else {
         return (default, None);
     };
@@ -414,7 +439,7 @@ pub fn load() -> (Config, Option<String>) {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            let _ = std::fs::write(&path, DEFAULT_CONFIG);
+            let _ = std::fs::write(&path, default_config());
             (default, None)
         }
     }
@@ -435,7 +460,7 @@ pub fn update_at(
     let text = std::fs::read_to_string(path)
         .ok()
         .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_CONFIG.to_string());
+        .unwrap_or_else(default_config);
     let mut doc: DocumentMut = text
         .parse()
         .map_err(|e| format!("config.toml tiene un error; corrígelo a mano primero: {e}"))?;
@@ -645,7 +670,7 @@ pub fn parse(text: &str) -> Result<Config, toml::de::Error> {
         .collect();
     let web_search = match raw.web_search {
         Some(engines) => engines,
-        None if text != DEFAULT_CONFIG => parse(DEFAULT_CONFIG)?.web_search.into_iter().collect(),
+        None if text != default_config() => parse(&default_config())?.web_search.into_iter().collect(),
         None => Default::default(),
     };
     Ok(Config {
@@ -738,7 +763,7 @@ mod tests {
 
     #[test]
     fn la_config_por_defecto_se_lee() {
-        let cfg = parse(DEFAULT_CONFIG).unwrap();
+        let cfg = parse(&default_config()).unwrap();
         assert_eq!(cfg.hotkey, DEFAULT_HOTKEY);
         assert!(cfg.web_search.iter().any(|(k, _)| k == "yt"));
         assert!(cfg.clipboard.enabled);
@@ -805,7 +830,7 @@ mod tests {
     #[test]
     fn guarda_y_vuelve_a_leer_el_atajo() {
         let path = std::env::temp_dir().join(format!("vermar-config-{}.toml", std::process::id()));
-        std::fs::write(&path, DEFAULT_CONFIG).unwrap();
+        std::fs::write(&path, default_config()).unwrap();
 
         let saved = update_at(&path, |doc| set(doc, None, "hotkey", "Ctrl+Alt+K")).unwrap();
         assert_eq!(saved.hotkey, "Ctrl+Alt+K");
@@ -843,7 +868,7 @@ mod tests {
 
     #[test]
     fn editar_respeta_comentarios_y_valida() {
-        let mut doc: DocumentMut = DEFAULT_CONFIG.parse().unwrap();
+        let mut doc: DocumentMut = default_config().parse().unwrap();
         set(&mut doc, None, "hotkey", "Ctrl+Space");
         set(&mut doc, Some("files"), "ignore", string_array(["dist"]));
         set_item(&mut doc, "apps:code", "alias", Some("code".into()));

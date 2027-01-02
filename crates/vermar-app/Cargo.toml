@@ -106,6 +106,9 @@ features = [
 libc = "0.2"
 # La huella de las actualizaciones (en Windows la calcula Windows).
 sha2 = "0.10"
+# Preguntarle al escritorio por las pantallas y la ventana con el foco (ya lo
+# trae Slint).
+x11rb = { version = "0.13", features = ["randr", "resource_manager"] }
 # En Linux, Slint necesita que se elija con qué hablar con el escritorio.
 slint = { version = "1", default-features = false, features = ["backend-winit-x11"] }
 

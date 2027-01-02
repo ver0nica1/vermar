@@ -222,7 +222,13 @@ fn sync_logos(app: &App, scale: f32) {
 /// demás. Antes la ventana se creaba al abrirla por primera vez: al encender
 /// el PC, crearla y dibujarla (cargar fuentes, íconos…) tardaba un par de
 /// segundos, y lo que escribías en ese rato no llegaba.
+///
+/// Solo en Windows: en Linux una ventana invisible igual aparecería en la
+/// lista de ventanas abiertas.
 fn prewarm(app: &App) {
+    if cfg!(not(windows)) {
+        return;
+    }
     if *app.visible.borrow() || app.hwnd.borrow().is_some() {
         return; // ya existe (p. ej. se mostró por un error del atajo)
     }
@@ -286,6 +292,10 @@ fn warm_up(app: &App) {
     boottrace::mark("calentar: búsqueda de prueba");
 }
 
+/// El atajo si el de config.toml no se entiende. (Alt+Espacio en GNOME es el
+/// menú de la ventana.)
+const FALLBACK_HOTKEY: &str = if cfg!(windows) { "Alt+Space" } else { "Ctrl+Space" };
+
 /// Vermar está listo: vacía la búsqueda de prueba, toma el atajo (la tecla
 /// Windows) y muestra el ícono de la bandeja. Ver [`ready`].
 fn go_live(restarting: bool, welcome: bool) {
@@ -306,16 +316,20 @@ fn go_live(restarting: bool, welcome: bool) {
 
     // VERMAR_HOTKEY permite probar con otro atajo sin tocar config.toml.
     let hotkey_text = app.main_hotkey.borrow().clone();
-    let hotkey = match hotkey::Hotkey::parse(&hotkey_text) {
+    #[cfg(windows)]
+    let parsed = hotkey::Hotkey::parse(&hotkey_text);
+    #[cfg(not(windows))]
+    let parsed = hotkey::validate(&hotkey_text);
+    let hotkey = match parsed {
         Ok(h) => h,
         Err(e) => {
             let msg = if vermar_core::i18n::is_en() {
-                format!("Invalid hotkey ({e}); using Alt+Space")
+                format!("Invalid hotkey ({e}); using {FALLBACK_HOTKEY}")
             } else {
-                format!("Atajo inválido ({e}); usando Alt+Space")
+                format!("Atajo inválido ({e}); usando {FALLBACK_HOTKEY}")
             };
             app.ui.set_hint(msg.into());
-            hotkey::Hotkey::parse("Alt+Space").expect("atajo de respaldo válido")
+            hotkey::Hotkey::parse(FALLBACK_HOTKEY).expect("atajo de respaldo válido")
         }
     };
     // Al recargar, la copia vieja puede tardar un instante en soltar el atajo.
@@ -429,8 +443,17 @@ fn main() {
         // Ya hay una copia corriendo. Con --settings, le pide abrir los ajustes.
         if args.iter().any(|a| a == "--settings") {
             tray::request_settings();
+            return;
         }
+        // En Linux el atajo es otra copia que le avisa a esta.
+        #[cfg(not(windows))]
+        win::single::send(&win::single::Message::from_args(&args));
         return;
+    }
+    // Con el atajo también se puede abrir Vermar cuando estaba cerrado.
+    #[cfg(not(windows))]
+    if args.iter().any(|a| a == "--toggle" || a == "--run") {
+        win::single::send(&win::single::Message::from_args(&args));
     }
     boottrace::mark("instancia única tomada");
     let (config, config_error) = config::load();
@@ -1085,6 +1108,10 @@ fn show(app: &App, pressed_at: Option<Instant>) {
             hwnd
         ));
         *app.hwnd.borrow_mut() = hwnd;
+        // En Linux, una ventana nueva la acomoda el escritorio donde quiere.
+        if cfg!(not(windows)) {
+            place(app, factor, true);
+        }
     }
     if let Some(h) = hwnd {
         win::set_click_through(h, false);
@@ -1162,6 +1189,13 @@ fn park(app: &App) {
         app.emoji_model.clear();
         return;
     };
+    if cfg!(not(windows)) {
+        // El escritorio le devuelve el foco a la ventana de antes.
+        let _ = app.ui.hide();
+        app.model.clear();
+        app.emoji_model.clear();
+        return;
+    }
     win::set_alpha(h, 0);
     win::set_click_through(h, true);
     if win::foreground_window() == Some(h) {

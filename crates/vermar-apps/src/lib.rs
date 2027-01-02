@@ -16,8 +16,11 @@
 //! reescanear con [`AppsControl`].
 
 #[cfg_attr(windows, path = "appsfolder.rs")]
-#[cfg_attr(not(windows), path = "noapps.rs")]
+#[cfg_attr(not(windows), path = "desktop.rs")]
 mod installed;
+
+#[cfg(not(windows))]
+pub use installed::{icon_file, launch};
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -79,6 +82,10 @@ impl App {
 
     /// Ruta o destino que se abre.
     fn target(&self) -> String {
+        // En Linux, el acceso `.desktop` (ver [`launch`]).
+        if cfg!(not(windows)) {
+            return self.id.clone();
+        }
         match self.kind {
             Kind::Start => format!("shell:AppsFolder\\{}", self.id),
             Kind::Portable | Kind::Tool => self.id.clone(),
@@ -327,10 +334,16 @@ fn app_item(app: &App) -> ResultItem {
         Kind::Tool => item
             .kind(t("Herramienta de Windows", "Windows Tool"))
             .extra_styled(admin_label, Action::Custom(RUN_AS_ADMIN), admin_style),
-        Kind::Start | Kind::Portable => item
-            .subtitle(app.detail())
-            .kind(t("Aplicación", "Application"))
-            .extra_styled(admin_label, Action::Custom(RUN_AS_ADMIN), admin_style),
+        Kind::Start | Kind::Portable => {
+            let item = item
+                .subtitle(app.detail())
+                .kind(t("Aplicación", "Application"));
+            if cfg!(windows) {
+                item.extra_styled(admin_label, Action::Custom(RUN_AS_ADMIN), admin_style)
+            } else {
+                item
+            }
+        }
     }
 }
 
@@ -357,7 +370,11 @@ fn portable_apps(folders: &[PathBuf]) -> Vec<App> {
 
 fn portable_app(path: &Path) -> Option<App> {
     let ext = path.extension()?.to_string_lossy().to_lowercase();
-    if ext != "exe" {
+    #[cfg(windows)]
+    let portable = ext == "exe";
+    #[cfg(not(windows))]
+    let portable = ext == "appimage" && installed::is_appimage(path);
+    if !portable {
         return None;
     }
     let stem = path.file_stem()?.to_string_lossy().to_string();
@@ -425,6 +442,7 @@ mod tests {
         assert!(from_cache("basura\nx\ty\tz\ns\tsolo-id\n").is_empty());
     }
 
+    #[cfg(windows)]
     #[test]
     fn encuentra_exe_portables_y_descarta_ayudantes() {
         let dir = std::env::temp_dir().join(format!("vermar-apps-{}", std::process::id()));
@@ -443,6 +461,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(windows)]
     #[test]
     fn etiquetas_en_ambos_idiomas() {
         use vermar_core::Lang;

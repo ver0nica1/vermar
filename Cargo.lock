@@ -4758,6 +4758,7 @@ dependencies = [
  "vermar-wm",
  "vermar-zoom",
  "windows",
+ "x11rb",
 ]
 
 [[package]]

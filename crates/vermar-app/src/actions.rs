@@ -31,5 +31,5 @@ pub fn open(target: &str) -> Result<(), String> {
 /// Abre una ruta o una URL con su programa.
 #[cfg(not(windows))]
 pub fn open(target: &str) -> Result<(), String> {
-    vermar_core::os::open(target)
+    vermar_apps::launch(target).unwrap_or_else(|| vermar_core::os::open(target))
 }
