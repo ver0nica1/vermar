@@ -4,8 +4,9 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
+pub use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::{
-    COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT,
+    COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, LPARAM, LRESULT, POINT, RECT,
     WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{

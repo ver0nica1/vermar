@@ -10,7 +10,7 @@ vermar-core.workspace = true
 # Los enlaces llevan el código de la reunión: se guardan cifrados.
 vermar-secret.workspace = true
 
-[dependencies.windows]
+[target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
 features = [
     "Win32_Foundation",

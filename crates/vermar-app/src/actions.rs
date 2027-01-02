@@ -1,12 +1,12 @@
-//! Acción genérica: abrir algo con Windows. (Copiar al portapapeles vive en
+//! Acción genérica: abrir algo con su programa. (Copiar al portapapeles vive en
 //! la crate `vermar-clipboard`.)
 
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, w};
-
 /// Abre una ruta, URL o destino `shell:` como si le dieras doble clic.
+#[cfg(windows)]
 pub fn open(target: &str) -> Result<(), String> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, w};
     // SAFETY: ShellExecuteW copia los textos que recibe.
     let result = unsafe {
         ShellExecuteW(
@@ -26,4 +26,10 @@ pub fn open(target: &str) -> Result<(), String> {
     } else {
         Err(format!("no se pudo abrir {target}"))
     }
+}
+
+/// Abre una ruta o una URL con su programa.
+#[cfg(not(windows))]
+pub fn open(target: &str) -> Result<(), String> {
+    vermar_core::os::open(target)
 }

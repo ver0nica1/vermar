@@ -385,20 +385,16 @@ fn resolve_currency(value: &str) -> String {
     }
 }
 
-/// `%APPDATA%\vermar` (configuración y datos pequeños que conviene respaldar).
-pub fn config_dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("vermar"))
-}
+/// La configuración y los datos pequeños que conviene respaldar.
+pub use vermar_core::os::config_dir;
 
 /// `%APPDATA%\vermar\config.toml`.
 pub fn path() -> Option<PathBuf> {
     config_dir().map(|d| d.join("config.toml"))
 }
 
-/// `%LOCALAPPDATA%\vermar` (cachés que se pueden regenerar).
-pub fn cache_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("vermar"))
-}
+/// Las cachés que se pueden regenerar.
+pub use vermar_core::os::data_dir as cache_dir;
 
 /// Carga la configuración. Si el archivo tiene errores, usa los valores por
 /// defecto y devuelve el mensaje de error para mostrarlo.

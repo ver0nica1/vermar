@@ -3,19 +3,15 @@
 //! También las páginas de Configuración de Windows (ver [`settings_pages`]).
 
 pub mod settings_pages;
+#[cfg_attr(not(windows), path = "nopower.rs")]
+mod power;
 mod volume;
 
 pub use settings_pages::SettingsPagesProvider;
 
-use std::os::windows::process::CommandExt;
-use std::process::Command;
-
 use vermar_core::{
     Action, ActionStyle, Confirm, Icon, Outcome, Provider, Query, ResultItem, i18n, score, t,
 };
-use windows::Win32::System::Power::SetSuspendState;
-use windows::Win32::System::Shutdown::LockWorkStation;
-use windows::Win32::UI::Shell::{SHERB_NOCONFIRMATION, SHERB_NOSOUND, SHEmptyRecycleBinW};
 
 /// Cada comando: id, ícono, título, descripción, palabras clave y, si pide
 /// confirmación, la pregunta del diálogo.
@@ -284,50 +280,12 @@ impl Provider for SystemProvider {
                 icon: cmd.icon,
             }));
         }
-        run(id).map(|_| Outcome::Hide)
+        power::run(id).map(|_| Outcome::Hide)
     }
 
     fn run_confirmed(&mut self, _item: &ResultItem, id: u32) -> Result<Outcome, String> {
-        run(id).map(|_| Outcome::Hide)
+        power::run(id).map(|_| Outcome::Hide)
     }
-}
-
-fn run(id: u32) -> Result<(), String> {
-    // SAFETY: llamadas Win32 sin punteros; solo piden algo al sistema.
-    unsafe {
-        match id {
-            0 => LockWorkStation().map_err(|e| e.to_string()),
-            1 => {
-                // false = suspender (no hibernar).
-                if SetSuspendState(false, false, false) {
-                    Ok(())
-                } else {
-                    Err(t("no se pudo suspender", "could not sleep").into())
-                }
-            }
-            2 => shutdown(&["/s", "/t", "0"]),
-            3 => shutdown(&["/r", "/t", "0"]),
-            4 => shutdown(&["/l"]),
-            5 => {
-                // Ya se preguntó con el diálogo de Vermar: sin el de Windows.
-                // Si la papelera ya está vacía devuelve error; lo ignoramos.
-                let _ = SHEmptyRecycleBinW(None, None, SHERB_NOCONFIRMATION | SHERB_NOSOUND);
-                Ok(())
-            }
-            _ => Ok(()),
-        }
-    }
-}
-
-/// Usa `shutdown.exe`, que ya maneja los privilegios necesarios.
-fn shutdown(args: &[&str]) -> Result<(), String> {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    Command::new("shutdown")
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

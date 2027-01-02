@@ -16,7 +16,6 @@ use vermar_core::{
     Action, ActionStyle, Fuzzy, Icon, Outcome, Provider, Query, ResultItem, i18n, score,
     strip_prefix, t,
 };
-use windows::Win32::System::SystemInformation::GetLocalTime;
 
 pub const SNIPPETS_PREFIX: &str = "s";
 pub const EMOJI_PREFIX: &str = "e";
@@ -182,18 +181,34 @@ pub fn expand(text: &str) -> String {
     if !text.contains('{') {
         return text.to_string();
     }
-    // SAFETY: GetLocalTime solo lee el reloj del sistema.
-    let now = unsafe { GetLocalTime() };
-    let date = i18n::format_date(
-        i64::from(now.wYear),
-        u32::from(now.wMonth),
-        u32::from(now.wDay),
-    );
-    let time = format!("{:02}:{:02}", now.wHour, now.wMinute);
+    let (year, month, day, hour, minute) = now();
+    let date = i18n::format_date(year, month, day);
+    let time = format!("{hour:02}:{minute:02}");
     text.replace("{fecha}", &date)
         .replace("{date}", &date)
         .replace("{hora}", &time)
         .replace("{time}", &time)
+}
+
+/// Año, mes, día, hora y minuto de ahora, en hora local.
+#[cfg(windows)]
+fn now() -> (i64, u32, u32, u32, u32) {
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: GetLocalTime solo lee el reloj del sistema.
+    let now = unsafe { GetLocalTime() };
+    (
+        i64::from(now.wYear),
+        u32::from(now.wMonth),
+        u32::from(now.wDay),
+        u32::from(now.wHour),
+        u32::from(now.wMinute),
+    )
+}
+
+#[cfg(not(windows))]
+fn now() -> (i64, u32, u32, u32, u32) {
+    let (year, month, day, hour, minute) = vermar_core::os::local_time(None);
+    (year, month as u32, day as u32, hour as u32, minute as u32)
 }
 
 /// Vista previa de una línea: saltos de línea como `⏎`, recortada a `max`.

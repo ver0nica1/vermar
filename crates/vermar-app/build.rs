@@ -18,7 +18,10 @@ fn main() {
     slint_build::compile_with_config("ui/launcher.slint", config).expect("error en launcher.slint");
 
     write_updated();
-    embed_resources();
+    // El ícono y la versión van dentro del .exe; solo Windows los usa.
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        embed_resources();
+    }
 }
 
 /// Cuándo cambió por última vez el código de cada crate, según git: es la

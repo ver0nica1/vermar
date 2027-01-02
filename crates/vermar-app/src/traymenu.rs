@@ -15,9 +15,9 @@ use std::time::Duration;
 
 use slint::{ComponentHandle, ModelRc, VecModel};
 use vermar_media::menu::{Part, Row};
-use windows::Win32::Foundation::HWND;
 
 use crate::tray::TrayEvent;
+use crate::win::HWND;
 use crate::{APP, App, TrayMenuWindow, TrayRow, theme, tools, win};
 
 /// Tamaños lógicos: deben coincidir con traymenu.slint.

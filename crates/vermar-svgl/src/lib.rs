@@ -663,8 +663,7 @@ impl SvglControl {
             }
             LogoAction::Save => {
                 let svg = inner.svg_text(&url)?;
-                let downloads = std::env::var_os("USERPROFILE")
-                    .map(|h| PathBuf::from(h).join("Downloads"))
+                let downloads = vermar_core::os::downloads()
                     .ok_or_else(|| {
                         t(
                             "no se encontró la carpeta Descargas",

@@ -465,7 +465,10 @@ fn search_hits(app: &crate::App, text: &str) -> Vec<SearchHit> {
             ));
         }
     }
-    let shown = |t: &crate::tools::Tool| t.store.is_none() || crate::tools::is_active(&cfg, t.id);
+    let shown = |t: &crate::tools::Tool| {
+        crate::tools::available(t.id)
+            && (t.store.is_none() || crate::tools::is_active(&cfg, t.id))
+    };
     for tool in crate::tools::TOOLS.iter().filter(|t| shown(t)) {
         let kw = tool.store.as_ref().map_or("", |s| s.keywords);
         let more = format!("{} {} {} {kw}", tool.id, tool.name, tool.name_en);
@@ -751,7 +754,7 @@ pub fn open_page(page: i32) {
 
 /// La ventana de ajustes, si está abierta (para no ocultar el launcher cuando
 /// le haces clic).
-pub fn hwnd() -> Option<windows::Win32::Foundation::HWND> {
+pub fn hwnd() -> Option<crate::win::HWND> {
     WINDOW.with(|w| w.borrow().as_ref().and_then(|s| win::hwnd_of(s.window())))
 }
 
@@ -2764,14 +2767,14 @@ fn wm_gap_index(px: u32) -> i32 {
 
 /// La lista de herramientas del menú y la página de la abierta.
 fn refresh_tools(window: &Settings, cfg: &config::Config) {
-    use crate::tools::{TOOLS, is_active};
+    use crate::tools::{TOOLS, available, is_active};
     let nav: Vec<crate::ToolNav> = TOOLS
         .iter()
         .map(|t| crate::ToolNav {
             id: t.id.into(),
             name: t.title().into(),
             glyph: t.glyph.into(),
-            installed: t.store.is_none() || is_active(cfg, t.id),
+            installed: available(t.id) && (t.store.is_none() || is_active(cfg, t.id)),
             active: is_active(cfg, t.id),
         })
         .collect();

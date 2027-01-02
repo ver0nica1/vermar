@@ -264,15 +264,6 @@ pub fn owner_exe() -> Option<String> {
     }
 }
 
-/// Ancho y alto de una imagen DIB, leídos de su cabecera BITMAPINFOHEADER.
-pub fn dib_size(dib: &[u8]) -> Option<(u32, u32)> {
-    let field = |at: usize| -> Option<i32> {
-        Some(i32::from_le_bytes(dib.get(at..at + 4)?.try_into().ok()?))
-    };
-    // La altura es negativa en imágenes guardadas "de arriba hacia abajo".
-    Some((field(4)?.unsigned_abs(), field(8)?.unsigned_abs()))
-}
-
 type Listener = Box<dyn Fn()>;
 
 thread_local! {

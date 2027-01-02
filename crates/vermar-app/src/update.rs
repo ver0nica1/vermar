@@ -14,10 +14,6 @@ use std::time::Duration;
 
 use vermar_core::i18n::is_en;
 use vermar_core::t;
-use windows::Win32::Security::Cryptography::{
-    BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptCreateHash, BCryptDestroyHash,
-    BCryptFinishHash, BCryptHashData,
-};
 
 use crate::{APP, config, notes, settings, welcome, win};
 
@@ -363,7 +359,29 @@ fn remove_installers(dir: &Path, keep: Option<&Path>) {
 }
 
 /// La huella SHA-256 de un archivo, en hexadecimal.
+#[cfg(not(windows))]
 fn hash_file(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// La huella SHA-256 de un archivo, en hexadecimal.
+#[cfg(windows)]
+fn hash_file(path: &Path) -> std::io::Result<String> {
+    use windows::Win32::Security::Cryptography::{
+        BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptCreateHash, BCryptDestroyHash,
+        BCryptFinishHash, BCryptHashData,
+    };
     let mut file = fs::File::open(path)?;
     let mut hash = BCRYPT_HASH_HANDLE::default();
     let mut digest = [0u8; 32];
@@ -394,7 +412,15 @@ fn hash_file(path: &Path) -> std::io::Result<String> {
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// ¿Es el Vermar que puso el instalador? Las actualizaciones solo saben
+/// instalarse en Windows por ahora.
+#[cfg(not(windows))]
+fn installed() -> bool {
+    false
+}
+
 /// ¿Es el Vermar que puso el instalador?
+#[cfg(windows)]
 fn installed() -> bool {
     let target = std::env::var_os("LOCALAPPDATA")
         .map(|p| PathBuf::from(p).join("Programs\\Vermar\\vermar.exe"));

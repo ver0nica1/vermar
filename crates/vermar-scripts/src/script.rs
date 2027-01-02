@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn valores_por_defecto() {
         let s = Script::parse(
-            Path::new(r"C:\s\ver_mi-ip.bat"),
+            Path::new("s/ver_mi-ip.bat"),
             Kind::Batch,
             ":: @vermar.mode terminal\nipconfig",
         );

@@ -14,17 +14,34 @@
 //! (el launcher la pide cada 1,5 s mientras está abierta), así el % de CPU es
 //! el de ese último intervalo.
 
+#[cfg_attr(not(windows), path = "nosample.rs")]
 mod sample;
 
 use std::collections::{HashMap, HashSet};
-use std::os::windows::process::CommandExt;
 use std::time::{Duration, Instant};
 
 use vermar_core::{
     Action, ActionStyle, Icon, Outcome, Provider, Query, ResultItem, i18n, score, strip_prefix, t,
 };
 
-pub use sample::Proc;
+/// Un proceso, tal como lo vio la última muestra.
+#[derive(Debug, Clone)]
+pub struct Proc {
+    pub pid: u32,
+    /// Nombre del `.exe` ("brave.exe").
+    pub exe: String,
+    /// Ruta completa, si Windows la deja leer.
+    pub path: Option<String>,
+    /// Memoria privada en bytes (la columna "Memoria" del Administrador de tareas).
+    pub memory: Option<u64>,
+    /// Tiempo de CPU acumulado (en unidades de 100 ns), para calcular el %.
+    pub cpu_time: Option<u64>,
+    /// Proceso que lo abrió (puede que ya no exista).
+    pub parent: u32,
+    /// Cuándo arrancó (FILETIME), para no confundir al padre con otro
+    /// proceso que heredó su número después de que él se cerró.
+    pub created: Option<u64>,
+}
 
 pub const PREFIX: &str = "k";
 const LONG_PREFIX: &str = "kill";
@@ -553,10 +570,7 @@ impl Provider for ProcessesProvider {
             }
             REVEAL => {
                 if let Some(path) = &g.path {
-                    std::process::Command::new("explorer.exe")
-                        .raw_arg(format!("/select,\"{path}\""))
-                        .spawn()
-                        .map_err(|e| e.to_string())?;
+                    vermar_core::os::reveal(path)?;
                 }
                 Ok(Outcome::Hide)
             }

@@ -18,8 +18,10 @@
 //! - Si no se puede extraer, la fila muestra un ícono genérico vectorial.
 
 mod emoji_render;
+#[cfg_attr(not(windows), path = "../linux/extract.rs")]
 mod extract;
 pub(crate) mod pixels;
+#[cfg(windows)]
 mod uwp;
 
 pub use emoji_render::{EmojiCache, run_emoji_worker};
@@ -34,6 +36,7 @@ use std::sync::{Arc, Mutex};
 
 use slint::{Image, Model, ModelNotify, ModelTracker, Rgba8Pixel, SharedPixelBuffer};
 use vermar_core::Icon;
+#[cfg(windows)]
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoFreeUnusedLibraries, CoInitializeEx,
 };
@@ -105,6 +108,7 @@ struct Job {
     name: String,
     /// Tamaño final en píxeles reales.
     px: u32,
+    #[cfg_attr(not(windows), allow(dead_code))]
     dark: bool,
 }
 
@@ -314,6 +318,7 @@ impl IconCache {
             .spawn(move || {
                 crate::ready::set_background_thread();
                 // SAFETY: COM se inicia una vez en este hilo, que solo hace extracciones.
+                #[cfg(windows)]
                 let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
                 while let Ok(mut job) = rx.recv() {
                     loop {
@@ -333,6 +338,7 @@ impl IconCache {
                         }
                     }
                     // Al terminar el lote, permite descargar DLLs COM temporales.
+                    #[cfg(windows)]
                     unsafe { CoFreeUnusedLibraries() };
                 }
             })
@@ -787,8 +793,11 @@ fn apply_rounded_alpha(straight: &mut [u8], side: usize, radius: f32) {
 
 /// Extrae el ícono, lo normaliza y devuelve el PNG (se guarda en el paquete).
 fn process(job: &Job) -> Option<Vec<u8>> {
-    let big = uwp::store_logo(&job.source, (job.px * 3).max(96), job.dark)
-        .or_else(|| extract::shell_icon(&job.source, job.px))?;
+    #[cfg(windows)]
+    let store_logo = uwp::store_logo(&job.source, (job.px * 3).max(96), job.dark);
+    #[cfg(not(windows))]
+    let store_logo = None;
+    let big = store_logo.or_else(|| extract::shell_icon(&job.source, job.px))?;
     // Centrado y con margen uniforme: ningún ícono toca el borde ni se corta.
     let icon = pixels::normalize(&big, job.px);
     pixels::encode_png(icon.width, icon.height, &icon.px)

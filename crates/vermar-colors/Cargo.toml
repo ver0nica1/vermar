@@ -9,7 +9,7 @@ license.workspace = true
 vermar-core.workspace = true
 vermar-clipboard.workspace = true
 
-[dependencies.windows]
+[target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
 features = [
     "Win32_Foundation",

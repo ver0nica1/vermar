@@ -108,7 +108,7 @@ fn save_in(dir: &Path, pref: &Preference, value: Value) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

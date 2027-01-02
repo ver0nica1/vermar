@@ -16,6 +16,7 @@ pub struct Rgba {
 }
 
 /// Convierte RGBA premultiplicado → alfa "recto" (para DIBs premultiplicados de Windows).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn unpremultiply(px: &mut [u8]) {
     for p in px.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;

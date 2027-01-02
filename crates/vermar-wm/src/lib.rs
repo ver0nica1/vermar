@@ -13,6 +13,7 @@
 
 mod icons;
 mod layout;
+#[cfg_attr(not(windows), path = "nowindow.rs")]
 mod window;
 
 use std::collections::HashMap;

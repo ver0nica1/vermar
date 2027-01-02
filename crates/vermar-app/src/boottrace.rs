@@ -46,7 +46,17 @@ fn active() -> bool {
     since_start() < WATCH_FOR
 }
 
+/// Milisegundos desde que arrancó el PC.
+#[cfg(not(windows))]
+fn uptime_ms() -> u64 {
+    std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok())
+        .map_or(0, |secs| (secs * 1000.0) as u64)
+}
+
 /// Milisegundos desde que arrancó Windows.
+#[cfg(windows)]
 fn uptime_ms() -> u64 {
     // SAFETY: solo lee un contador del sistema.
     unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
@@ -55,6 +65,7 @@ fn uptime_ms() -> u64 {
 /// CPU que ha usado Vermar (todos sus hilos). Si un paso tarda mucho y esto
 /// casi no sube, Vermar no estaba trabajando: estaba esperando su turno de
 /// CPU o al disco.
+#[cfg(windows)]
 fn own_cpu_ms() -> f64 {
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
@@ -66,6 +77,17 @@ fn own_cpu_ms() -> f64 {
     }
     let ticks = |t: &FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
     (ticks(kernel) + ticks(user)) as f64 / 10_000.0
+}
+
+#[cfg(not(windows))]
+fn own_cpu_ms() -> f64 {
+    // SAFETY: `t` es una estructura de números: en cero es válida, y solo se
+    // escribe en ella.
+    unsafe {
+        let mut t: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t);
+        t.tv_sec as f64 * 1000.0 + t.tv_nsec as f64 / 1_000_000.0
+    }
 }
 
 fn write(line: &str) {

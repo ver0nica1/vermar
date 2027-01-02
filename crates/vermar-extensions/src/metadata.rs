@@ -68,9 +68,8 @@ fn store_file(slug: &str, ext: &str) -> Option<PathBuf> {
     if !crate::installer::is_valid_slug(slug) {
         return None;
     }
-    std::env::var_os("LOCALAPPDATA").map(|p| {
-        PathBuf::from(p)
-            .join("vermar")
+    vermar_core::os::data_dir().map(|p| {
+        p
             .join("extensions-data")
             .join("_store")
             .join(format!("{slug}.{ext}"))

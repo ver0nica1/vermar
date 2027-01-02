@@ -15,6 +15,10 @@
 //! La lista vive en un estado compartido: la ventana de ajustes la lee y pide
 //! reescanear con [`AppsControl`].
 
+#[cfg_attr(windows, path = "appsfolder.rs")]
+#[cfg_attr(not(windows), path = "noapps.rs")]
+mod installed;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -23,16 +27,6 @@ use std::time::{Duration, Instant};
 use vermar_core::{
     Action, ActionStyle, Icon, Outcome, Provider, Query, ResultItem, i18n, score, t,
 };
-use windows::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
-};
-use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
-    SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING,
-    SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteW,
-};
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, w};
 
 /// Cada cuánto volver a leer la lista (para ver apps recién instaladas).
 const RELOAD_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -165,16 +159,8 @@ impl AppsControl {
         let _ = std::thread::Builder::new()
             .name("apps-rescan".into())
             .spawn(move || {
-                // Prioridad baja de CPU y disco para no competir con la interfaz
-                // ni con el gancho del teclado al arrancar el PC.
-                // SAFETY: solo cambia la prioridad de este mismo hilo.
-                unsafe {
-                    use windows::Win32::System::Threading::{
-                        GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
-                    };
-                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
-                }
-                let mut apps = enumerate_apps().unwrap_or_default();
+                installed::lower_priority();
+                let mut apps = installed::enumerate_apps().unwrap_or_default();
             apps.extend(portable_apps(&folders));
             apps.sort_by_key(|a| a.name.to_lowercase());
             apps.dedup_by(|a, b| a.name == b.name && a.id == b.id);
@@ -312,25 +298,13 @@ impl Provider for AppsProvider {
     fn run_custom(&mut self, item: &ResultItem, id: u32) -> Result<Outcome, String> {
         if id == RUN_AS_ADMIN
             && let Action::Open(target) = &item.action
+            && !installed::run_as_admin(target)
         {
-            // SAFETY: ShellExecuteW copia los textos. "runas" muestra el aviso UAC.
-            let r = unsafe {
-                ShellExecuteW(
-                    None,
-                    w!("runas"),
-                    &HSTRING::from(target.as_str()),
-                    None,
-                    None,
-                    SW_SHOWNORMAL,
-                )
-            };
-            if r.0 as isize <= 32 {
-                return Err(t(
-                    "no se pudo ejecutar como administrador",
-                    "couldn't run as administrator",
-                )
-                .into());
-            }
+            return Err(t(
+                "no se pudo ejecutar como administrador",
+                "couldn't run as administrator",
+            )
+            .into());
         }
         Ok(Outcome::Hide)
     }
@@ -406,111 +380,6 @@ fn portable_app(path: &Path) -> Option<App> {
         id: path.to_string_lossy().into_owned(),
         kind: Kind::Portable,
     })
-}
-
-/// Recorre `shell:AppsFolder`. Corre en su propio hilo (COM se inicializa por hilo).
-fn enumerate_apps() -> windows::core::Result<Vec<App>> {
-    // SAFETY: protocolo COM estándar: inicializar, usar las interfaces y
-    // liberar. Las interfaces de `windows` se liberan solas al salir de ámbito.
-    unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let result = (|| {
-            let folder: IShellItem =
-                SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)?;
-            let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
-            let mut apps = Vec::new();
-            loop {
-                let mut batch = [None];
-                let mut fetched = 0;
-                if items.Next(&mut batch, Some(&mut fetched)).is_err() || fetched == 0 {
-                    break;
-                }
-                let Some(item) = batch[0].take() else { break };
-                let (Some(name), Some(id)) = (
-                    display_name(&item, SIGDN_NORMALDISPLAY),
-                    display_name(&item, SIGDN_PARENTRELATIVEPARSING),
-                ) else {
-                    continue;
-                };
-                if is_useful(&name, &id) {
-                    apps.push(App {
-                        name,
-                        id,
-                        kind: Kind::Start,
-                    });
-                }
-            }
-            // Lo del sistema que no está en "Todas las apps" (si algo ya
-            // está, como el Panel de control mismo, queda el de arriba).
-            let mut system = system_items(
-                "shell:::{21EC2020-3AEA-1069-A2DD-08002B30309D}",
-                Kind::ControlPanel,
-            );
-            system.extend(system_items(
-                "shell:Common Administrative Tools",
-                Kind::Tool,
-            ));
-            system.extend(system_items("shell:Administrative Tools", Kind::Tool));
-            for item in system {
-                if !apps.iter().any(|a| a.name.eq_ignore_ascii_case(&item.name)) {
-                    apps.push(item);
-                }
-            }
-            Ok(apps)
-        })();
-        CoUninitialize();
-        result
-    }
-}
-
-/// Los elementos de una carpeta del shell (`source`, p. ej. `shell:…`), con
-/// su nombre en el idioma de Windows y su ruta de shell completa para abrirlos.
-/// Necesita COM iniciado en el hilo.
-fn system_items(source: &str, kind: Kind) -> Vec<App> {
-    let mut out = Vec::new();
-    // SAFETY: COM ya está iniciado por quien llama; las interfaces se liberan
-    // solas al salir de ámbito.
-    unsafe {
-        let Ok(folder) =
-            SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(source), None)
-        else {
-            return out;
-        };
-        let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else {
-            return out;
-        };
-        loop {
-            let mut batch = [None];
-            let mut fetched = 0;
-            if items.Next(&mut batch, Some(&mut fetched)).is_err() || fetched == 0 {
-                break;
-            }
-            let Some(item) = batch[0].take() else { break };
-            let (Some(name), Some(id)) = (
-                display_name(&item, SIGDN_NORMALDISPLAY),
-                display_name(&item, SIGDN_DESKTOPABSOLUTEPARSING),
-            ) else {
-                continue;
-            };
-            // Alguno viene sin nombre (solo su código `::{…}`).
-            if name.starts_with("::") || name.trim().is_empty() || !is_useful(&name, &id) {
-                continue;
-            }
-            out.push(App { name, id, kind });
-        }
-    }
-    out
-}
-
-unsafe fn display_name(item: &IShellItem, kind: SIGDN) -> Option<String> {
-    // SAFETY: GetDisplayName reserva el texto con CoTaskMemAlloc; lo copiamos
-    // a un String y liberamos el original.
-    unsafe {
-        let p = item.GetDisplayName(kind).ok()?;
-        let s = p.to_string().ok();
-        CoTaskMemFree(Some(p.0 as *const _));
-        s
-    }
 }
 
 /// Descarta desinstaladores, manuales y enlaces web que también viven ahí.

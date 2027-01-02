@@ -8,6 +8,7 @@
 //! mismas marcas que el historial de Windows (Win+V).
 
 mod history;
+#[cfg_attr(not(windows), path = "noclip.rs")]
 mod winclip;
 
 use std::path::PathBuf;
@@ -145,6 +146,7 @@ impl ClipboardProvider {
                 .name("clipboard-load".into())
                 .spawn(move || {
                     // SAFETY: solo baja la prioridad de este mismo hilo.
+                    #[cfg(windows)]
                     unsafe {
                         use windows::Win32::System::Threading::{
                             GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,

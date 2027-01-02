@@ -48,9 +48,8 @@ pub fn on_ready(f: Ready) {
 }
 
 fn cache_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|p| {
-        PathBuf::from(p)
-            .join("vermar")
+    vermar_core::os::data_dir().map(|p| {
+        p
             .join("extensions-data")
             .join("_images")
     })

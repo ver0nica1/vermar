@@ -487,7 +487,35 @@ pub fn tool_name_of(provider: &str, key: &str) -> Option<&'static str> {
 /// ¿Está prendida (o instalada, si es de la Tienda)? Las que son parte de
 /// Vermar siempre lo están.
 pub fn is_active(config: &Config, id: &str) -> bool {
-    TOOLS.iter().any(|t| t.id == id && t.core) || !config.disabled_tools.iter().any(|t| t == id)
+    available(id)
+        && (TOOLS.iter().any(|t| t.id == id && t.core)
+            || !config.disabled_tools.iter().any(|t| t == id))
+}
+
+/// Las que ya funcionan en Linux. Las demás no se muestran en ninguna parte.
+#[cfg(not(windows))]
+const READY: &[&str] = &[
+    "apps",
+    "calc",
+    "web",
+    "snippets",
+    "emoji",
+    "translate",
+    "svgl",
+    "google-fonts",
+    "notes",
+];
+
+/// ¿Funciona en este sistema?
+pub fn available(id: &str) -> bool {
+    #[cfg(windows)]
+    let ready = {
+        let _ = id;
+        true
+    };
+    #[cfg(not(windows))]
+    let ready = READY.contains(&id);
+    ready
 }
 
 /// La herramienta instalada que ya hace lo de la extensión de Raycast `slug`.
@@ -505,6 +533,9 @@ pub fn disabled_sets(config: &Config) -> (HashSet<&'static str>, HashSet<String>
         providers.extend(tool.providers.iter().copied());
         keys.extend(tool.keys.iter().map(|k| k.to_string()));
     }
+    // Las extensiones y la Tienda tampoco están todavía en Linux.
+    #[cfg(not(windows))]
+    providers.extend(["extensions", "store"]);
     (providers, keys)
 }
 
@@ -579,6 +610,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn la_de_vermar_reemplaza_a_la_de_raycast_solo_si_esta_instalada() {
         let mut config = config::parse("").unwrap();
@@ -589,6 +621,7 @@ mod tests {
         assert_eq!(replacement_of(&config, "spotify-player"), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn apagar_quita_proveedores_y_comandos() {
         let mut config =
@@ -605,6 +638,7 @@ mod tests {
         assert!(disabled_sets(&config).0.is_empty());
     }
 
+    #[cfg(windows)]
     #[test]
     fn las_desactivadas_de_antes_quedan_apagadas() {
         // `paused_tools` era la lista de las desactivadas sin desinstalar.
@@ -615,5 +649,16 @@ mod tests {
         assert!(!is_active(&config, "windows"));
         assert!(disabled_sets(&config).0.contains("wm"));
         assert!(is_active(&config, "spotify"));
+    }
+    #[cfg(not(windows))]
+    #[test]
+    fn en_linux_solo_estan_las_listas() {
+        let config = config::parse("").unwrap();
+        assert!(READY.iter().all(|id| TOOLS.iter().any(|t| t.id == *id)));
+        assert!(is_active(&config, "calc"));
+        assert!(!is_active(&config, "spotify"));
+        let (providers, _) = disabled_sets(&config);
+        assert!(["spotify", "wm", "extensions", "store"].iter().all(|p| providers.contains(p)));
+        assert!(!providers.contains("translate"));
     }
 }

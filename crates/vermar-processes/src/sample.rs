@@ -25,6 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
+use crate::Proc;
+
 /// Procesos del sistema que no se muestran: cerrarlos cuelga o reinicia Windows
 /// (o la sesión), y no son "apps" que uno quiera cerrar.
 const HIDDEN: &[&str] = &[
@@ -46,25 +48,6 @@ const HIDDEN: &[&str] = &[
     "secure system",
     "system",
 ];
-
-/// Un proceso, tal como lo vio la última muestra.
-#[derive(Debug, Clone)]
-pub struct Proc {
-    pub pid: u32,
-    /// Nombre del `.exe` ("brave.exe").
-    pub exe: String,
-    /// Ruta completa, si Windows la deja leer.
-    pub path: Option<String>,
-    /// Memoria privada en bytes (la columna "Memoria" del Administrador de tareas).
-    pub memory: Option<u64>,
-    /// Tiempo de CPU acumulado (en unidades de 100 ns), para calcular el %.
-    pub cpu_time: Option<u64>,
-    /// Proceso que lo abrió (puede que ya no exista).
-    pub parent: u32,
-    /// Cuándo arrancó (FILETIME), para no confundir al padre con otro
-    /// proceso que heredó su número después de que él se cerró.
-    pub created: Option<u64>,
-}
 
 /// Los procesos de la sesión del usuario (los de otros usuarios y los de
 /// Windows en la sesión 0 no se pueden cerrar sin ser administrador).

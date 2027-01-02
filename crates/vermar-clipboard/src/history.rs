@@ -126,7 +126,7 @@ impl History {
     }
 
     pub fn push_image(&mut self, dib: Vec<u8>) {
-        let Some((width, height)) = crate::winclip::dib_size(&dib) else {
+        let Some((width, height)) = dib_size(&dib) else {
             return;
         };
         let mut hasher = DefaultHasher::new();
@@ -239,6 +239,15 @@ impl History {
             let _ = std::fs::rename(&tmp, dir.join("history.json"));
         }
     }
+}
+
+/// Ancho y alto de una imagen DIB, leídos de su cabecera BITMAPINFOHEADER.
+fn dib_size(dib: &[u8]) -> Option<(u32, u32)> {
+    let field = |at: usize| -> Option<i32> {
+        Some(i32::from_le_bytes(dib.get(at..at + 4)?.try_into().ok()?))
+    };
+    // La altura es negativa en imágenes guardadas "de arriba hacia abajo".
+    Some((field(4)?.unsigned_abs(), field(8)?.unsigned_abs()))
 }
 
 #[cfg(test)]

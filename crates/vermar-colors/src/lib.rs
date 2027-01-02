@@ -15,6 +15,7 @@ mod extract;
 pub mod format;
 mod groups;
 mod names;
+#[cfg_attr(not(windows), path = "nopicker.rs")]
 pub mod picker;
 pub mod wheel;
 
@@ -722,6 +723,34 @@ fn now() -> u64 {
 /// Una fecha (segundos desde 1970) en hora local, como la muestra Raycast:
 /// "3/05/2026, 9:37 p. m." en español o "5/03/2026, 9:37 PM" en inglés.
 fn local_date(unix: u64) -> Option<String> {
+    let (year, month, day, hour, minute) = local_time(unix)?;
+    let hour12 = if hour % 12 == 0 { 12 } else { hour % 12 };
+    if i18n::is_en() {
+        Some(format!(
+            "{}/{:02}/{}, {}:{:02} {}",
+            month,
+            day,
+            year,
+            hour12,
+            minute,
+            if hour < 12 { "AM" } else { "PM" },
+        ))
+    } else {
+        Some(format!(
+            "{}/{:02}/{}, {}:{:02} {}",
+            day,
+            month,
+            year,
+            hour12,
+            minute,
+            if hour < 12 { "a. m." } else { "p. m." },
+        ))
+    }
+}
+
+/// Año, mes, día, hora y minuto de `unix` en hora local.
+#[cfg(windows)]
+fn local_time(unix: u64) -> Option<(i64, i64, i64, i64, i64)> {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     // FILETIME cuenta de a 100 ns desde 1601.
@@ -737,29 +766,18 @@ fn local_date(unix: u64) -> Option<String> {
         FileTimeToSystemTime(&file_time, &mut utc).ok()?;
         SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
     }
-    let hour = local.wHour % 12;
-    let hour12 = if hour == 0 { 12 } else { hour };
-    if i18n::is_en() {
-        Some(format!(
-            "{}/{:02}/{}, {}:{:02} {}",
-            local.wMonth,
-            local.wDay,
-            local.wYear,
-            hour12,
-            local.wMinute,
-            if local.wHour < 12 { "AM" } else { "PM" },
-        ))
-    } else {
-        Some(format!(
-            "{}/{:02}/{}, {}:{:02} {}",
-            local.wDay,
-            local.wMonth,
-            local.wYear,
-            hour12,
-            local.wMinute,
-            if local.wHour < 12 { "a. m." } else { "p. m." },
-        ))
-    }
+    Some((
+        i64::from(local.wYear),
+        i64::from(local.wMonth),
+        i64::from(local.wDay),
+        i64::from(local.wHour),
+        i64::from(local.wMinute),
+    ))
+}
+
+#[cfg(not(windows))]
+fn local_time(unix: u64) -> Option<(i64, i64, i64, i64, i64)> {
+    Some(vermar_core::os::local_time(Some(unix as i64)))
 }
 
 /// Un nombre propio en una sola línea, sin tabuladores y sin espacios de sobra.

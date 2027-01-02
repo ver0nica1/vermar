@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 
 /// URI de redirección local exigida por Spotify (loopback IPv4 explícito).
 pub const REDIRECT_URI: &str = "http://127.0.0.1:43821/callback";
@@ -856,12 +855,26 @@ fn parse_query(query: &str) -> HashMap<String, String> {
     map
 }
 
-fn random_b64url(len: usize) -> String {
-    let mut buf = vec![0u8; len];
+/// Llena `buf` con azar del sistema.
+#[cfg(windows)]
+fn fill_random(buf: &mut [u8]) -> bool {
+    use windows::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
     // SAFETY: `buf` es un búfer válido y `BCRYPT_USE_SYSTEM_PREFERRED_RNG` no
     // requiere ningún handle abierto.
-    let ok = unsafe { BCryptGenRandom(None, &mut buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG).is_ok() };
-    if !ok {
+    unsafe { BCryptGenRandom(None, buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG).is_ok() }
+}
+
+#[cfg(not(windows))]
+fn fill_random(buf: &mut [u8]) -> bool {
+    use std::io::Read;
+    std::fs::File::open("/dev/urandom").is_ok_and(|mut f| f.read_exact(buf).is_ok())
+}
+
+fn random_b64url(len: usize) -> String {
+    let mut buf = vec![0u8; len];
+    if !fill_random(&mut buf) {
         // Respaldo si CNG no estuviera disponible (no debería ocurrir en Windows).
         let mut seed = unix_now() ^ 0x9e37_79b9_7f4a_7c15;
         for b in &mut buf {

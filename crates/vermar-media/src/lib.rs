@@ -27,7 +27,6 @@ mod session;
 pub mod web;
 
 use std::collections::{HashMap, HashSet};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -1277,6 +1276,7 @@ fn check_saved(client: &Api, entries: &[Entry], inner: &Inner) {
 fn work(rx: Receiver<Job>, inner: Arc<Inner>, art_dir: Option<PathBuf>) {
     // WinRT necesita COM iniciado en el hilo.
     // SAFETY: se inicia una vez en este hilo, que vive lo que dura la app.
+    #[cfg(windows)]
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(
             None,
@@ -1792,7 +1792,15 @@ pub fn clock(d: Duration) -> String {
 }
 
 /// Abre la app de Spotify (o un `spotify:` en ella).
+#[cfg(not(windows))]
 fn open_uri(uri: &str) -> Result<(), String> {
+    vermar_core::os::open(uri)
+}
+
+/// Abre la app de Spotify (o un `spotify:` en ella).
+#[cfg(windows)]
+fn open_uri(uri: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     std::process::Command::new("explorer.exe")
         .arg(uri)
@@ -4352,7 +4360,9 @@ fn already_in(title: &str, playlist: &Entry) -> Outcome {
 
 /// Copia `text` al portapapeles. Aquí no hay acceso al del launcher, así que
 /// se usa el de Windows directamente.
+#[cfg(windows)]
 fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     use std::io::Write;
     // `clip.exe` espera UTF-16 con BOM para no dañar las tildes.
@@ -4383,6 +4393,15 @@ fn copy_to_clipboard(text: &str) -> Result<(), String> {
     drop(child.stdin.take());
     let _ = child.wait();
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn copy_to_clipboard(_text: &str) -> Result<(), String> {
+    Err(t(
+        "copiar todavía no está disponible en este sistema",
+        "copying is not available on this system yet",
+    )
+    .into())
 }
 
 #[cfg(test)]

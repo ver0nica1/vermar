@@ -138,7 +138,9 @@ pub fn is_remote(src: &str) -> bool {
 /// Ruta en disco de una imagen local de la nota (relativa a la carpeta de
 /// notas, absoluta o `file:///`).
 pub fn local_path(notes_dir: &Path, src: &str) -> PathBuf {
-    let src = src.strip_prefix("file:///").unwrap_or(src);
+    // "file:///C:/…" en Windows; en Linux la tercera barra ya es de la ruta.
+    let scheme = if cfg!(windows) { "file:///" } else { "file://" };
+    let src = src.strip_prefix(scheme).unwrap_or(src);
     let src = src.replace("%20", " ");
     let path = Path::new(&src);
     if path.is_absolute() {
@@ -303,9 +305,15 @@ mod tests {
     fn rutas() {
         let dir = Path::new("C:\\notas");
         assert_eq!(local_path(dir, "assets/a.png"), dir.join("assets/a.png"));
+        #[cfg(windows)]
         assert_eq!(
             local_path(dir, "file:///D:/x%20y.png"),
             PathBuf::from("D:/x y.png")
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            local_path(dir, "file:///home/ana/x%20y.png"),
+            PathBuf::from("/home/ana/x y.png")
         );
         assert!(is_remote("https://a.b/c.png"));
     }

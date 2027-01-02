@@ -76,6 +76,7 @@ fn catalog() -> impl Iterator<Item = (usize, &'static Tool, &'static StoreInfo)>
     TOOLS
         .iter()
         .enumerate()
+        .filter(|(_, t)| tools::available(t.id))
         .filter_map(|(i, t)| t.store.as_ref().map(|s| (i, t, s)))
 }
 
@@ -1574,6 +1575,7 @@ mod tests {
         assert!(!native_command_description("zoom:join").is_empty());
     }
 
+    #[cfg(windows)]
     #[test]
     fn no_deja_instalar_repetidas_ni_las_que_piden_oauth() {
         let mut config = crate::config::parse("").unwrap();
@@ -1596,6 +1598,7 @@ mod tests {
         assert_eq!(Blocked::of(&config, "svgl"), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn iconos_de_categoria_en_la_tienda() {
         assert_eq!(category_icon_of("store:spotify"), "media");

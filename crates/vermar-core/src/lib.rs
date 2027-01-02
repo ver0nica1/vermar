@@ -10,6 +10,7 @@ use std::borrow::Cow;
 
 mod fuzzy;
 pub mod i18n;
+pub mod os;
 
 pub use fuzzy::Fuzzy;
 pub use i18n::{Lang, t};

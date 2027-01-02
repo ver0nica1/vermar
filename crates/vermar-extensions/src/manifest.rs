@@ -186,15 +186,14 @@ struct RawCommand {
 
 /// `%LOCALAPPDATA%\vermar\extensions`.
 pub fn extensions_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("vermar").join("extensions"))
+    vermar_core::os::data_dir().map(|p| p.join("extensions"))
 }
 
 /// Donde cada extensión guarda sus datos, su caché y lo empaquetado:
 /// `%LOCALAPPDATA%\vermar\extensions-data\<nombre>`.
 pub fn data_dir(name: &str) -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|p| {
-        PathBuf::from(p)
-            .join("vermar")
+    vermar_core::os::data_dir().map(|p| {
+        p
             .join("extensions-data")
             .join(name)
     })

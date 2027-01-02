@@ -269,8 +269,13 @@ pub struct EditorsProvider {
     fuzzy: Fuzzy,
 }
 
+fn home() -> Option<String> {
+    vermar_core::os::home().map(|h| h.to_string_lossy().into_owned())
+}
+
 fn lower_bg_priority() {
     // SAFETY: solo baja la prioridad de CPU y disco de este mismo hilo.
+    #[cfg(windows)]
     unsafe {
         use windows::Win32::System::Threading::{
             GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
@@ -288,7 +293,7 @@ impl Default for EditorsProvider {
             scanned: None,
             stale: false,
             pending: None,
-            home: std::env::var("USERPROFILE").ok(),
+            home: home(),
             fuzzy: Fuzzy::new(),
         };
         // Se lee desde ya, en otro hilo de baja prioridad.
@@ -324,7 +329,7 @@ impl EditorsProvider {
                 scanned: None,
                 stale: false,
                 pending: Some(rx),
-                home: std::env::var("USERPROFILE").ok(),
+                home: home(),
                 fuzzy: Fuzzy::new(),
             },
             Err(_) => Self::default(),
@@ -714,6 +719,7 @@ mod tests {
         assert_eq!(display_name(r"D:\Projects\vermar"), "vermar");
     }
 
+    #[cfg(windows)]
     #[test]
     fn junta_el_mismo_proyecto_de_varios_editores() {
         let tmp = std::env::temp_dir().join(format!("vermar-editors-{}", std::process::id()));

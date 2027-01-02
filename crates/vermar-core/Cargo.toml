@@ -8,3 +8,7 @@ license.workspace = true
 [dependencies]
 # Búsqueda difusa: el motor del editor Helix. Rápido, mantenido y con buen ranking.
 nucleo-matcher = "0.3"
+
+# La hora local en Linux (en Windows cada herramienta se la pide a Windows).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

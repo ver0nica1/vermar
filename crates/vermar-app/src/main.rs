@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+#[cfg_attr(not(windows), path = "linux/autostart.rs")]
 mod autostart;
 mod boottrace;
 mod builtin;
@@ -9,6 +10,7 @@ mod closeup;
 mod config;
 mod emoji;
 mod engine;
+#[cfg_attr(not(windows), path = "linux/hotkey.rs")]
 mod hotkey;
 mod ext_form;
 mod ext_images;
@@ -25,12 +27,15 @@ mod store;
 mod theme;
 mod tools;
 mod translate_ui;
+#[cfg_attr(not(windows), path = "linux/tray.rs")]
 mod tray;
 mod traymenu;
 mod update;
 mod usage;
+#[cfg_attr(not(windows), path = "linux/watch.rs")]
 mod watch;
 mod welcome;
+#[cfg_attr(not(windows), path = "linux/win.rs")]
 mod win;
 
 use std::cell::{Cell, RefCell};
@@ -107,9 +112,9 @@ struct App {
     /// Todas las acciones del resultado del panel Ctrl+K (antes de filtrar).
     actions: RefCell<Vec<String>>,
     visible: RefCell<bool>,
-    hwnd: RefCell<Option<windows::Win32::Foundation::HWND>>,
+    hwnd: RefCell<Option<win::HWND>>,
     /// Ventana que estaba activa antes de abrir Vermar: ahí se pega.
-    previous: RefCell<Option<windows::Win32::Foundation::HWND>>,
+    previous: RefCell<Option<win::HWND>>,
     /// Anima la opacidad al abrir y cerrar.
     fade: slint::Timer,
     /// Vuelve a buscar cada 1,5 s en los modos que cambian solos (procesos).
@@ -185,11 +190,14 @@ thread_local! {
 /// [`prewarm`]) Windows no le da el foco ni la pone al frente; las siguientes
 /// veces se activa normal. Las demás ventanas (ajustes, notas…) no cambian.
 fn select_backend() {
+    #[cfg(windows)]
     use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
     let selected = slint::BackendSelector::new()
         .with_winit_window_attributes_hook(|attributes| {
             if CREATING_LAUNCHER.get() {
-                attributes.with_active(false).with_skip_taskbar(true)
+                #[cfg(windows)]
+                let attributes = attributes.with_skip_taskbar(true);
+                attributes.with_active(false)
             } else {
                 attributes
             }

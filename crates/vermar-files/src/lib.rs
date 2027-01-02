@@ -12,9 +12,9 @@
 //! abres el launcher.
 
 mod index;
+#[cfg(windows)]
 mod known_folders;
 
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -132,8 +132,11 @@ impl FilesControl {
 fn default_roots() -> Vec<PathBuf> {
     // Donde Windows dice que están de verdad: con OneDrive, el Escritorio y
     // Documentos suelen vivir en `OneDrive\Escritorio`, no en `~\Desktop`.
+    #[cfg(windows)]
     let mut roots = known_folders::personal();
-    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let mut roots = Vec::new();
+    let home = vermar_core::os::home();
     if let Some(home) = &home {
         for name in [
             "Desktop",
@@ -185,6 +188,7 @@ fn rebuild(state: &Arc<Mutex<State>>) {
             // En "modo segundo plano": Windows le da poca CPU y poco disco,
             // así no compite con lo demás (sobre todo al encender el PC).
             // SAFETY: solo cambia la prioridad de este mismo hilo.
+            #[cfg(windows)]
             unsafe {
                 use windows::Win32::System::Threading::{
                     GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
@@ -224,7 +228,7 @@ impl FilesProvider {
                 built_at: None,
                 settings,
             })),
-            home: std::env::var_os("USERPROFILE").map(PathBuf::from),
+            home: vermar_core::os::home(),
             fuzzy: Fuzzy::new(),
         }
     }
@@ -475,11 +479,7 @@ impl Provider for FilesProvider {
             OPEN_MODE => Ok(Outcome::SetQuery(format!("{PREFIX} "))),
             REVEAL => {
                 let path = item.key.strip_prefix("file:").unwrap_or_default();
-                // Explorer necesita las comillas exactamente así: /select,"ruta".
-                std::process::Command::new("explorer.exe")
-                    .raw_arg(format!("/select,\"{path}\""))
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
+                vermar_core::os::reveal(path)?;
                 Ok(Outcome::Hide)
             }
             _ => Ok(Outcome::Message(String::new())),
@@ -522,6 +522,7 @@ fn keep_best(best: &mut Vec<(u32, usize)>, index: &Index) {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn quita_carpetas_repetidas() {
         let roots = dedupe_roots(vec![
@@ -557,6 +558,7 @@ mod tests {
         assert!(contains_all("Año 2024.xlsx", &words("ano"), &mut buf));
     }
 
+    #[cfg(windows)]
     #[test]
     fn incluye_las_carpetas_reales_del_usuario() {
         // Sea donde sea que Windows tenga Documentos (local u OneDrive), se indexa.

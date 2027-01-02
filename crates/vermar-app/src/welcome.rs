@@ -347,7 +347,7 @@ fn set_tools(window: &WelcomeWindow, cfg: &config::Config) {
     // Las que vienen con Vermar (Aplicaciones) no se pueden apagar.
     let list: Vec<WelcomeTool> = tools::TOOLS
         .iter()
-        .filter(|t| !t.core)
+        .filter(|t| !t.core && tools::available(t.id))
         .map(|t| WelcomeTool {
             id: t.id.into(),
             name: t.title().into(),

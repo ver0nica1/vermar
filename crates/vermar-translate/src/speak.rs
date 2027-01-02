@@ -110,6 +110,7 @@ pub fn speak(agent: &ureq::Agent, text: &str, lang: &str) -> Result<(), String> 
     Ok(())
 }
 
+#[cfg(windows)]
 const ALIAS: &str = "vermar_voz";
 
 #[cfg(windows)]

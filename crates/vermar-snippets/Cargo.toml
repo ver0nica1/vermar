@@ -11,7 +11,7 @@ vermar-core.workspace = true
 # GitHub (":heart:"). Los nombres en español los ponemos nosotros.
 emojis = "0.9"
 
-[dependencies.windows]
+[target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
 # GetLocalTime, para {fecha} y {hora}.
 features = ["Win32_Foundation", "Win32_System_SystemInformation"]

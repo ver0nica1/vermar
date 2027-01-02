@@ -1094,8 +1094,7 @@ fn fetch_preview(font: &Font) -> Result<Option<String>, String> {
 
 /// Baja todos los estilos de la familia como .ttf a `Descargas\<Familia>`.
 fn download_family(font: &Font) -> Result<PathBuf, String> {
-    let downloads = std::env::var_os("USERPROFILE")
-        .map(|h| PathBuf::from(h).join("Downloads"))
+    let downloads = vermar_core::os::downloads()
         .ok_or_else(|| {
             t(
                 "no se encontró la carpeta Descargas",

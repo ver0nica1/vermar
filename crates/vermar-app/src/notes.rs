@@ -43,7 +43,7 @@ thread_local! {
     /// Tema oscuro (los colores del texto y del código cambian con el tema).
     static DARK: Cell<bool> = const { Cell::new(true) };
     /// La ventana donde estabas antes de abrir las notas: recibe el foco al cerrarlas.
-    static PREVIOUS: Cell<Option<windows::Win32::Foundation::HWND>> = const { Cell::new(None) };
+    static PREVIOUS: Cell<Option<win::HWND>> = const { Cell::new(None) };
     /// Imágenes de internet: la caché sobrevive a cerrar la ventana.
     static REMOTE: images::Remote =
         images::Remote::new(config::cache_dir().map(|d| d.join("notes-images")));
@@ -179,7 +179,7 @@ struct Editor {
 // ---------------------------------------------------------------------------
 
 /// La ventana de notas, si está abierta.
-pub fn hwnd() -> Option<windows::Win32::Foundation::HWND> {
+pub fn hwnd() -> Option<win::HWND> {
     editor().and_then(|ed| win::hwnd_of(ed.window.window()))
 }
 

@@ -13,7 +13,6 @@
 mod script;
 
 use std::io::ErrorKind;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,7 +22,6 @@ use std::time::{Duration, Instant};
 use vermar_core::{
     Action, ActionStyle, Icon, Outcome, Provider, Query, ResultItem, i18n, score, t,
 };
-use windows::Win32::Globalization::{GetOEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 
 pub use script::{Kind, Mode, Script};
 
@@ -180,6 +178,7 @@ impl ScriptsProvider {
             .name("scripts-scan".into())
             .spawn(move || {
                 // SAFETY: solo baja la prioridad de este mismo hilo.
+                #[cfg(windows)]
                 unsafe {
                     use windows::Win32::System::Threading::{
                         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
@@ -380,10 +379,7 @@ impl Provider for ScriptsProvider {
                 Ok(Outcome::Hide)
             }
             REVEAL => {
-                Command::new("explorer.exe")
-                    .raw_arg(format!("/select,\"{}\"", script.path.display()))
-                    .spawn()
-                    .map_err(|e| e.to_string())?;
+                vermar_core::os::reveal(&script.path.to_string_lossy())?;
                 Ok(Outcome::Hide)
             }
             _ => Ok(Outcome::Hide),
@@ -402,6 +398,16 @@ impl Provider for ScriptsProvider {
         }
     }
 }
+
+/// Las opciones de ventana de Windows; en los demás sistemas no hay.
+#[cfg(windows)]
+fn creation_flags(cmd: &mut Command, flags: u32) {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(flags);
+}
+
+#[cfg(not(windows))]
+fn creation_flags(_cmd: &mut Command, _flags: u32) {}
 
 /// Arma el comando para ejecutar `script`. `python` es el programa a usar
 /// para `.py` (primero se intenta con el lanzador `py`).
@@ -433,17 +439,17 @@ fn command(script: &Script, arg: Option<&str>, python: &str) -> Command {
     }
     match script.mode {
         Mode::Terminal => {
-            cmd.creation_flags(CREATE_NEW_CONSOLE);
+            creation_flags(&mut cmd, CREATE_NEW_CONSOLE);
         }
         Mode::Silent => {
-            cmd.creation_flags(CREATE_NO_WINDOW)
-                .stdin(Stdio::null())
+            creation_flags(&mut cmd, CREATE_NO_WINDOW);
+            cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped());
         }
         Mode::Copy => {
-            cmd.creation_flags(CREATE_NO_WINDOW)
-                .stdin(Stdio::null())
+            creation_flags(&mut cmd, CREATE_NO_WINDOW);
+            cmd.stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
         }
@@ -541,6 +547,15 @@ pub fn decode(bytes: &[u8]) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {
         return text.replace("\r\n", "\n");
     }
+    decode_console(bytes).replace("\r\n", "\n")
+}
+
+/// Con la página de códigos de la consola.
+#[cfg(windows)]
+fn decode_console(bytes: &[u8]) -> String {
+    use windows::Win32::Globalization::{
+        GetOEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar,
+    };
     // SAFETY: MultiByteToWideChar solo lee `bytes` y escribe en `wide`, cuyo
     // tamaño le pasamos (primero pedimos cuánto necesita).
     let wide = unsafe {
@@ -551,7 +566,12 @@ pub fn decode(bytes: &[u8]) -> String {
         MultiByteToWideChar(cp, flags, bytes, Some(&mut wide));
         wide
     };
-    String::from_utf16_lossy(&wide).replace("\r\n", "\n")
+    String::from_utf16_lossy(&wide)
+}
+
+#[cfg(not(windows))]
+fn decode_console(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 fn preview(text: &str, max: usize) -> String {
@@ -669,6 +689,7 @@ mod tests {
         });
     }
 
+    #[cfg(windows)]
     #[test]
     fn copia_lo_que_imprime_un_bat() {
         let dir = temp_dir("bat");
@@ -689,7 +710,8 @@ mod tests {
     fn decodifica_texto_de_consola() {
         assert_eq!(decode(b"hola\r\n"), "hola\n");
         // "é" en la página 850 es 0x82 (no es UTF-8 válido).
-        if unsafe { GetOEMCP() } == 850 {
+        #[cfg(windows)]
+        if unsafe { windows::Win32::Globalization::GetOEMCP() } == 850 {
             assert_eq!(decode(b"caf\x82"), "café");
         }
     }

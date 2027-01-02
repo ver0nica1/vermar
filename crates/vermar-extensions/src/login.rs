@@ -203,6 +203,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn guarda_la_sesion_cifrada_y_la_cierra() {
         let slug = format!("vermar-login-test-{}", std::process::id());

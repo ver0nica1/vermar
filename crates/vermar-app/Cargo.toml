@@ -65,7 +65,7 @@ toml_edit = "0.25"
 
 # Bindings oficiales de Microsoft a la API de Windows. Solo se compilan los
 # módulos listados en `features`.
-[dependencies.windows]
+[target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
 features = [
     "Win32_Foundation",
@@ -100,6 +100,14 @@ features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+[target.'cfg(not(windows))'.dependencies]
+# Vigilar la carpeta de configuración y medir la CPU.
+libc = "0.2"
+# La huella de las actualizaciones (en Windows la calcula Windows).
+sha2 = "0.10"
+# En Linux, Slint necesita que se elija con qué hablar con el escritorio.
+slint = { version = "1", default-features = false, features = ["backend-winit-x11"] }
 
 [build-dependencies]
 slint-build = "1"

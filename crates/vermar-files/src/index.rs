@@ -4,11 +4,22 @@
 //! 24 bytes de cabecera), todas las rutas van pegadas en un solo `String` y
 //! guardamos dónde empieza cada una. Con 100.000 archivos son ~8 MB en vez de ~12.
 
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+/// ¿Está marcado como oculto o del sistema? (en Linux lo oculto empieza con
+/// punto, y eso se mira aparte).
+#[cfg(windows)]
+fn is_hidden(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+    meta.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+}
+
+#[cfg(not(windows))]
+fn is_hidden(_meta: &std::fs::Metadata) -> bool {
+    false
+}
 
 const MAX_DEPTH: usize = 16;
 
@@ -77,8 +88,7 @@ impl Index {
                 let Ok(meta) = entry.metadata() else {
                     continue;
                 };
-                let attrs = meta.file_attributes();
-                if attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
+                if is_hidden(&meta) {
                     continue;
                 }
                 let name = entry.file_name();
